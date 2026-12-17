@@ -152,3 +152,19 @@ store.close()
     store = Store(tmp_path / "data")
     assert store.projects()["items"][0]["page_count"] == 3
     store.close()
+
+
+@pytest.mark.parametrize("pattern,unit", [("CITATION", "[^"), ("DEFINITION", "[^x\n"), ("CITATION", "[^a] ")])
+def test_citation_patterns_are_linear(pattern, unit):
+    """The model writes the text that these patterns read, and a hostile source can steer it."""
+    code = "import sys; from mace import jobs; getattr(jobs, sys.argv[1]).findall(sys.argv[2] * int(sys.argv[3]))"
+    assert completes(code, 20, pattern, unit, str(256 * 1024 // len(unit)))
+
+
+def test_citation_patterns_read_labels_and_definitions():
+    from mace.jobs import CITATION, DEFINITION
+
+    body = "A claim.[^src-1] Another.[^release-guide][^src-1]\n\n[^src-1]: Report, page 2.\n[^release-guide]: Guide.\n"
+    assert set(CITATION.findall(body)) == {"src-1", "release-guide"}
+    assert DEFINITION.findall(body) == ["src-1", "release-guide"]
+    assert CITATION.findall("[^a\nb] [^a[^b]") == ["b"]
