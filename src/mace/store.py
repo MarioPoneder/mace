@@ -1233,19 +1233,18 @@ class Store:
                 meta, body = okf.parse(row["markdown"], cid + ".md")
                 before = copy.deepcopy(meta)
 
-                def replace(match, cid=cid):
-                    href = match.group(1)
+                def replace(link, href, cid=cid):
                     target = okf.target_id(cid + ".md", href)
                     if target is None:
-                        return match.group(0)
+                        return link
                     target = new_id if target == concept_id else target
                     # Canonicalize all links on a moved page so relative links keep their meaning.
                     if cid == concept_id or target == new_id:
                         suffix = "#" + href.split("#", 1)[1] if "#" in href else ""
-                        return match.group(0).replace(href, "/" + target + ".md" + suffix)
-                    return match.group(0)
+                        return link.replace(href, "/" + target + ".md" + suffix)
+                    return link
 
-                changed = okf.LINK.sub(replace, body)
+                changed = okf.rewrite_links(body, replace)
                 for source in meta.get("sources", []):
                     target = okf.target_id(cid + ".md", source["resource"])
                     if target == concept_id or (cid == concept_id and target):
