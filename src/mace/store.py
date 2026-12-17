@@ -30,6 +30,7 @@ from .util import (
 )
 
 LOG_ENTRIES = 1000
+MAX_QUERY = 32000  # Characters. The largest context budget, which the query must fit in.
 LOG_TRIMMED = "## Older entries\n\n- Earlier entries were removed to keep this log bounded.\n"
 # Changes MACE makes on its own, such as tag normalization. Never the owner's writing.
 SYSTEM = "mace:system"
@@ -1274,6 +1275,8 @@ class Store:
     ):
         wanted = filter_tags(tag, tags)
         check_verification_filter(verification)
+        if len(query) > MAX_QUERY:
+            raise MaceError("LIMIT_EXCEEDED", f"A search query holds at most {MAX_QUERY:,} characters.")
         with self.lock(project_id):
             self.project(project_id)
             paginate([], cursor, limit)
@@ -1339,6 +1342,10 @@ class Store:
                 "token_count": 0,
                 "truncated": False,
             }
+            if token_count(result) > max_tokens:
+                # The result repeats the query, and it is serialised again for each passage.
+                # Refuse a query that cannot fit before the search and the page reads.
+                raise MaceError("LIMIT_EXCEEDED", "Query and context envelope exceed the token budget.")
             if len(seed_pages or []) > 200:
                 raise MaceError("LIMIT_EXCEEDED", "Provide at most 200 seed pages.")
             search_result = self.search(

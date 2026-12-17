@@ -229,6 +229,30 @@ class Boundary:
                 principal = OWNER
             scope.setdefault("state", {})["principal"] = principal
             token_context = principal_context.set(principal)
+            # /api/pair is open to every local process. It takes one short code.
+            if path in ("/authorize", "/token", "/register", "/revoke", "/api/pair"):
+                limit = 65536
+            elif path.startswith("/mcp") and not principal.writable:
+                # Only the vault import of a writable connection carries a document.
+                limit = 1024 * 1024
+            elif (
+                path == "/api/vault"
+                or path.startswith("/api/vaults")
+                or path.startswith("/api/vault/requests/")
+            ):
+                limit = MAX_VAULT + 65536
+            elif path.startswith("/api/vault/"):
+                limit = MAX_DISCLOSURE + 65536
+            else:
+                limit = MAX_ARCHIVE + 1024 * 1024
+            too_large = ("LIMIT_EXCEEDED", "Request exceeds the endpoint body limit.", 413)
+            try:
+                declared = int(headers.get("content-length", "0"))
+            except ValueError:
+                declared = 0
+            if declared > limit:
+                # Refuse a declared size at once, before the application reads any of the body.
+                raise MaceError(*too_large)
             received = 0
 
             async def bounded_receive():
@@ -236,20 +260,8 @@ class Boundary:
                 message = await receive()
                 if message["type"] == "http.request":
                     received += len(message.get("body", b""))
-                    if path in ("/authorize", "/token", "/register", "/revoke"):
-                        limit = 65536
-                    elif (
-                        path == "/api/vault"
-                        or path.startswith("/api/vaults")
-                        or path.startswith("/api/vault/requests/")
-                    ):
-                        limit = MAX_VAULT + 65536
-                    elif path.startswith("/api/vault/"):
-                        limit = MAX_DISCLOSURE + 65536
-                    else:
-                        limit = MAX_ARCHIVE + 1024 * 1024
                     if received > limit:
-                        raise MaceError("LIMIT_EXCEEDED", "Request exceeds the endpoint body limit.", 413)
+                        raise MaceError(*too_large)
                 return message
 
             await self.app(scope, bounded_receive, secure_send)
