@@ -165,6 +165,7 @@ class OAuth:
             # Registration is unauthenticated: when full, the oldest clients the owner never
             # approved make room, rather than letting anyone block new connections.
             excess = db.execute("SELECT count(*) FROM oauth_clients").fetchone()[0] - MAX_CLIENTS + 1
+            stale = []
             if excess > 0:
                 stale = [
                     r[0]
@@ -175,16 +176,21 @@ class OAuth:
                         (excess,),
                     )
                 ]
-                if len(stale) < excess:
-                    raise RegistrationError("invalid_client_metadata", "Too many registered OAuth clients.")
+            full = len(stale) < excess
+            if not full:
                 for client_id in stale:
                     db.execute(
                         "DELETE FROM oauth_requests WHERE json_extract(data,'$.client_id')=?", (client_id,)
                     )
                     db.execute("DELETE FROM oauth_clients WHERE id=?", (client_id,))
-            db.execute(
-                "INSERT INTO oauth_clients VALUES (?,?,?)", (client_info.client_id, data, int(time.time()))
-            )
+                db.execute(
+                    "INSERT INTO oauth_clients VALUES (?,?,?)",
+                    (client_info.client_id, data, int(time.time())),
+                )
+        # The SDK errors are frozen dataclasses. The database context cannot attach a traceback
+        # to one, so an error raised inside it leaves as FrozenInstanceError. Raise after it.
+        if full:
+            raise RegistrationError("invalid_client_metadata", "Too many registered OAuth clients.")
 
     async def authorize(self, client, params):
         if params.resource != self.resource:
@@ -380,9 +386,12 @@ class OAuth:
             live = db.execute(
                 "SELECT revoked FROM clients WHERE id=?", (authorization_code.grant_id,)
             ).fetchone()
-            if not deleted or not live or live["revoked"]:
-                raise TokenError("invalid_grant", "Authorization code is no longer valid.")
-            return self._issue(db, client, authorization_code.grant_id, authorization_code.scopes)
+            valid = deleted and live and not live["revoked"]
+            if valid:
+                tokens = self._issue(db, client, authorization_code.grant_id, authorization_code.scopes)
+        if not valid:
+            raise TokenError("invalid_grant", "Authorization code is no longer valid.")
+        return tokens
 
     def _token(self, token, kind):
         if len(token) > 512:
@@ -419,14 +428,15 @@ class OAuth:
                 WHERE t.hash=? AND t.expires>?""",
                 (hashed(refresh_token.token), time.time()),
             ).fetchone()
-            if not row or row["revoked"]:
-                raise TokenError("invalid_grant", "Refresh token is no longer valid.")
-            replayed = bool(row["used"])
+            valid = bool(row) and not row["revoked"]
+            replayed = valid and bool(row["used"])
             if replayed:
                 db.execute("UPDATE clients SET revoked=1 WHERE id=?", (refresh_token.grant_id,))
-            else:
+            elif valid:
                 db.execute("UPDATE oauth_tokens SET used=1 WHERE hash=?", (hashed(refresh_token.token),))
                 tokens = self._issue(db, client, refresh_token.grant_id, scopes)
+        if not valid:
+            raise TokenError("invalid_grant", "Refresh token is no longer valid.")
         if replayed:
             raise TokenError("invalid_grant", "Refresh token was reused. Reconnect the agent.")
         return tokens
