@@ -1,10 +1,13 @@
 import asyncio
+import errno
 import ipaddress
+import re
 import socket
 from urllib.parse import urljoin, urlsplit
 
 import aiohttp
 from aiohttp.abc import AbstractResolver
+from yarl import URL
 
 from .errors import MaceError
 from .limits import FETCH_SECONDS, MAX_INPUT, REDIRECTS
@@ -50,13 +53,24 @@ def validate_url(url):
             or p.port not in (None, 80, 443)
         ):
             raise ValueError()
+        # The HTTP client parses the URL again and maps the host to ASCII (IDNA, UTS 46): a
+        # full-width digit becomes a digit. It connects to an IP literal without the resolver.
+        # Judge the host that the client will use, not the spelling in the request.
+        host = (URL(url).raw_host or "").rstrip(".").lower()
         try:
-            ipaddress.ip_address(p.hostname)
+            ipaddress.ip_address(host)
         except ValueError:
-            if p.hostname.lower() == "localhost" or p.hostname.lower().endswith((".localhost", ".local")):
+            # A name whose last label is a number is a legacy IPv4 spelling (2130706433, 127.1,
+            # 0x7f.0.0.1). The C library maps it to an address without a DNS lookup.
+            if (
+                not host
+                or re.fullmatch(r"[0-9]+|0x[0-9a-f]*", host.rsplit(".", 1)[-1])
+                or host == "localhost"
+                or host.endswith((".localhost", ".local"))
+            ):
                 raise MaceError("FORBIDDEN", "Local destinations are blocked.", 403) from None
         else:
-            public_ip(p.hostname)
+            public_ip(host)
     except ValueError:
         raise MaceError(
             "VALIDATION_ERROR", "Use a public HTTP(S) URL on port 80 or 443, without credentials."
@@ -88,9 +102,21 @@ class PublicResolver(AbstractResolver):
         pass
 
 
+def public_socket(addr_info):
+    """The last check, at the point of use: connect only to a numeric public address."""
+    family, kind, proto, _, address = addr_info
+    try:
+        public_ip(address[0])
+    except (MaceError, ValueError):
+        raise PermissionError(errno.EACCES, "Destination is not a public internet address.") from None
+    return socket.socket(family=family, type=kind, proto=proto)
+
+
 async def fetch_url(url):
     # The connector uses these exact validated addresses. No second DNS lookup or proxy.
-    connector = aiohttp.TCPConnector(resolver=PublicResolver(), use_dns_cache=False)
+    connector = aiohttp.TCPConnector(
+        resolver=PublicResolver(), use_dns_cache=False, socket_factory=public_socket
+    )
     try:
         async with (
             asyncio.timeout(FETCH_SECONDS),
