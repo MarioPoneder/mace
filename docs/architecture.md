@@ -35,7 +35,7 @@ A process-wide advisory file lock rejects a second service on the same directory
 
 ## Publication and recovery
 
-1. Under the project lock, rescan and validate exact base revisions and protection state. Validation includes a check that each page's metadata and links can be encoded for the index, so a page that the indexer cannot store is refused before the commit point.
+1. Under the project lock, rescan and validate exact base revisions and protection state. Validation includes a check that each page's metadata and links can be encoded for the index, so a page that the indexer cannot store is refused before the commit point. The check uses the encoding of the index, UTF-8 JSON. It refuses date keys, NaN and infinity, and strings that are not Unicode text: a YAML escape for a lone surrogate yields such a string from ASCII input.
 2. Produce page changes, captured references/assets, index, log, and project revision.
 3. Write and fsync a journal with complete before/after images. This is the commit point.
 4. Apply atomic file replacements/deletions and fsync their directories.
