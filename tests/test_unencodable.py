@@ -123,3 +123,17 @@ def test_ordinary_unicode_and_escapes_remain_valid(store, project):
     assert saved["metadata"]["score"] == 1.5
     assert store.search(project, chr(0x65E5) + chr(0x672C))["items"][0]["concept_id"] == "concepts/unicode"
 
+
+def test_owner_api_answers_400_for_text_that_is_not_unicode(client):
+    project = client.post("/api/projects", json={"name": "Unicode"}).json()["id"]
+    escape = ("\\" + "ud800").encode()
+    headers = {"Content-Type": "application/json"}
+    body = b'{"concept_id":"concepts/a","markdown":"---\\ntype: Concept\\n---\\n\\nbody ' + escape + b'"}'
+    saved = client.post(f"/api/projects/{project}/pages", content=body, headers=headers)
+    assert saved.status_code == 400, saved.text
+    assert saved.json()["error"]["code"] == "VALIDATION_ERROR"
+    named = client.post("/api/projects", content=b'{"name":"x' + escape + b'"}', headers=headers)
+    assert named.status_code == 400, named.text
+    # A refused name leaves no project behind, listed or on disk.
+    assert [p["id"] for p in client.get("/api/projects").json()["items"]] == [project]
+    assert len(list((client.app.state.store.root / "projects").iterdir())) == 1

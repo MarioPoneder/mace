@@ -425,6 +425,14 @@ def create_app(
     async def error(request, exc):
         return JSONResponse(exc.result(), status_code=exc.status)
 
+    @app.exception_handler(UnicodeEncodeError)
+    async def unicode_error(request, exc):
+        # JSON admits an escape for a lone surrogate. Such a string cannot be stored as UTF-8.
+        return JSONResponse(
+            {"error": {"code": "VALIDATION_ERROR", "message": "Text must be valid Unicode."}},
+            status_code=400,
+        )
+
     @app.exception_handler(RequestValidationError)
     async def validation_error(request, exc):
         # Pydantic's default response includes the submitted input, which could be an API key.

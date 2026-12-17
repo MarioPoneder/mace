@@ -317,20 +317,17 @@ class Store:
             "updated_at": now(),
             "revision": str(uuid.uuid4()),
         }
+        # Encode before the first directory exists: a name that is not Unicode text fails here.
+        changes = {
+            "project.json": dumps(p).encode(),
+            "wiki/index.md": b'---\nokf_version: "0.2"\n---\n\n# Knowledge index\n\nNo pages yet.\n',
+            "wiki/log.md": b"# Change log\n",
+        }
         root = self.project_dir(project_id)
         with self.lock(project_id):
             for d in ("wiki", "journal", "staging"):
                 (root / d).mkdir(parents=True, mode=0o700, exist_ok=True)
-            self._transaction(
-                project_id,
-                {
-                    "project.json": dumps(p).encode(),
-                    "wiki/index.md": b'---\nokf_version: "0.2"\n---\n\n# Knowledge index\n\nNo pages yet.\n',
-                    "wiki/log.md": b"# Change log\n",
-                },
-                "human:owner",
-                "Create project",
-            )
+            self._transaction(project_id, changes, "human:owner", "Create project")
         return self.project(project_id)
 
     def ensure_writable(self, project_id):
