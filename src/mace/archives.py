@@ -8,7 +8,7 @@ import zipfile
 
 from . import okf
 from .errors import MaceError
-from .util import digest, dumps, now, safe_path
+from .util import check_layout, digest, dumps, now, safe_path
 from .zipsafe import read_entry
 
 MAX_ARCHIVE = 256 * 1024 * 1024
@@ -91,6 +91,8 @@ def import_project(store, payload, name="Imported knowledge"):
         wiki = {p[5:] if full else p: data for p, data in files.items() if not full or p.startswith("wiki/")}
         if not wiki or not any(p.endswith(".md") for p in wiki):
             raise MaceError("VALIDATION_ERROR", "Archive has no Markdown bundle.")
+        # A page inside the file of another page, or a name that is too long, cannot be written.
+        check_layout(store.root / "import-validation", wiki)
         warnings = []
         ids = {p[:-3] for p in wiki if p.endswith(".md")}
         for rel, data in wiki.items():

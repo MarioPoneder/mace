@@ -124,6 +124,31 @@ def page_path(concept_id: str):
     return concept_id + ".md"
 
 
+def check_layout(root: Path, changes):
+    """Refuse a change set that the filesystem cannot hold. Call before the commit point.
+
+    ``changes`` maps relative paths to content, or to None for a deletion. A failure while the
+    files are applied leaves a journal that can never replay.
+    """
+    written = {rel.casefold() for rel, data in changes.items() if data is not None}
+    for rel in changes:
+        names = rel.split("/")
+        parents = ["/".join(names[:i]) for i in range(1, len(names))]
+        try:
+            fits = all(len(name.encode()) <= NAME_BYTES for name in names)
+        except UnicodeEncodeError:
+            fits = False
+        if (
+            not fits
+            or (root / rel).is_dir()
+            or any(parent.casefold() in written or (root / parent).is_file() for parent in parents)
+        ):
+            raise MaceError(
+                "VALIDATION_ERROR",
+                "A path is too long, or it collides with a file or a folder of this project.",
+            )
+
+
 def paginate(items, cursor: str | None = None, limit: int = 100):
     try:
         offset = int(cursor or 0)

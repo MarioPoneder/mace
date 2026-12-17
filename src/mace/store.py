@@ -3,6 +3,7 @@
 import base64
 import copy
 import difflib
+import errno
 import fcntl
 import json
 import os
@@ -18,6 +19,7 @@ from .errors import MaceError
 from .limits import PAGE_REVISIONS, REVISION_BYTES
 from .util import (
     atomic_write,
+    check_layout,
     digest,
     dumps,
     exact_case,
@@ -407,6 +409,7 @@ class Store:
 
     def _transaction(self, project_id, changes, actor, message, key=None, request_hash=None):
         root = self.project_dir(project_id)
+        check_layout(root, changes)
         txid = str(uuid.uuid4())
         before = {}
         for rel in changes:
@@ -453,9 +456,17 @@ class Store:
                     record.get("message"),
                     record.get("at"),
                 )
-            except OSError:
-                raise  # Storage is unavailable. Keep the journal and try again on the next start.
-            except Exception:
+            except Exception as exc:
+                # Storage is unavailable: keep the journal and try again on the next start. A
+                # path that the filesystem can never hold (a file where a folder must be, a
+                # name that is too long) is not such an error.
+                impossible = (FileExistsError, NotADirectoryError, IsADirectoryError)
+                if (
+                    isinstance(exc, OSError)
+                    and not isinstance(exc, impossible)
+                    and exc.errno != errno.ENAMETOOLONG
+                ):
+                    raise
                 # A record that can never replay must not stop the service. Keep it for
                 # inspection; the startup rescan indexes the files that are on disk.
                 os.replace(journal, journal.with_suffix(".failed"))
@@ -583,7 +594,13 @@ class Store:
             changes = {}
             for path in (root / "wiki").rglob("*.md"):
                 rel = path.relative_to(root / "wiki").as_posix()
+                try:
+                    rel.encode()
+                except UnicodeEncodeError:
+                    continue  # A file name that is not UTF-8 cannot be a concept ID.
                 safe_path(root / "wiki", rel)
+                if not path.is_file():
+                    continue  # A folder named like a page.
                 old = previous.pop(rel[:-3], None)
                 stat = path.stat()
                 signature = (stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino)
