@@ -12,7 +12,9 @@ HEADER = '---\nokf_version: "0.2"\n---\n\n'
 
 
 def _clean(text):
-    return str(text).replace("[", "").replace("]", "").replace("\n", " ").strip()
+    # One line for each entry: a line break in a title or description would start a block
+    # of its own in the generated index. A carriage return is a line break for Markdown too.
+    return " ".join(str(text).replace("[", "").replace("]", "").split())
 
 
 def folder_title(folder):
