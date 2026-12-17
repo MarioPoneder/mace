@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import tempfile
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
@@ -80,9 +81,35 @@ def exact_case(root: Path, relative: str):
             )
 
 
+# Characters that change the direction of the text around them, and so disguise a name.
+DIRECTION_CONTROLS = {0x061C, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x2066, 0x206A)}
+NAME_BYTES = 255
+
+
 def page_path(concept_id: str):
-    if len(concept_id) > 240 or concept_id.endswith(".md") or ":" in concept_id:
-        raise MaceError("VALIDATION_ERROR", "Use a relative concept ID without .md.")
+    """Check a concept ID as the path, the log entry, and the index entry that it becomes."""
+    names = concept_id.split("/")
+    try:
+        longest = max(len(name.encode()) for name in names)
+    except UnicodeEncodeError:
+        longest = NAME_BYTES
+    if (
+        len(concept_id) > 240
+        or ":" in concept_id
+        # A file name holds 255 bytes, and a character holds up to four.
+        or longest > NAME_BYTES - 15
+        # A line break forges an entry of the change log. A control sequence reaches a terminal.
+        or any(
+            unicodedata.category(c) in ("Cc", "Zl", "Zp") or ord(c) in DIRECTION_CONTROLS for c in concept_id
+        )
+        # A folder named like a page takes the place of that page.
+        or any(name != name.strip() or name.casefold().endswith(".md") for name in names)
+    ):
+        raise MaceError(
+            "VALIDATION_ERROR",
+            "Use a relative concept ID without .md, control characters, or spaces around a name. "
+            "A name holds at most 240 bytes.",
+        )
     safe_path(Path("/bundle"), concept_id)
     parts = concept_id.split("/")
     # MACE's own folders and generated files have one spelling; another case would alias them
