@@ -464,10 +464,11 @@ class Store:
                 # path that the filesystem can never hold (a file where a folder must be, a
                 # name that is too long) is not such an error.
                 impossible = (FileExistsError, NotADirectoryError, IsADirectoryError)
+                refused_name = (errno.ENAMETOOLONG, errno.EILSEQ, errno.EINVAL)
                 if (
                     isinstance(exc, OSError)
                     and not isinstance(exc, impossible)
-                    and exc.errno != errno.ENAMETOOLONG
+                    and exc.errno not in refused_name
                 ):
                     raise
                 # A record that can never replay must not stop the service. Keep it for

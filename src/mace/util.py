@@ -85,6 +85,8 @@ def exact_case(root: Path, relative: str):
 # Characters that change the direction of the text around them, and so disguise a name.
 DIRECTION_CONTROLS = {0x061C, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x2066, 0x206A)}
 NAME_BYTES = 255
+# macOS allows 1,024 bytes for a whole path. This leaves room for the temporary name of a write.
+PATH_BYTES = 1000
 
 
 def page_path(concept_id: str):
@@ -122,8 +124,10 @@ def new_page_path(concept_id: str):
         # A file name holds 255 bytes, and a character holds up to four.
         longest > NAME_BYTES - 15
         # A line break forges an entry of the change log. A control sequence reaches a terminal.
+        # A filesystem can refuse a code point that is unassigned or reserved for private use.
         or any(
-            unicodedata.category(c) in ("Cc", "Zl", "Zp") or ord(c) in DIRECTION_CONTROLS for c in concept_id
+            unicodedata.category(c) in ("Cc", "Cn", "Co", "Cs", "Zl", "Zp") or ord(c) in DIRECTION_CONTROLS
+            for c in concept_id
         )
         # A folder named like a page takes the place of that page.
         or any(name != name.strip() or name.casefold().endswith(".md") for name in names)
@@ -182,7 +186,9 @@ def check_layout(root: Path, changes):
         parents = ["/".join(names[:i]) for i in range(1, len(names))]
         try:
             fits = all(len(name.encode()) <= NAME_BYTES for name in names)
-        except UnicodeEncodeError:
+            # A file that is already there shows that this filesystem holds its path.
+            fits = fits and (len(str(root / rel).encode()) <= PATH_BYTES or (root / rel).is_file())
+        except (UnicodeEncodeError, OSError):
             fits = False
         if (
             not fits

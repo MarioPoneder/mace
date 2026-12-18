@@ -5,6 +5,7 @@ or an editor may have created a page whose ID those rules refuse. Such a page mu
 readable and editable, and the pages around it must keep working.
 """
 
+import errno
 import io
 import zipfile
 
@@ -214,3 +215,58 @@ def test_links_of_generated_pages_round_trip():
         assert okf.target_id("index.md", link) == concept_id
     assert page_link("concepts/plain-id_1.2") == "/concepts/plain-id_1.2.md"
     assert page_link("concepts/" + chr(0x65E5)) == "/concepts/" + chr(0x65E5) + ".md"
+
+
+NOT_RUN_ON_MACOS = {
+    "unassigned code point": "concepts/x" + chr(0x378),
+    "noncharacter": "concepts/x" + chr(0xFFFF),
+    "private use": "concepts/x" + chr(0xE000),
+}
+
+
+@pytest.mark.parametrize("case", NOT_RUN_ON_MACOS)
+def test_ids_that_another_filesystem_may_refuse(store, project, case):
+    """APFS refuses unassigned code points and long paths.
+
+    On ext4 these names can be created. The test shows that they are refused before the
+    commit point. It does not show what macOS would have done with them.
+    """
+    with pytest.raises(MaceError) as error:
+        store.write_page(project, NOT_RUN_ON_MACOS[case], PAGE.format(title="T", body="x"), None, create=True)
+    assert error.value.code == "VALIDATION_ERROR"
+    assert not list((store.project_dir(project) / "journal").iterdir())
+    assert store.projects()["items"][0]["id"] == project
+
+
+def test_new_path_above_1000_bytes_is_refused(tmp_path):
+    """macOS limits a whole path to 1,024 bytes. Four names of 220 bytes pass the limit for a name."""
+    # A data directory of more than 120 bytes, so that the path is long wherever the test runs.
+    store = Store(tmp_path / ("deep" * 30) / "data")
+    project = store.create_project("Research")["id"]
+    concept_id = "concepts/" + "/".join([chr(0x20000) * 55] * 4)
+    with pytest.raises(MaceError) as error:
+        store.write_page(project, concept_id, PAGE.format(title="T", body="x"), None, create=True)
+    assert error.value.code == "VALIDATION_ERROR"
+    assert not list((store.project_dir(project) / "journal").iterdir())
+    assert store.projects()["items"][0]["id"] == project
+    store.close()
+
+
+@pytest.mark.parametrize("code", [errno.EILSEQ, errno.EINVAL])
+def test_journal_with_a_name_that_the_filesystem_refuses_is_set_aside(tmp_path, monkeypatch, code):
+    """Simulated: this filesystem accepts every name, so the error is raised by a stand-in."""
+    root = tmp_path / "data"
+    store = Store(root)
+    project = store.create_project("Research")["id"]
+    store.close()
+    journal = root / "projects" / project / "journal/stuck.json"
+    journal.write_text('{"id":"stuck","after":{"wiki/concepts/x.md":"eA=="}}')
+
+    def refuse(self, root, record):
+        raise OSError(code, "Illegal byte sequence")
+
+    monkeypatch.setattr(Store, "_apply", refuse)
+    reopened = Store(root)
+    assert reopened.project(project)["id"] == project
+    assert not journal.exists() and journal.with_suffix(".failed").exists()
+    reopened.close()
