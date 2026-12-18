@@ -80,10 +80,14 @@ def test_context_ranks_sections_with_the_words_of_the_search(store, project):
     store.write_page(
         project, "concepts/two", "---\ntype: Concept\ntitle: Two\n---\n\n" + sections, None, create=True
     )
-    # The search reads the first 30 words. Only they decide which section is the best match.
-    context = store.context(project, "alpha " * 30 + "omega " * 400, 8000)
+    # A word counts once, however often the query repeats it: both sections match one word of
+    # the query equally often, and the first one in the page is returned.
+    context = store.context(project, "alpha " + "omega " * 400, 8000)
     assert context["truncated"] and len(context["passages"]) == 1
     assert context["passages"][0]["markdown"].startswith("## A")
+    # Words after the first 30 different ones are not counted.
+    late = store.context(project, " ".join(f"filler{n}" for n in range(29)) + " alpha" + " omega" * 400, 8000)
+    assert late["passages"][0]["markdown"].startswith("## A")
 
 
 def test_context_with_many_query_words_does_not_hold_the_lock_for_long(store, project):
