@@ -1,5 +1,7 @@
 """Bounds on what a request may make the service read or compute."""
 
+import time
+
 import pytest
 
 from mace.errors import MaceError
@@ -68,3 +70,77 @@ def test_read_only_connection_cannot_send_a_large_mcp_request(client):
         {"project_id": project, "title": "Large note", "text": large, "idempotency_key": "large"},
     )
     assert queued.status_code == 200 and not queued.json()["result"].get("isError"), queued.text
+
+
+def test_context_ranks_sections_with_the_words_of_the_search(store, project):
+    """The ranking counted every word of the query in every section. A query of 16,000 short
+    words within the largest budget held the project lock for 16 seconds on 200 pages."""
+    sections = "## A\n\n" + "alpha " * 660 + "\n\n## B\n\n" + "omega " * 660 + "\n"
+    store.write_page(
+        project, "concepts/two", "---\ntype: Concept\ntitle: Two\n---\n\n" + sections, None, create=True
+    )
+    # The search reads the first 30 words. Only they decide which section is the best match.
+    context = store.context(project, "alpha " * 30 + "omega " * 400, 8000)
+    assert context["truncated"] and len(context["passages"]) == 1
+    assert context["passages"][0]["markdown"].startswith("## A")
+
+
+def test_context_with_many_query_words_does_not_hold_the_lock_for_long(store, project):
+    changes = {}
+    for page in range(200):
+        body = "".join(
+            f"## Section {s} of page {page}\n\n"
+            + " ".join(f"staging w{(s * 7 + i) % 997}" for i in range(60))
+            + "\n\n"
+            for s in range(12)
+        )
+        changes[f"wiki/concepts/p{page}.md"] = (
+            f"---\ntype: Concept\ntitle: Page {page}\n---\n\n{body}".encode()
+        )
+    store._transaction(project, changes, "human:owner", "Build")
+    query = ("staging " + "a b c d e f g h i j k l m n o p q r s t u v w x y z " * 700)[:31800]
+    started = time.perf_counter()
+    context = store.context(project, query, 32000)
+    assert time.perf_counter() - started < 5
+    assert context["truncated"] and context["passages"] == []
+
+
+def test_search_time_does_not_grow_with_the_square_of_the_matches(store, project):
+    """The snippet function of FTS5 took 2 seconds for one page in which the words of the
+    query occur 21,600 times, and search asked for a snippet of each result. A read-only
+    client reached that with one word repeated 30 times in a query of 240 bytes."""
+    common = [f"c{n}" for n in range(30)]
+    changes = {}
+    for page in range(8):  # One word 720 times in each page.
+        body = " ".join(f"staging filler{i % 7}" for i in range(720))
+        changes[f"wiki/concepts/one{page}.md"] = (
+            f"---\ntype: Concept\ntitle: One {page}\n---\n\n{body}\n".encode()
+        )
+    for page in range(6):  # Thirty words 720 times each.
+        body = " ".join(common[i % 30] for i in range(720 * 30))
+        changes[f"wiki/concepts/many{page}.md"] = (
+            f"---\ntype: Concept\ntitle: Many {page}\n---\n\n{body}\n".encode()
+        )
+    store._transaction(project, changes, "human:owner", "Build")
+    for query, expected in (("staging " * 30, 8), (" ".join(common), 6)):
+        started = time.perf_counter()
+        found = store.search(project, query, 20)["items"]
+        assert time.perf_counter() - started < 5
+        assert len(found) == expected and all(item["excerpt"] for item in found)
+    started = time.perf_counter()
+    store.context(project, "staging " * 30, 8000)
+    assert time.perf_counter() - started < 5
+
+
+def test_search_excerpt_shows_the_first_match(store, project):
+    filler = " ".join(f"word{n}" for n in range(300))
+    body = f"{filler} The staging   checks\nrun before release. {filler}"
+    store.write_page(
+        project, "concepts/a", f"---\ntype: Concept\ntitle: A\n---\n\n{body}\n", None, create=True
+    )
+    excerpt = store.search(project, "STAGING staging Staging release")["items"][0]["excerpt"]
+    assert "The staging checks run before release." in excerpt
+    assert excerpt.startswith(chr(0x2026)) and excerpt.endswith(chr(0x2026)) and len(excerpt.split()) <= 42
+    # A word that the index matches in another spelling: the excerpt is the start of the page.
+    accent = store.search(project, "st" + chr(0xE4) + "ging")["items"][0]["excerpt"]
+    assert accent.startswith("word0 word1") and accent.endswith(chr(0x2026))
