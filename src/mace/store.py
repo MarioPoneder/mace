@@ -24,6 +24,7 @@ from .util import (
     dumps,
     exact_case,
     fsync_dir,
+    new_page_path,
     now,
     page_path,
     paginate,
@@ -916,6 +917,8 @@ class Store:
             self.ensure_writable(project_id)
             root = self.project_dir(project_id)
             self.rescan(project_id)
+            with self.sql() as db:
+                known = {r["id"] for r in db.execute("SELECT id FROM pages WHERE project=?", (project_id,))}
             changes = {
                 rel: okf.normalize_page(data.decode(), rel[5:]).encode()
                 if data is not None
@@ -927,6 +930,9 @@ class Store:
             }
             for cid, markdown in pages.items():
                 rel = page_path(cid)
+                if markdown is not None and cid not in known:
+                    # An ID that is not yet a page. A page that exists keeps the ID it has.
+                    new_page_path(cid)
                 current_path = safe_path(root / "wiki", rel)
                 current = current_path.read_bytes() if current_path.exists() else None
                 actual = digest(current) if current is not None else None
@@ -1236,7 +1242,7 @@ class Store:
     def move(self, project_id, concept_id, new_id, expected_revision):
         with self.lock(project_id):
             old = self.read_page(project_id, concept_id)
-            if old["read_only"] or okf.reserved(page_path(new_id)) or okf.system_area(new_id):
+            if old["read_only"] or okf.reserved(new_page_path(new_id)) or okf.system_area(new_id):
                 raise MaceError("FORBIDDEN", "Only knowledge concepts can move.", 403)
             # Moving is also how a page created elsewhere joins concepts/.
             okf.check_new_concept_id(new_id)

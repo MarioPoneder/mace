@@ -87,29 +87,14 @@ NAME_BYTES = 255
 
 
 def page_path(concept_id: str):
-    """Check a concept ID as the path, the log entry, and the index entry that it becomes."""
-    names = concept_id.split("/")
-    try:
-        longest = max(len(name.encode()) for name in names)
-    except UnicodeEncodeError:
-        longest = NAME_BYTES
-    if (
-        len(concept_id) > 240
-        or ":" in concept_id
-        # A file name holds 255 bytes, and a character holds up to four.
-        or longest > NAME_BYTES - 15
-        # A line break forges an entry of the change log. A control sequence reaches a terminal.
-        or any(
-            unicodedata.category(c) in ("Cc", "Zl", "Zp") or ord(c) in DIRECTION_CONTROLS for c in concept_id
-        )
-        # A folder named like a page takes the place of that page.
-        or any(name != name.strip() or name.casefold().endswith(".md") for name in names)
-    ):
-        raise MaceError(
-            "VALIDATION_ERROR",
-            "Use a relative concept ID without .md, control characters, or spaces around a name. "
-            "A name holds at most 240 bytes.",
-        )
+    """The file of a page that may exist already.
+
+    An earlier version, a bundle, or an editor chose the ID of such a page. It keeps that ID:
+    apart from the spelling of reserved names, these are the rules that every version applied.
+    ``new_page_path`` has the rules for an ID that is not yet a page.
+    """
+    if len(concept_id) > 240 or concept_id.endswith(".md") or ":" in concept_id:
+        raise MaceError("VALIDATION_ERROR", "Use a relative concept ID without .md.")
     safe_path(Path("/bundle"), concept_id)
     parts = concept_id.split("/")
     # MACE's own folders and generated files have one spelling; another case would alias them
@@ -122,6 +107,32 @@ def page_path(concept_id: str):
     ) or (last.casefold() in ("index", "log") and last not in ("index", "log")):
         raise MaceError("VALIDATION_ERROR", "Use the lowercase spelling of reserved names.")
     return concept_id + ".md"
+
+
+def new_page_path(concept_id: str):
+    """Check an ID that is not yet a page, as the path, the log entry, and the index entry
+    that it becomes. The client chooses it."""
+    names = concept_id.split("/")
+    try:
+        longest = max(len(name.encode()) for name in names)
+    except UnicodeEncodeError:
+        longest = NAME_BYTES
+    if (
+        # A file name holds 255 bytes, and a character holds up to four.
+        longest > NAME_BYTES - 15
+        # A line break forges an entry of the change log. A control sequence reaches a terminal.
+        or any(
+            unicodedata.category(c) in ("Cc", "Zl", "Zp") or ord(c) in DIRECTION_CONTROLS for c in concept_id
+        )
+        # A folder named like a page takes the place of that page.
+        or any(name != name.strip() or name.casefold().endswith(".md") for name in names)
+    ):
+        raise MaceError(
+            "VALIDATION_ERROR",
+            "Use a relative concept ID without .md, control characters, or spaces around a name. "
+            "A name holds at most 240 bytes.",
+        )
+    return page_path(concept_id)
 
 
 def check_layout(root: Path, changes):

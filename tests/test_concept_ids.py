@@ -160,6 +160,8 @@ def test_scan_ignores_folders_named_like_pages_and_names_that_are_not_utf8(tmp_p
     assert [p["concept_id"] for p in store.pages(project)["items"] if p["title"] == "Inside"] == [
         "concepts/folder.md/inside"
     ]
+    assert store.read_page(project, "concepts/folder.md/inside")["title"] == "Inside"
+    assert len(store.context(project, "Body")["passages"]) == 2
     store.close()
     reopened = Store(root)
     assert reopened.read_page(project, "concepts/next")["title"] == "Next"
