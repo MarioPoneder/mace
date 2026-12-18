@@ -246,25 +246,40 @@ class Boundary:
             else:
                 limit = MAX_ARCHIVE + 1024 * 1024
             too_large = ("LIMIT_EXCEEDED", "Request exceeds the endpoint body limit.", 413)
-            try:
-                declared = int(headers.get("content-length", "0"))
-            except ValueError:
-                declared = 0
-            if declared > limit:
+            declared = headers.get("content-length", "")
+            if declared.isascii() and declared.isdigit() and int(declared) > limit:
                 # Refuse a declared size at once, before the application reads any of the body.
                 raise MaceError(*too_large)
-            received = 0
+            received, refused, started = 0, False, False
 
             async def bounded_receive():
-                nonlocal received
+                nonlocal received, refused
+                if refused:
+                    return {"type": "http.disconnect"}
                 message = await receive()
                 if message["type"] == "http.request":
                     received += len(message.get("body", b""))
                     if received > limit:
-                        raise MaceError(*too_large)
+                        # A body without Content-Length. End the request for the application as
+                        # a closed connection would, and answer in its place below.
+                        refused = True
+                        return {"type": "http.disconnect"}
                 return message
 
-            await self.app(scope, bounded_receive, secure_send)
+            async def bounded_send(message):
+                nonlocal started
+                if refused and not started:
+                    return  # What the application says about a request that it saw cut off.
+                started = started or message["type"] == "http.response.start"
+                await secure_send(message)
+
+            try:
+                await self.app(scope, bounded_receive, bounded_send)
+            except Exception:
+                if not refused:
+                    raise
+            if refused and not started:
+                raise MaceError(*too_large)
         except MaceError as exc:
             challenge = {}
             if path.startswith("/mcp") and exc.status == 401:

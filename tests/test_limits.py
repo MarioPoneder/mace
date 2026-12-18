@@ -1,5 +1,6 @@
 """Bounds on what a request may make the service read or compute."""
 
+import json
 import time
 
 import pytest
@@ -144,3 +145,33 @@ def test_search_excerpt_shows_the_first_match(store, project):
     # A word that the index matches in another spelling: the excerpt is the start of the page.
     accent = store.search(project, "st" + chr(0xE4) + "ging")["items"][0]["excerpt"]
     assert accent.startswith("word0 word1") and accent.endswith(chr(0x2026))
+
+
+def chunks(body, size=65536):
+    """A body that the client sends without Content-Length."""
+    for offset in range(0, len(body), size):
+        yield body[offset : offset + size]
+
+
+def test_body_without_content_length_gets_the_same_refusal(client):
+    """The declared size is tested first. A chunked body has none and is counted while it is
+    read. The application must not answer in its own way, or with a server error."""
+    reader = client.post("/api/clients", json={"label": "Reader"}).json()["token"]
+    project = client.post("/api/projects", json={"name": "Limits"}).json()["id"]
+    json_type = {"Content-Type": "application/json"}
+    pairing = client.post(
+        "/api/pair", content=chunks(b'{"code":"' + b"A" * (100 * 1024) + b'"}'), headers=json_type
+    )
+    assert pairing.status_code == 413, pairing.text
+    assert pairing.json()["error"]["code"] == "LIMIT_EXCEEDED"
+    call = {"name": "search", "arguments": {"project_id": project, "query": "x" * (2 * 1024 * 1024)}}
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call}).encode()
+    headers = {**MCP, **json_type, "Authorization": "Bearer " + reader, "Mcp-Method": "tools/call"}
+    large = client.post("/mcp", content=chunks(body), headers=headers)
+    assert large.status_code == 413, large.text
+    assert large.json()["error"]["code"] == "LIMIT_EXCEEDED"
+    # A small chunked request still works.
+    call["arguments"]["query"] = "staging"
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call}).encode()
+    small = client.post("/mcp", content=chunks(body), headers=headers)
+    assert small.status_code == 200 and not small.json()["result"].get("isError"), small.text
