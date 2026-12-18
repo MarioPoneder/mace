@@ -24,8 +24,10 @@ from .util import (
     dumps,
     exact_case,
     fsync_dir,
+    link_text,
     new_page_path,
     now,
+    page_link,
     page_path,
     paginate,
     safe_path,
@@ -987,9 +989,11 @@ class Store:
             old_log = (
                 (root / "wiki/log.md").read_text() if (root / "wiki/log.md").exists() else "# Change log\n"
             )
-            entries = ", ".join(f"[{c}](/{c}.md)" for c in pages)
+            # The message and the labels repeat concept IDs. Without brackets they cannot
+            # open a link around the real ones.
+            entries = ", ".join(f"[{link_text(c)}]({page_link(c)})" for c in pages)
             changes["wiki/log.md"] = (
-                f"# Change log\n\n## {now()[:10]}\n\n- {now()} · {actor}: {message} {entries}\n\n"
+                f"# Change log\n\n## {now()[:10]}\n\n- {now()} · {actor}: {link_text(message)} {entries}\n\n"
                 + trim_log(old_log.removeprefix("# Change log").lstrip())
             ).encode()
             p = json.loads((root / "project.json").read_text())

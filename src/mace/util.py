@@ -5,6 +5,7 @@ import tempfile
 import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
+from urllib.parse import quote
 
 from .errors import MaceError
 
@@ -133,6 +134,40 @@ def new_page_path(concept_id: str):
             "A name holds at most 240 bytes.",
         )
     return page_path(concept_id)
+
+
+def one_line(text: str):
+    """Text for one line of a generated page: no line breaks, controls, or direction controls."""
+    kept = (
+        " "
+        if c.isspace() or unicodedata.category(c) in ("Cc", "Zl", "Zp") or ord(c) in DIRECTION_CONTROLS
+        else c
+        for c in text
+    )
+    return " ".join("".join(kept).split())
+
+
+def link_text(text: str):
+    """Text that stands inside or beside a generated link: one line, and no brackets, so that
+    it cannot open or close a link of its own."""
+    return one_line(text.replace("[", "").replace("]", ""))
+
+
+def page_link(concept_id: str):
+    """The destination of a generated link to a page. ``okf.target_id`` reads it back.
+
+    A page from a bundle or an earlier version can have any ID. Whatever it holds, the
+    destination is one token for a Markdown reader: spaces, controls, brackets, and the
+    characters that a URL gives a meaning are percent-encoded.
+    """
+    return (
+        "/"
+        + "".join(
+            quote(c) if c in '()<>[]%#?"' or c.isspace() or unicodedata.category(c)[0] == "C" else c
+            for c in concept_id
+        )
+        + ".md"
+    )
 
 
 def check_layout(root: Path, changes):

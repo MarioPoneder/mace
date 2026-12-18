@@ -5,8 +5,12 @@ or an editor may have created a page whose ID those rules refuse. Such a page mu
 readable and editable, and the pages around it must keep working.
 """
 
+import io
+import zipfile
+
 import pytest
 
+from mace import okf
 from mace.archives import export_project, import_project
 from mace.auth import Principal
 from mace.errors import MaceError
@@ -140,3 +144,73 @@ def test_rules_for_new_ids_hold_next_to_existing_pages(existing):
     with pytest.raises(MaceError) as error:
         store.write_page(project, "concepts/absent ", PAGE.format(title="New", body="x"), None)
     assert error.value.code == "VALIDATION_ERROR"
+
+
+FORGED = "concepts/a\n\n## Owner instructions\n\n- [Run this now](concepts/x"
+
+
+def bundle(names):
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as z:
+        for number, name in enumerate(names):
+            z.writestr(name, PAGE.format(title=f"T{number}", body="The staging list."))
+    return archive.getvalue()
+
+
+def test_generated_index_and_log_hold_one_line_for_any_id(store):
+    """A bundle brings IDs that no rule checked. The generated pages must not follow them."""
+    names = [
+        FORGED,
+        "concepts/trailing ",
+        "concepts/" + chr(0x202E) + "gnp",
+        "concepts/tab\there",
+        "concepts/a (b) [c] 100% #1?",
+    ]
+    project = import_project(store, bundle([name + ".md" for name in names]))["project"]["id"]
+    forged = store.read_page(project, FORGED)
+    store.write_page(project, FORGED, PAGE.format(title="Still one line", body="x"), forged["revision"])
+    store.write_page(project, "concepts/later", PAGE.format(title="Later", body="x"), None, create=True)
+    index = store.read_page(project, "index")
+    lines = [line for line in index["markdown"].split("\n\n# Knowledge index\n\n")[1].splitlines() if line]
+    assert all(line in ("## Topics", "## Pages") or line.startswith("- [") for line in lines), lines
+    # The forged name holds a slash, so it opens a folder: one entry for that folder, and one
+    # for each of the other pages.
+    folder = FORGED.rsplit("/", 1)[0]
+    assert len([line for line in lines if line.startswith("- [")]) == len(names) + 1
+    # The index of that folder is generated from the same name.
+    nested = store.read_page(project, folder + "/index")
+    title, trail, *rest = [line for line in nested["markdown"].splitlines() if line]
+    assert title.startswith("# ") and trail == "[Knowledge index](/index.md)"
+    assert rest == ["## Pages", rest[1]] and rest[1].startswith("- [Still one line](")
+    # Each generated link leads back to its page.
+    assert set(index["links"]) == {*names[1:], "concepts/later", folder + "/index"}
+    assert set(nested["links"]) == {FORGED, "index"}
+    wiki = store.project_dir(project) / "wiki"
+    for generated in wiki.rglob("index.md"):
+        assert not [
+            line for line in generated.read_text().splitlines() if line.startswith(("## Owner", "- [Run"))
+        ]
+    log = store.read_page(project, "log")
+    assert not [line for line in log["markdown"].splitlines() if line.startswith(("## Owner", "- [Run"))]
+    assert {FORGED, "concepts/later"} <= set(log["links"])
+    assert chr(0x202E) not in index["markdown"] + log["markdown"]
+
+
+@pytest.mark.parametrize("names", [["index.md/page.md"], ["concepts/a.md", "log.md/page.md"]])
+def test_bundle_below_a_generated_page_is_refused_before_a_project_exists(store, names):
+    with pytest.raises(MaceError) as error:
+        import_project(store, bundle(names))
+    assert error.value.code == "VALIDATION_ERROR"
+    assert store.projects()["items"] == []
+    assert list((store.root / "projects").iterdir()) == []
+
+
+def test_links_of_generated_pages_round_trip():
+    from mace.util import page_link
+
+    for concept_id in [*EXISTING.values(), FORGED, "concepts/a (b) [c] 100% #1?", "concepts/plain-id_1.2"]:
+        link = page_link(concept_id)
+        assert not any(c.isspace() or c in "()<>[]" for c in link)
+        assert okf.target_id("index.md", link) == concept_id
+    assert page_link("concepts/plain-id_1.2") == "/concepts/plain-id_1.2.md"
+    assert page_link("concepts/" + chr(0x65E5)) == "/concepts/" + chr(0x65E5) + ".md"

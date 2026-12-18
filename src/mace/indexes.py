@@ -8,13 +8,16 @@ folders for new page IDs (concepts/<topic>/<page>); the folder tree becomes the 
 from collections import defaultdict
 from pathlib import PurePosixPath
 
+from .util import link_text, page_link
+
 HEADER = '---\nokf_version: "0.2"\n---\n\n'
 
 
 def _clean(text):
-    # One line for each entry: a line break in a title or description would start a block
-    # of its own in the generated index. A carriage return is a line break for Markdown too.
-    return " ".join(str(text).replace("[", "").replace("]", "").split())
+    # One line for each entry, whatever a title, a description, or an ID holds: a line break
+    # would start a block of its own in the generated index. No brackets, so that the text
+    # cannot open or close a link of its own.
+    return link_text(str(text))
 
 
 def folder_title(folder):
@@ -22,10 +25,15 @@ def folder_title(folder):
     return name[:1].upper() + name[1:] if name else folder
 
 
+def _folder_link(folder):
+    # A page from a bundle or an earlier version can have any ID, and its folders any name.
+    return f"[{_clean(folder_title(folder)) or 'Folder'}]({page_link(folder + '/index')})"
+
+
 def _entry(cid, meta):
-    title = _clean(meta.get("title", cid)) or cid
+    title = _clean(meta.get("title", cid)) or _clean(cid) or "Page"
     description = _clean(meta.get("description", ""))
-    return f"- [{title}](/{cid}.md)" + (f" — {description}" if description else "") + "\n"
+    return f"- [{title}]({page_link(cid)})" + (f" — {description}" if description else "") + "\n"
 
 
 def build(pages):
@@ -53,7 +61,7 @@ def build(pages):
         lines = ""
         for sub in sorted(children[folder]):
             count = totals[sub]
-            lines += f"- [{folder_title(sub)}](/{sub}/index.md) — {count} page{'s' * (count != 1)}\n"
+            lines += f"- {_folder_link(sub)} — {count} page{'s' * (count != 1)}\n"
         return lines
 
     def listing(folder):
@@ -80,8 +88,9 @@ def build(pages):
         parts = folder.split("/")
         for i in range(2, len(parts)):
             parent = "/".join(parts[:i])
-            trail.append(f"[{folder_title(parent)}](/{parent}/index.md)")
+            trail.append(_folder_link(parent))
         # OKF: only the root index carries frontmatter; nested indexes are plain Markdown.
-        text = f"# {folder_title(folder)}\n\n" + " › ".join(trail) + "\n\n" + listing(folder)
+        title = _clean(folder_title(folder)) or "Folder"
+        text = f"# {title}\n\n" + " › ".join(trail) + "\n\n" + listing(folder)
         result[f"{folder}/index.md"] = text.rstrip("\n") + "\n"
     return result

@@ -92,7 +92,10 @@ def import_project(store, payload, name="Imported knowledge"):
         if not wiki or not any(p.endswith(".md") for p in wiki):
             raise MaceError("VALIDATION_ERROR", "Archive has no Markdown bundle.")
         # A page inside the file of another page, or a name that is too long, cannot be written.
-        check_layout(store.root / "import-validation", wiki)
+        # The check runs before the project exists, at a path of the same length, and with the
+        # two pages that every project has.
+        folder = store.root / "projects" / ("0" * 36) / "wiki"
+        check_layout(folder, {"index.md": b"", "log.md": b"", **wiki})
         warnings = []
         ids = {p[:-3] for p in wiki if p.endswith(".md")}
         for rel, data in wiki.items():
