@@ -45,7 +45,10 @@ def check_new_concept_id(concept_id):
         )
 
 
-def parse(markdown: str, path: str):
+def parse(markdown: str, path: str, stored: bool = False):
+    # ``stored`` is for the page that a write replaces. An earlier version accepted NaN and
+    # infinity. The state of such a page, its protection and its verification, must stay
+    # readable, or the page could never be repaired.
     try:
         size = len(markdown.encode())
     except UnicodeEncodeError:
@@ -101,7 +104,7 @@ def parse(markdown: str, path: str):
         # The index stores metadata as UTF-8 JSON, and readers receive it as JSON. Reject trees
         # that this cannot represent: date keys, NaN and infinity, and strings that are not
         # Unicode text. A YAML escape for a lone surrogate yields such a string from ASCII input.
-        json.dumps(meta, default=str, ensure_ascii=False, allow_nan=False).encode()
+        json.dumps(meta, default=str, ensure_ascii=False, allow_nan=stored).encode()
     except (TypeError, ValueError, RecursionError):
         raise MaceError(
             "VALIDATION_ERROR", "Frontmatter needs plain scalar keys, finite numbers, and valid Unicode text."
