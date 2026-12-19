@@ -19,6 +19,57 @@ from .util import atomic_write, digest, dumps, fsync_dir, now, page_path, pagina
 
 LOG_ENTRIES = 1000
 LOG_TRIMMED = "## Older entries\n\n- Earlier entries were removed to keep this log bounded.\n"
+# Changes MACE makes on its own, such as tag normalization. Never the owner's writing.
+SYSTEM = "mace:system"
+MAX_FILTER_TAGS = 20
+
+
+def edit_distance(a, b, limit):
+    """Levenshtein distance, or limit + 1 once it is certain to exceed limit."""
+    if abs(len(a) - len(b)) > limit:
+        return limit + 1
+    previous = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        current = [i]
+        for j, cb in enumerate(b, 1):
+            current.append(min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (ca != cb)))
+        if min(current) > limit:
+            return limit + 1
+        previous = current
+    return previous[-1]
+
+
+def singular(tag):
+    for plural, single in (("ies", "y"), ("sses", "ss"), ("ches", "ch"), ("shes", "sh"), ("xes", "x")):
+        if tag.endswith(plural) and len(tag) > len(plural) + 1:
+            return tag[: -len(plural)] + single
+    if tag.endswith("s") and not tag.endswith("ss") and len(tag) > 3:
+        return tag[:-1]
+    return tag
+
+
+def similar(a, b):
+    """Why two normalized tags look like the same tag, or None."""
+    if a.replace("-", "") == b.replace("-", ""):
+        return "hyphen"
+    if singular(a.replace("-", "")) == singular(b.replace("-", "")):
+        return "plural"
+    # Different numbers mean different things: 2024-q1 is not a misspelling of 2024-q2.
+    if re.findall(r"\d+", a) != re.findall(r"\d+", b):
+        return None
+    shorter = min(len(a), len(b))
+    limit = 2 if shorter >= 9 else 1 if shorter >= 5 else 0
+    if limit and edit_distance(a, b, limit) <= limit:
+        return "spelling"
+    return None
+
+
+def filter_tags(tag=None, tags=None):
+    """The normalized tags a page must all carry, from the single and the repeated filter."""
+    wanted = set(okf.normalize_tags(([tag] if tag else []) + list(tags or [])))
+    if len(wanted) > MAX_FILTER_TAGS:
+        raise MaceError("LIMIT_EXCEEDED", f"Filter by at most {MAX_FILTER_TAGS} tags.")
+    return wanted
 
 
 def trim_log(entries):
@@ -70,6 +121,8 @@ class Store:
             CREATE TABLE IF NOT EXISTS browser_sessions (hash TEXT PRIMARY KEY, csrf TEXT, expires INTEGER);
             CREATE TABLE IF NOT EXISTS receipts (project TEXT, key TEXT, data TEXT,
                 PRIMARY KEY(project,key));
+            CREATE TABLE IF NOT EXISTS maintenance (project TEXT, name TEXT, at TEXT,
+                PRIMARY KEY(project,name));
         """)
         if "projects" not in {row["name"] for row in self.db.execute("PRAGMA table_info(clients)")}:
             # Connections made before project scopes keep access to every project.
@@ -116,6 +169,12 @@ class Store:
                     self.rescan(p.name)
         with self.sql() as db:
             db.execute("PRAGMA user_version=3")
+        for p in (self.root / "projects").iterdir():
+            if p.is_dir() and not p.is_symlink() and (p / "project.json").exists():
+                try:
+                    self.normalize_existing_tags(p.name)
+                except MaceError:
+                    pass  # The project stays readable; the next start tries again.
 
     def close(self):
         # A cancelled asyncio watcher may still be finishing in a worker thread.
@@ -234,7 +293,39 @@ class Store:
             self._transaction(
                 project_id, {"project.json": dumps(p).encode()}, "human:owner", "Update project"
             )
+            if not p["archived"]:
+                # An archived project skipped the tag normalization at startup.
+                self.normalize_existing_tags(project_id)
             return self.project(project_id)
+
+    def normalize_existing_tags(self, project_id):
+        """Normalize the tags of pages written before tags were normalized, once per project.
+
+        Every later write is normalized by publish. This is one logged change by MACE itself:
+        it keeps each page's protection as it is, since it is not the owner's own writing.
+        """
+        with self.lock(project_id):
+            with self.sql() as db:
+                if db.execute(
+                    "SELECT 1 FROM maintenance WHERE project=? AND name='normalize-tags'", (project_id,)
+                ).fetchone():
+                    return []
+            if self.project(project_id)["archived"]:
+                return []
+            pages, bases = {}, {}
+            for row in self._rows(project_id):
+                if okf.reserved(row["id"] + ".md"):
+                    continue
+                normalized = okf.normalize_page(row["markdown"], row["id"] + ".md")
+                if normalized != row["markdown"]:
+                    pages[row["id"]], bases[row["id"]] = normalized, row["revision"]
+            if pages:
+                self.publish(project_id, pages, bases, SYSTEM, "Normalize tags")
+            with self.sql() as db:
+                db.execute(
+                    "INSERT OR IGNORE INTO maintenance VALUES (?,?,?)", (project_id, "normalize-tags", now())
+                )
+            return sorted(pages)
 
     def _apply(self, root, record):
         for rel, encoded in record["after"].items():
@@ -495,7 +586,8 @@ class Store:
             "status": m.get("status", "stable"),
         }
 
-    def pages(self, project_id, cursor=None, limit=100, path="", type=None, tag=None):
+    def pages(self, project_id, cursor=None, limit=100, path="", type=None, tag=None, tags=None):
+        wanted = filter_tags(tag, tags)
         with self.lock(project_id):
             self.project(project_id)
             with self.sql() as db:
@@ -510,9 +602,101 @@ class Store:
                 for i in items
                 if i["concept_id"].startswith(path)
                 and (not type or i["type"] == type)
-                and (not tag or tag in i["tags"])
+                and wanted <= set(okf.normalize_tags(i["tags"]))
             ]
             return {"project_id": project_id, **paginate(items, cursor, limit)}
+
+    def _tag_rows(self, project_id):
+        """(concept ID, revision, metadata) for every page that can carry tags."""
+        self.project(project_id)
+        with self.sql() as db:
+            rows = db.execute(
+                "SELECT id,revision,metadata FROM pages WHERE project=? AND diagnostic IS NULL ORDER BY id",
+                (project_id,),
+            ).fetchall()
+        return [
+            (r["id"], r["revision"], json.loads(r["metadata"]))
+            for r in rows
+            if not okf.reserved(r["id"] + ".md")
+        ]
+
+    def tags(self, project_id):
+        """The project's tags and page types, each with its page count, most used first."""
+        with self.lock(project_id):
+            tags, types = {}, {}
+            for _, _, meta in self._tag_rows(project_id):
+                for tag in okf.normalize_tags(meta.get("tags", [])):
+                    tags[tag] = tags.get(tag, 0) + 1
+                types[meta["type"]] = types.get(meta["type"], 0) + 1
+
+            def counted(counts):
+                return [
+                    {"name": name, "count": count}
+                    for name, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+                ]
+
+            return {"project_id": project_id, "tags": counted(tags), "types": counted(types)}
+
+    def similar_tags(self, project_id):
+        """Groups of tags that look like one tag spelled differently, with a suggested name for each."""
+        counts = {t["name"]: t["count"] for t in self.tags(project_id)["tags"]}
+        names = sorted(counts)
+        parent = {name: name for name in names}
+        reasons = {}
+
+        def root(name):
+            while parent[name] != name:
+                parent[name] = parent[parent[name]]
+                name = parent[name]
+            return name
+
+        for i, a in enumerate(names):
+            for b in names[i + 1 :]:
+                reason = similar(a, b)
+                if reason:
+                    parent[root(a)] = root(b)
+                    reasons.setdefault((a, b), reason)
+        groups = {}
+        for name in names:
+            groups.setdefault(root(name), []).append(name)
+        items = []
+        for members in groups.values():
+            if len(members) < 2:
+                continue
+            # The most used spelling is the suggested name; on a tie, the shorter, then the first.
+            members.sort(key=lambda n: (-counts[n], len(n), n))
+            items.append(
+                {
+                    "suggested": members[0],
+                    "tags": [{"name": n, "count": counts[n]} for n in members],
+                    "reasons": sorted({r for (a, b), r in reasons.items() if a in members}),
+                }
+            )
+        items.sort(key=lambda g: (-sum(t["count"] for t in g["tags"]), g["suggested"]))
+        return {"project_id": project_id, "groups": items}
+
+    def merge_tags(self, project_id, source, target):
+        """Replace one tag with another on every page, as one owner change. Protection is unchanged."""
+        source, target = okf.normalize_tag(source), okf.normalize_tag(target)
+        if not source or not target or source == target:
+            raise MaceError("VALIDATION_ERROR", "Name two different tags to merge.")
+        with self.lock(project_id):
+            self.ensure_writable(project_id)
+            pages, bases = {}, {}
+            for cid, _, meta in self._tag_rows(project_id):
+                if source not in okf.normalize_tags(meta.get("tags", [])):
+                    continue
+                path = page_path(cid)
+                current = safe_path(self.project_dir(project_id) / "wiki", path).read_bytes()
+                meta, body = okf.parse(current.decode(), path)
+                meta["tags"] = [target if t == source else t for t in okf.normalize_tags(meta["tags"])]
+                pages[cid], bases[cid] = okf.render(meta, body), digest(current)
+            if not pages:
+                raise MaceError("TAG_NOT_FOUND", f"No page has the tag {source!r}.", 404)
+            published = self.publish(
+                project_id, pages, bases, "human:owner", f"Merge tag {source} into {target}"
+            )
+            return {**published, "source": source, "target": target}
 
     def wiki_map(self, project_id):
         """Every knowledge page's ID, title, and description, for synthesis to place new knowledge."""
@@ -609,7 +793,15 @@ class Store:
             self.ensure_writable(project_id)
             root = self.project_dir(project_id)
             self.rescan(project_id)
-            changes = dict(extra or {})
+            changes = {
+                rel: okf.normalize_page(data.decode(), rel[5:]).encode()
+                if data is not None
+                and rel.startswith("wiki/")
+                and rel.endswith(".md")
+                and not okf.reserved(rel[5:])
+                else data
+                for rel, data in (extra or {}).items()
+            }
             for cid, markdown in pages.items():
                 rel = page_path(cid)
                 current_path = safe_path(root / "wiki", rel)
@@ -634,7 +826,8 @@ class Store:
                             current_revision=actual,
                         )
                 if markdown is not None:
-                    okf.parse(markdown, rel)
+                    # Every writer goes through here, so every write gets one spelling per tag.
+                    markdown = okf.normalize_page(markdown, rel)
                 changes["wiki/" + rel] = markdown.encode() if markdown is not None else None
             with self.sql() as db:
                 # The index needs titles and descriptions only; use the stored metadata.
@@ -946,7 +1139,9 @@ class Store:
         include_inactive=False,
         cursor=None,
         include_sources=True,
+        tags=None,
     ):
+        wanted = filter_tags(tag, tags)
         with self.lock(project_id):
             self.project(project_id)
             paginate([], cursor, limit)
@@ -961,9 +1156,9 @@ class Store:
             if type:
                 clauses.append("json_extract(pages.metadata, '$.type')=?")
                 params.append(type)
-            if tag:
+            for wanted_tag in sorted(wanted):
                 clauses.append("EXISTS (SELECT 1 FROM json_each(pages.metadata, '$.tags') WHERE value=?)")
-                params.append(tag)
+                params.append(wanted_tag)
             if not include_inactive:
                 clauses.append(
                     "coalesce(json_extract(pages.metadata, '$.status'),'stable') NOT IN ('draft','deprecated')"
