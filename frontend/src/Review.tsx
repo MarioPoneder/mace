@@ -1,0 +1,633 @@
+import React, { useMemo, useState } from "react";
+import { Check, FileText, GitMerge, X } from "lucide-react";
+import { api } from "./api";
+import { diffLines, diffStats, withContext, type DiffLine } from "./diff";
+
+export type ReviewItem = {
+  concept_id: string;
+  before: string;
+  after: string;
+  expected_revision: string | null;
+  outdated?: boolean;
+  unit?: string;
+  decision?: "accept" | "reject" | null;
+  retired?: boolean;
+  merged_into?: string;
+};
+export type ReviewData = {
+  project_id: string;
+  job_id: string;
+  title?: string;
+  items: ReviewItem[];
+  units?: {
+    unit: string;
+    kind: "page" | "merge";
+    concept_ids: string[];
+    decision: "accept" | "reject" | null;
+  }[];
+  pending?: string[];
+  sources?: { job_id: string; source_id: string; title: string }[];
+  change_requests?: { note: string; at?: string; by?: string }[];
+  warnings: string[];
+  outdated: string[];
+};
+
+function DiffView({ lines, split }: { lines: DiffLine[]; split: boolean }) {
+  const [all, setAll] = useState(false);
+  const shown = all ? lines : withContext(lines);
+  const gapButton = (n: number) => (
+    <button className="gap-button" onClick={() => setAll(true)}>
+      Show {n} unchanged line{n === 1 ? "" : "s"}
+    </button>
+  );
+  if (!lines.some((l) => l.kind !== "same"))
+    return <p className="muted small diff-empty">No changes to the text.</p>;
+  if (!split)
+    return (
+      <table className="diff-table" aria-label="Changes">
+        <tbody>
+          {shown.map((l, i) =>
+            "gap" in l ? (
+              <tr className="diff-gap" key={i}>
+                <td colSpan={3}>{gapButton(l.gap)}</td>
+              </tr>
+            ) : (
+              <tr className={"diff-" + l.kind} key={i}>
+                <td className="ln">{l.old ?? ""}</td>
+                <td className="ln">{l.new ?? ""}</td>
+                <td className="code">
+                  <span className="sign" aria-hidden="true">
+                    {l.kind === "add" ? "+" : l.kind === "del" ? "−" : " "}
+                  </span>
+                  <span className="sr-only">
+                    {l.kind === "add"
+                      ? "Added: "
+                      : l.kind === "del"
+                        ? "Removed: "
+                        : ""}
+                  </span>
+                  {l.text}
+                </td>
+              </tr>
+            ),
+          )}
+        </tbody>
+      </table>
+    );
+  // Split view: pair removed and added lines side by side.
+  const rows: { left?: DiffLine; right?: DiffLine; gap?: number }[] = [];
+  let dels: DiffLine[] = [];
+  let adds: DiffLine[] = [];
+  const flush = () => {
+    for (let k = 0; k < Math.max(dels.length, adds.length); k++)
+      rows.push({ left: dels[k], right: adds[k] });
+    dels = [];
+    adds = [];
+  };
+  for (const l of shown) {
+    if ("gap" in l) {
+      flush();
+      rows.push({ gap: l.gap });
+    } else if (l.kind === "del") dels.push(l);
+    else if (l.kind === "add") adds.push(l);
+    else {
+      flush();
+      rows.push({ left: l, right: l });
+    }
+  }
+  flush();
+  return (
+    <table className="diff-table split" aria-label="Changes side by side">
+      <tbody>
+        {rows.map((r, i) =>
+          r.gap !== undefined ? (
+            <tr className="diff-gap" key={i}>
+              <td colSpan={4}>{gapButton(r.gap)}</td>
+            </tr>
+          ) : (
+            <tr key={i}>
+              <td className="ln">{r.left?.old ?? ""}</td>
+              <td
+                className={
+                  "code " + (r.left ? "diff-" + r.left.kind : "diff-none")
+                }
+              >
+                {r.left?.text}
+              </td>
+              <td className="ln">{r.right?.new ?? ""}</td>
+              <td
+                className={
+                  "code " + (r.right ? "diff-" + r.right.kind : "diff-none")
+                }
+              >
+                {r.right?.text}
+              </td>
+            </tr>
+          ),
+        )}
+      </tbody>
+    </table>
+  );
+}
+
+// A review laid out like a pull request: notes and sources on one tab, every changed page as
+// a diff on the other, decided page by page or all at once.
+export function Review({
+  review,
+  prefix,
+  readOnly,
+  protectedPages,
+  render,
+  onClose,
+  onDone,
+  onReload,
+}: {
+  review: ReviewData;
+  prefix: string;
+  readOnly: boolean;
+  protectedPages: Set<string>;
+  render: (markdown: string, cid: string) => React.ReactNode;
+  onClose: () => void;
+  onDone: (message: string) => Promise<void>;
+  onReload: () => Promise<void>;
+}) {
+  const [tab, setTab] = useState<"files" | "conversation">("files");
+  const [split, setSplit] = useState(false);
+  const [viewed, setViewed] = useState<Record<string, boolean>>({});
+  const [mode, setMode] = useState<Record<string, "diff" | "preview" | "edit">>(
+    {},
+  );
+  const [edits, setEdits] = useState<Record<string, string>>({});
+  const [note, setNote] = useState("");
+  const [markVerified, setMarkVerified] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const perPage = !!review.units;
+  const base = prefix + "/jobs/" + review.job_id;
+
+  // One card per unit: a page, or a merge (the kept page plus the pages it retires).
+  const units = useMemo(() => {
+    const list =
+      review.units ??
+      review.items
+        .filter((i) => !i.retired)
+        .map((i) => ({
+          unit: i.concept_id,
+          kind: review.items.some((r) => r.merged_into === i.concept_id)
+            ? ("merge" as const)
+            : ("page" as const),
+          concept_ids: [
+            i.concept_id,
+            ...review.items
+              .filter((r) => r.merged_into === i.concept_id)
+              .map((r) => r.concept_id),
+          ],
+          decision: null,
+        }));
+    return list.map((u) => {
+      const kept =
+        review.items.find((i) => i.concept_id === u.unit && !i.retired) ??
+        review.items.find((i) => u.concept_ids.includes(i.concept_id))!;
+      const retired = review.items.filter(
+        (i) => i.retired && u.concept_ids.includes(i.concept_id),
+      );
+      const after = edits[u.unit] ?? kept.after;
+      const lines = kept.retired ? [] : diffLines(kept.before, after);
+      return { ...u, kept, retired, after, lines, stats: diffStats(lines) };
+    });
+  }, [review, edits]);
+  const totals = units.reduce(
+    (t, u) => ({
+      added: t.added + u.stats.added,
+      removed: t.removed + u.stats.removed,
+    }),
+    { added: 0, removed: 0 },
+  );
+  const pending = units.filter((u) => !u.decision);
+  const outdated = new Set(review.outdated);
+
+  async function act(f: () => Promise<void>) {
+    setBusy(true);
+    setError("");
+    try {
+      await f();
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function decide(
+    list: {
+      concept_id: string;
+      decision: "accept" | "reject";
+      markdown?: string;
+    }[],
+  ) {
+    const job: any = await api(base + "/review/pages", "POST", {
+      decisions: list,
+    });
+    if (job.state && job.state !== "needs_review")
+      await onDone(
+        job.state === "published" || job.state === "completed"
+          ? "Reviewed changes published."
+          : "Review finished.",
+      );
+    else await onReload();
+  }
+  async function acceptAll() {
+    await api(base + "/review", "POST", {
+      accept: true,
+      ...(markVerified ? { mark_verified: true } : {}),
+      expected_revisions: Object.fromEntries(
+        review.items.map((i) => [i.concept_id, i.expected_revision]),
+      ),
+      edited_pages: Object.fromEntries(
+        units
+          .filter((u) => !u.kept.retired)
+          .map((u) => [u.kept.concept_id, u.after]),
+      ),
+    });
+    await onDone("Reviewed changes published.");
+  }
+
+  return (
+    <div className="modal-backdrop">
+      <section
+        className="modal review-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="review-title"
+      >
+        <button className="close" aria-label="Close review" onClick={onClose}>
+          <X size={20} />
+        </button>
+        <p className="eyebrow">REVIEW</p>
+        <h2 id="review-title">Review proposed changes</h2>
+        <p className="review-summary">
+          {review.title ? <strong>{review.title}</strong> : null}
+          {review.title ? " · " : ""}
+          {units.length} page{units.length === 1 ? "" : "s"} ·{" "}
+          <span className="added">+{totals.added}</span>{" "}
+          <span className="removed">−{totals.removed}</span>
+          {perPage && pending.length < units.length
+            ? ` · ${units.length - pending.length} of ${units.length} decided`
+            : ""}
+        </p>
+        {error && (
+          <div className="banner error" role="alert">
+            {error}
+          </div>
+        )}
+        {review.outdated.length > 0 && (
+          <div className="banner error" role="alert">
+            <p>
+              This proposal is based on an older version of{" "}
+              {review.outdated.join(", ")}. Accepting it would undo the changes
+              made since, so synthesize it again against the current pages.
+            </p>
+            <button
+              className="primary"
+              disabled={busy || readOnly}
+              onClick={() =>
+                void act(async () => {
+                  await api(base + "/retry", "POST");
+                  await onDone(
+                    "Synthesizing again against the current pages. The new proposal will wait for your review.",
+                  );
+                })
+              }
+            >
+              Synthesize again
+            </button>
+          </div>
+        )}
+        <div className="tabs" role="tablist" aria-label="Review sections">
+          <button
+            role="tab"
+            aria-selected={tab === "conversation"}
+            onClick={() => setTab("conversation")}
+          >
+            Notes and sources
+            {review.warnings.length > 0 && (
+              <span className="tab-count">{review.warnings.length}</span>
+            )}
+          </button>
+          <button
+            role="tab"
+            aria-selected={tab === "files"}
+            onClick={() => setTab("files")}
+          >
+            Pages changed <span className="tab-count">{units.length}</span>
+          </button>
+        </div>
+
+        {tab === "conversation" ? (
+          <div className="review-conversation" role="tabpanel">
+            <h3>What the model noted</h3>
+            {review.warnings.length === 0 && (
+              <p className="muted">No warnings or contradictions.</p>
+            )}
+            <ul className="review-notes">
+              {review.warnings.map((w, i) => (
+                <li key={i}>{w}</li>
+              ))}
+            </ul>
+            {review.sources && review.sources.length > 0 && (
+              <>
+                <h3>Sources</h3>
+                <ul className="review-notes">
+                  {review.sources.map((s) => (
+                    <li key={s.job_id}>
+                      <FileText
+                        size={14}
+                        strokeWidth={1.75}
+                        aria-hidden="true"
+                      />{" "}
+                      {s.title}{" "}
+                      <span className="popover-meta">{s.source_id}</span>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+            {(review.change_requests?.length ?? 0) > 0 && (
+              <>
+                <h3>Your earlier requests</h3>
+                <ul className="review-notes">
+                  {review.change_requests!.map((c, i) => (
+                    <li key={i}>{c.note}</li>
+                  ))}
+                </ul>
+              </>
+            )}
+            {perPage && (
+              <form
+                className="request-changes"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void act(async () => {
+                    await api(base + "/request-changes", "POST", { note });
+                    await onDone(
+                      "Synthesizing again with your note. The new proposal will wait for your review.",
+                    );
+                  });
+                }}
+              >
+                <label>
+                  Request changes
+                  <textarea
+                    rows={3}
+                    maxLength={4000}
+                    value={note}
+                    placeholder="Tell the model what to change, e.g. keep the existing section on rollbacks."
+                    onChange={(e) => setNote(e.target.value)}
+                  />
+                </label>
+                <button disabled={busy || readOnly || !note.trim()}>
+                  Request changes
+                </button>
+              </form>
+            )}
+          </div>
+        ) : (
+          <div role="tabpanel">
+            <div className="review-toolbar">
+              <div className="segmented" role="group" aria-label="Diff layout">
+                <button aria-pressed={!split} onClick={() => setSplit(false)}>
+                  Unified
+                </button>
+                <button aria-pressed={split} onClick={() => setSplit(true)}>
+                  Split
+                </button>
+              </div>
+              <span className="muted small">
+                {Object.values(viewed).filter(Boolean).length} of {units.length}{" "}
+                viewed
+              </span>
+            </div>
+            {units.map((u) => {
+              const m = mode[u.unit] ?? "diff";
+              const isNew = !u.kept.before;
+              const decided = u.decision;
+              return (
+                <article
+                  className={"review-file" + (decided ? " decided" : "")}
+                  key={u.unit}
+                  aria-label={u.unit}
+                >
+                  <header className="review-file-header">
+                    <label className="viewed">
+                      <input
+                        type="checkbox"
+                        checked={!!viewed[u.unit]}
+                        onChange={(e) =>
+                          setViewed({ ...viewed, [u.unit]: e.target.checked })
+                        }
+                      />
+                      <span className="sr-only">Viewed {u.unit}</span>
+                    </label>
+                    {u.kind === "merge" ? (
+                      <GitMerge
+                        size={15}
+                        strokeWidth={1.75}
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <FileText
+                        size={15}
+                        strokeWidth={1.75}
+                        aria-hidden="true"
+                      />
+                    )}
+                    <code>{u.unit}</code>
+                    <span className="added">+{u.stats.added}</span>
+                    <span className="removed">−{u.stats.removed}</span>
+                    {isNew && <span className="pill">New page</span>}
+                    {u.kind === "merge" && (
+                      <span className="pill">
+                        Merges {u.retired.length} page
+                        {u.retired.length === 1 ? "" : "s"}
+                      </span>
+                    )}
+                    {protectedPages.has(u.unit) && (
+                      <span
+                        className="pill"
+                        title="You edited this page, so changes to it wait for you"
+                      >
+                        Protected · you edited it
+                      </span>
+                    )}
+                    {u.concept_ids.some((c) => outdated.has(c)) && (
+                      <span className="pill outdated">
+                        Based on an older version
+                      </span>
+                    )}
+                    {decided && (
+                      <span className={"decision " + decided}>
+                        {decided === "accept" ? "Accepted" : "Rejected"}
+                      </span>
+                    )}
+                    <span className="review-file-actions">
+                      {!decided && !u.kept.retired && (
+                        <div
+                          className="segmented"
+                          role="group"
+                          aria-label={"View " + u.unit}
+                        >
+                          {(["diff", "preview", "edit"] as const).map((v) => (
+                            <button
+                              key={v}
+                              aria-pressed={m === v}
+                              onClick={() => setMode({ ...mode, [u.unit]: v })}
+                            >
+                              {v === "diff"
+                                ? "Changes"
+                                : v === "preview"
+                                  ? "Preview"
+                                  : "Edit"}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {perPage && !decided && (
+                        <>
+                          <button
+                            disabled={busy || readOnly}
+                            onClick={() =>
+                              void act(() =>
+                                decide([
+                                  { concept_id: u.unit, decision: "reject" },
+                                ]),
+                              )
+                            }
+                          >
+                            Reject
+                          </button>
+                          <button
+                            className="primary"
+                            disabled={
+                              busy ||
+                              readOnly ||
+                              u.concept_ids.some((c) => outdated.has(c))
+                            }
+                            onClick={() =>
+                              void act(() =>
+                                decide([
+                                  {
+                                    concept_id: u.unit,
+                                    decision: "accept",
+                                    ...(edits[u.unit] !== undefined
+                                      ? { markdown: edits[u.unit] }
+                                      : {}),
+                                  },
+                                ]),
+                              )
+                            }
+                          >
+                            <Check size={14} /> Accept
+                            {edits[u.unit] !== undefined ? " edited" : ""}
+                          </button>
+                        </>
+                      )}
+                    </span>
+                  </header>
+                  {!viewed[u.unit] && !decided && (
+                    <div className="review-file-body">
+                      {m === "diff" && (
+                        <DiffView lines={u.lines} split={split} />
+                      )}
+                      {m === "preview" && (
+                        <div className="review-preview">
+                          {render(u.after, u.unit)}
+                        </div>
+                      )}
+                      {m === "edit" && (
+                        <label className="review-edit">
+                          Proposed Markdown
+                          <textarea
+                            rows={16}
+                            value={u.after}
+                            onChange={(e) =>
+                              setEdits({ ...edits, [u.unit]: e.target.value })
+                            }
+                          />
+                        </label>
+                      )}
+                      {u.retired.map((r) => (
+                        <details className="retired" key={r.concept_id}>
+                          <summary>
+                            <code>{r.concept_id}</code> is retired into{" "}
+                            <code>{u.unit}</code>; links to it will point there
+                          </summary>
+                          <pre>{r.before}</pre>
+                        </details>
+                      ))}
+                    </div>
+                  )}
+                </article>
+              );
+            })}
+          </div>
+        )}
+
+        <footer className="review-footer">
+          <button
+            disabled={busy || readOnly}
+            onClick={() =>
+              void act(async () => {
+                if (perPage && pending.length < units.length)
+                  await decide(
+                    pending.map((u) => ({
+                      concept_id: u.unit,
+                      decision: "reject" as const,
+                    })),
+                  );
+                else {
+                  await api(base + "/review", "POST", { accept: false });
+                  await onDone("Change set rejected.");
+                }
+              })
+            }
+          >
+            {perPage && pending.length < units.length
+              ? "Reject the rest"
+              : "Reject change set"}
+          </button>
+          <label className="review-verify">
+            <input
+              type="checkbox"
+              checked={markVerified}
+              disabled={perPage && pending.length < units.length}
+              onChange={(e) => setMarkVerified(e.target.checked)}
+            />
+            Also mark accepted pages as verified
+          </label>
+          <button
+            className="primary"
+            disabled={busy || readOnly || review.outdated.length > 0}
+            onClick={() =>
+              void act(async () => {
+                if (perPage && pending.length < units.length)
+                  await decide(
+                    pending.map((u) => ({
+                      concept_id: u.unit,
+                      decision: "accept" as const,
+                      ...(edits[u.unit] !== undefined
+                        ? { markdown: edits[u.unit] }
+                        : {}),
+                    })),
+                  );
+                else await acceptAll();
+              })
+            }
+          >
+            {perPage && pending.length < units.length
+              ? "Accept the rest"
+              : "Accept reviewed changes"}
+          </button>
+        </footer>
+      </section>
+    </div>
+  );
+}

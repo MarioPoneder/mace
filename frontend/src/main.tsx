@@ -18,6 +18,7 @@ import {
   Link2,
   LockKeyhole,
   Plus,
+  RefreshCw,
   Search,
   Settings2,
   ShieldCheck,
@@ -35,6 +36,8 @@ import { Vault } from "./Vault";
 import { VaultApproval } from "./VaultApproval";
 import { Combobox } from "./Combobox";
 import { PageList } from "./PageList";
+import { Review } from "./Review";
+import { SynthesisActions } from "./SynthesisActions";
 import {
   ManageTags,
   readTags,
@@ -157,7 +160,7 @@ function App() {
   const [filterTags, setFilterTags] = useState<string[]>([]);
   const [tagStats, setTagStats] = useState<TagStats>({ tags: [], types: [] });
   const [tagsOpen, setTagsOpen] = useState(false);
-  const [markVerified, setMarkVerified] = useState(false);
+  const [synthOpen, setSynthOpen] = useState(false);
   const [filterStatus, setFilterStatus] = useState("");
   const [results, setResults] = useState<any[] | null>(null);
   const [editing, setEditing] = useState(false);
@@ -1431,6 +1434,30 @@ function App() {
                           <button onClick={() => setHistoryOpen(true)}>
                             <History size={15} /> History
                           </button>
+                          {page.concept_id.startsWith("concepts/") &&
+                            page.sources?.length > 0 && (
+                              <button
+                                disabled={busy || project.archived}
+                                title="Rewrite this page from all the sources it cites, in one model call. Other pages are left alone."
+                                onClick={() =>
+                                  void run(async () => {
+                                    await api(
+                                      prefix + "/pages/refresh",
+                                      "POST",
+                                      {
+                                        concept_id: page.concept_id,
+                                      },
+                                    );
+                                    setJobs(await allItems(prefix + "/jobs"));
+                                    setNotice(
+                                      "Refreshing this page from its sources. You'll see the result in Ingestion activity.",
+                                    );
+                                  })
+                                }
+                              >
+                                <RefreshCw size={15} /> Refresh from sources
+                              </button>
+                            )}
                           {page.verification !== "verified" ||
                           page.verification_asserted ? (
                             <button
@@ -1763,19 +1790,17 @@ function App() {
               </h2>
               <div className="actions">
                 <button
-                  disabled={busy || project.archived}
-                  title="Find pages that cover the same topic and propose merging them. Nothing changes until you accept the review."
-                  onClick={() =>
-                    void run(async () => {
-                      await api(prefix + "/reorganise", "POST", {});
-                      setJobs(await allItems(prefix + "/jobs"));
-                      setNotice(
-                        "Looking for duplicate pages. Merges wait for your review.",
-                      );
-                    })
-                  }
+                  disabled={project.archived}
+                  onClick={() => setSynthOpen(true)}
                 >
-                  Find duplicates
+                  <RefreshCw size={15} /> Rerun synthesis…
+                </button>
+                <button
+                  disabled={project.archived}
+                  title="Find pages that cover the same topic and propose merging them. Nothing changes until you accept the review."
+                  onClick={() => setSynthOpen(true)}
+                >
+                  Suggest merges…
                 </button>
                 <button onClick={() => void run(() => refreshProject())}>
                   Refresh wiki
@@ -1808,6 +1833,11 @@ function App() {
                       </p>
                       {j.error && (
                         <p className="error small">{j.error.message}</p>
+                      )}
+                      {j.state === "waiting" && j.waiting_reason && (
+                        <p className="small muted waiting-reason">
+                          <Clock3 size={13} /> {j.waiting_reason}
+                        </p>
                       )}
                       {j.warnings.map((w: string, i: number) => (
                         <p className="small warning" key={i}>
@@ -1844,6 +1874,24 @@ function App() {
                           }
                         >
                           Review changes
+                        </button>
+                      )}
+                      {j.state === "completed" && (
+                        <button
+                          disabled={project.archived}
+                          title="Ask the model again with this job's stored source and the current pages. Costs another call; a proposal that touches pages you edited waits for review."
+                          onClick={() =>
+                            void run(async () => {
+                              await api(
+                                prefix + "/jobs/" + j.id + "/resynthesize",
+                                "POST",
+                              );
+                              setJobs(await allItems(prefix + "/jobs"));
+                              setNotice("Synthesizing again.");
+                            })
+                          }
+                        >
+                          Synthesize again
                         </button>
                       )}
                       {["failed", "cancelled"].includes(j.state) && (
@@ -1955,6 +2003,25 @@ function App() {
                       }}
                     />
                   </label>
+                  <button
+                    className="subtle"
+                    disabled={busy || project.archived}
+                    title="Ask the model again with the stored capture and the current pages. Nothing is fetched again."
+                    onClick={() =>
+                      void run(async () => {
+                        await api(
+                          prefix + "/sources/" + s.source_id + "/resynthesize",
+                          "POST",
+                          {},
+                        );
+                        setJobs(await allItems(prefix + "/jobs"));
+                        setNotice("Synthesizing this source again.");
+                        setView("ingest");
+                      })
+                    }
+                  >
+                    Synthesize again
+                  </button>
                   {s.versions.map((v: any) => (
                     <div className="source-version" key={v.hash}>
                       <span>
@@ -2699,164 +2766,37 @@ function App() {
           }}
         />
       )}
-      {review && (
-        <div className="modal-backdrop">
-          <section
-            className="modal wide"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="review-title"
-          >
-            <button
-              className="close"
-              aria-label="Close review"
-              onClick={() => setReview(null)}
-            >
-              <X size={20} />
-            </button>
-            <h2 id="review-title">Review proposed changes</h2>
-            <p>
-              Compare against the current pages. You can edit each proposal
-              before accepting.
-            </p>
-            {review.outdated?.length > 0 && (
-              <div className="banner error" role="alert">
-                <p>
-                  This proposal is based on an older version of{" "}
-                  {review.outdated.join(", ")}. Accepting it would undo the
-                  changes made since, so synthesize it again against the current
-                  pages.
-                </p>
-                <button
-                  className="primary"
-                  disabled={busy || project?.archived}
-                  onClick={() =>
-                    void run(async () => {
-                      await api(
-                        prefix + "/jobs/" + review.job_id + "/retry",
-                        "POST",
-                      );
-                      setReview(null);
-                      setJobs(await allItems(prefix + "/jobs"));
-                      setNotice(
-                        "Synthesizing again against the current pages. The new proposal will wait for your review.",
-                      );
-                    })
-                  }
-                >
-                  Synthesize again
-                </button>
-              </div>
-            )}
-            {review.warnings.map((w: string, i: number) => (
-              <p className="warning" key={i}>
-                {w}
-              </p>
-            ))}
-            {review.items.map((item: any, index: number) =>
-              item.retired ? (
-                <div className="review-item" key={item.concept_id}>
-                  <h3>{item.concept_id}</h3>
-                  <p className="warning">
-                    Removed: merged into {item.merged_into}. Links to this page
-                    will point there.
-                  </p>
-                  <details>
-                    <summary>Current version</summary>
-                    <pre>{item.before}</pre>
-                  </details>
-                </div>
-              ) : (
-                <div className="review-item" key={item.concept_id}>
-                  <h3>{item.concept_id}</h3>
-                  <div className="two-columns">
-                    <div>
-                      <h4>Current version</h4>
-                      <pre>{item.before || "New page"}</pre>
-                    </div>
-                    <label>
-                      Proposed Markdown
-                      <textarea
-                        rows={14}
-                        value={item.after}
-                        onChange={(e) =>
-                          setReview({
-                            ...review,
-                            items: review.items.map((r: any, i: number) =>
-                              i === index ? { ...r, after: e.target.value } : r,
-                            ),
-                          })
-                        }
-                      />
-                    </label>
-                  </div>
-                  <Reader markdown={item.after} cid={item.concept_id} />
-                </div>
-              ),
-            )}
-            <div className="actions">
-              <button
-                disabled={busy}
-                onClick={() =>
-                  void run(async () => {
-                    await api(
-                      prefix + "/jobs/" + review.job_id + "/review",
-                      "POST",
-                      { accept: false },
-                    );
-                    setReview(null);
-                    setJobs(await allItems(prefix + "/jobs"));
-                  })
-                }
-              >
-                Reject change set
-              </button>
-              <label className="review-verify">
-                <input
-                  type="checkbox"
-                  checked={markVerified}
-                  onChange={(e) => setMarkVerified(e.target.checked)}
-                />
-                Also mark accepted pages as verified
-              </label>
-              <button
-                className="primary"
-                disabled={
-                  busy || project?.archived || review.outdated?.length > 0
-                }
-                onClick={() =>
-                  void run(async () => {
-                    await api(
-                      prefix + "/jobs/" + review.job_id + "/review",
-                      "POST",
-                      {
-                        accept: true,
-                        ...(markVerified ? { mark_verified: true } : {}),
-                        expected_revisions: Object.fromEntries(
-                          review.items.map((i: any) => [
-                            i.concept_id,
-                            i.expected_revision,
-                          ]),
-                        ),
-                        edited_pages: Object.fromEntries(
-                          review.items
-                            .filter((i: any) => !i.retired)
-                            .map((i: any) => [i.concept_id, i.after]),
-                        ),
-                      },
-                    );
-                    setReview(null);
-                    setJobs(await allItems(prefix + "/jobs"));
-                    await refreshProject();
-                    setNotice("Reviewed changes published.");
-                  })
-                }
-              >
-                Accept reviewed changes
-              </button>
-            </div>
-          </section>
-        </div>
+      {review && project && (
+        <Review
+          review={review}
+          prefix={prefix}
+          readOnly={project.archived}
+          protectedPages={
+            new Set(pages.filter((p) => p.protected).map((p) => p.concept_id))
+          }
+          render={(markdown, cid) => <Reader markdown={markdown} cid={cid} />}
+          onClose={() => setReview(null)}
+          onReload={async () =>
+            setReview(await api(prefix + "/jobs/" + review.job_id + "/review"))
+          }
+          onDone={async (message) => {
+            setReview(null);
+            setJobs(await allItems(prefix + "/jobs"));
+            await refreshProject();
+            setNotice(message);
+          }}
+        />
+      )}
+      {synthOpen && project && (
+        <SynthesisActions
+          prefix={prefix}
+          readOnly={project.archived}
+          onClose={() => setSynthOpen(false)}
+          onStarted={async (message) => {
+            setJobs(await allItems(prefix + "/jobs"));
+            setNotice(message);
+          }}
+        />
       )}
     </div>
   );
