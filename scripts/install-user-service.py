@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 from mace.cli import default_data_dir
+from mace.origins import public_origin
 from mace.util import atomic_write
 
 LABEL = "local.mace"
@@ -20,7 +21,7 @@ def quote(value):
     )
 
 
-def launch_agent(executable, data_dir):
+def launch_agent(executable, data_dir, origin=None):
     # launchd does not read shell profiles. Include both Homebrew install prefixes.
     search_path = os.pathsep.join(
         [
@@ -44,6 +45,7 @@ def launch_agent(executable, data_dir):
             "7820",
             "--data-dir",
             str(data_dir),
+            *(["--public-origin", origin] if origin else []),
         ],
         "RunAtLoad": True,
         "KeepAlive": {"SuccessfulExit": False},
@@ -55,9 +57,9 @@ def launch_agent(executable, data_dir):
     }
 
 
-def install_macos(executable, data_dir, start):
+def install_macos(executable, data_dir, start, origin=None):
     path = Path.home() / "Library/LaunchAgents" / f"{LABEL}.plist"
-    atomic_write(path, plistlib.dumps(launch_agent(executable, data_dir)))
+    atomic_write(path, plistlib.dumps(launch_agent(executable, data_dir, origin)))
     target = f"gui/{os.getuid()}"
     if start:
         # A loaded job must be removed before a replacement plist can be loaded.
@@ -71,14 +73,15 @@ def install_macos(executable, data_dir, start):
     print(f"Logs: {data_dir / 'service.stderr.log'}")
 
 
-def install_linux(executable, data_dir, start):
+def install_linux(executable, data_dir, start, origin=None):
+    extra = f" --public-origin {quote(origin)}" if origin else ""
     unit = f"""[Unit]
 Description=MACE local knowledge service
 After=network.target
 
 [Service]
 Type=simple
-ExecStart={quote(executable)} serve --host 127.0.0.1 --port 7820 --data-dir {quote(data_dir)}
+ExecStart={quote(executable)} serve --host 127.0.0.1 --port 7820 --data-dir {quote(data_dir)}{extra}
 Restart=on-failure
 RestartSec=3
 UMask=0077
@@ -106,7 +109,18 @@ def main():
     parser.add_argument(
         "--start", action="store_true", help="Enable and start the service after installation"
     )
+    parser.add_argument(
+        "--public-origin",
+        metavar="URL",
+        help="Pass --public-origin to the service: the https:// origin of a trusted private proxy",
+    )
     args = parser.parse_args()
+    origin = None
+    if args.public_origin is not None:
+        try:
+            origin = public_origin(args.public_origin)[0]
+        except ValueError as exc:
+            parser.error(str(exc))
     if sys.platform not in {"linux", "darwin"}:
         parser.error("User services require Linux (systemd) or macOS (launchd).")
     executable = Path(sys.executable).parent / "mace"
@@ -117,7 +131,7 @@ def main():
         parser.error("Runtime data must be outside a source repository.")
     data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     installer = install_macos if sys.platform == "darwin" else install_linux
-    installer(executable, data_dir, args.start)
+    installer(executable, data_dir, args.start, origin)
     print(f'Pair your browser using: "{executable}" pair --data-dir "{data_dir}"')
 
 

@@ -162,3 +162,25 @@ def test_ocr_program_directory_stays_readable_beside_private_data(monkeypatch, t
     paths = extract.runtime_paths([os.path.realpath(tmp_path / "other" / "data")])
     assert os.path.realpath(program.parent) in paths
     assert os.path.realpath(tmp_path) not in paths
+
+
+def test_installers_pass_the_public_origin_through(installer, monkeypatch, tmp_path):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(installer.subprocess, "run", Mock())
+    origin = "https://studio.tail8b13d1.ts.net"
+    installer.install_macos(tmp_path / "bin/mace", tmp_path / "data", False, origin)
+    config = plistlib.loads((tmp_path / "Library/LaunchAgents/local.mace.plist").read_bytes())
+    assert config["ProgramArguments"][-2:] == ["--public-origin", origin]
+    installer.install_linux(tmp_path / "bin/mace", tmp_path / "data", False, origin)
+    unit = (tmp_path / ".config/systemd/user/mace.service").read_text()
+    assert f'--public-origin "{origin}"' in unit
+    installer.install_macos(tmp_path / "bin/mace", tmp_path / "data", False)
+    config = plistlib.loads((tmp_path / "Library/LaunchAgents/local.mace.plist").read_bytes())
+    assert "--public-origin" not in config["ProgramArguments"]
+
+
+def test_installer_rejects_an_invalid_public_origin(installer, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["install", "--public-origin", "http://studio.example"])
+    with pytest.raises(SystemExit):
+        installer.main()
+    assert "https" in capsys.readouterr().err

@@ -12,7 +12,7 @@ Only the latest commit on `main` gets security fixes. There are no maintained re
 
 ## Scope
 
-MACE is a local service for one owner. It binds only to a loopback address. [docs/architecture.md](docs/architecture.md) describes the trust boundaries.
+MACE is a local service for one owner. It binds only to a loopback address; `--public-origin` lets one exact HTTPS host of a trusted private reverse proxy reach it. [docs/architecture.md](docs/architecture.md) describes the trust boundaries.
 
 Examples of problems that are in scope:
 
@@ -24,9 +24,11 @@ Examples of problems that are in scope:
 - A path traversal or a write outside the data directory.
 - Page or source content that runs script in the owner's browser.
 - A weakness in the OAuth authorization server (PKCE, redirect binding, refresh rotation, token audience).
+- A request accepted with a Host or Origin other than loopback or the exact configured public origin.
 
 Known limits that are not vulnerabilities:
 
 - A process that runs as the owner's operating system account can read the data directory.
+- With `--public-origin`, anyone who can reach the proxy sees the pairing page. Keeping that proxy private (for example `tailscale serve`, not Tailscale Funnel) is the owner's responsibility.
 - On a Linux kernel without Landlock, the converter runs with network denial only, and the service reports a warning.
 - Wiki pages, sources, and the operational database are not encrypted at rest. Only vault content is.
