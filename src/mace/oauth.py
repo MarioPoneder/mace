@@ -5,6 +5,7 @@ import json
 import re
 import secrets
 import time
+from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlsplit
 
 from mcp.server.auth.handlers.authorize import AuthorizationHandler
@@ -167,6 +168,35 @@ class OAuth:
             "redirect_uri": data["params"]["redirect_uri"],
             "requested_scopes": data["params"]["scopes"],
         }
+
+    def pending(self):
+        """Agent connections waiting for the owner's approval, soonest to expire first.
+
+        Request IDs are stored only as hashes, so the list cannot open an approval: the agent's
+        login flow opened the approval page itself.
+        """
+        with self.store.sql() as db:
+            rows = db.execute(
+                """SELECT r.data, r.expires, c.data AS client FROM oauth_requests r
+                LEFT JOIN oauth_clients c ON c.id = json_extract(r.data,'$.client_id')
+                WHERE r.expires > ? ORDER BY r.expires""",
+                (time.time(),),
+            ).fetchall()
+        items = []
+        for row in rows:
+            data, client = json.loads(row["data"]), json.loads(row["client"] or "{}")
+            items.append(
+                {
+                    "client_id": data["client_id"],
+                    "client_name": client.get("client_name") or "Unnamed MCP client",
+                    "requested_scopes": data["params"]["scopes"],
+                    "expires_at": datetime.fromtimestamp(row["expires"], timezone.utc)
+                    .isoformat()
+                    .replace("+00:00", "Z"),
+                    "expires_in": max(0, int(row["expires"] - time.time())),
+                }
+            )
+        return items
 
     def decide(self, request_id, allow, writable=False, projects=None):
         # Validate before the request is consumed, so a bad selection can be corrected.
