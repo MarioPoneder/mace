@@ -15,10 +15,16 @@ export type ActiveJob = {
   model: string | null;
   pages: string[] | null;
   cancel_requested: boolean;
+  waiting_reason?: string | null;
 };
 export type Activity = {
   items: ActiveJob[];
-  counts: { running: number; queued: number; needs_review: number };
+  counts: {
+    running: number;
+    queued: number;
+    waiting?: number;
+    needs_review: number;
+  };
   version: string;
 };
 export type Waiting = {
@@ -60,6 +66,7 @@ export type Waiting = {
 
 const STAGES: Record<string, string> = {
   queued: "Queued",
+  waiting: "Waiting",
   capturing: "Capturing the source",
   extracting: "Extracting text",
   selecting: "Choosing related pages",
@@ -78,6 +85,22 @@ function since(iso: string | null, now: number): string {
   if (s < 60) return s + " s";
   if (s < 3600) return Math.round(s / 60) + " min";
   return Math.round(s / 3600) + " h";
+}
+
+// Storage may be refused (private windows, strict settings); treat that as "off".
+function stored(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+function store(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // The choice then lasts until reload.
+  }
 }
 
 function until(iso: string, now: number): string {
@@ -113,10 +136,18 @@ export function useActivity(enabled: boolean) {
         .catch(() => {});
     };
     poll();
-    const timer = setInterval(poll, 3000);
+    // Background tabs don't poll; coming back refreshes at once.
+    const timer = setInterval(() => {
+      if (!document.hidden) poll();
+    }, 3000);
+    const visible = () => {
+      if (!document.hidden) poll();
+    };
+    document.addEventListener("visibilitychange", visible);
     return () => {
       cancelled = true;
       clearInterval(timer);
+      document.removeEventListener("visibilitychange", visible);
     };
   }, [enabled]);
   return { activity, waiting };
@@ -141,7 +172,7 @@ function usePopover() {
   return { open, setOpen, root };
 }
 
-// "Synthesizing 2 · 1 queued · 1 in review", opening the list of running jobs.
+// "Synthesizing 2 · 1 queued · 1 waiting · 1 in review", opening the list of running jobs.
 export function ActivityStatus({
   activity,
   onOpenJob,
@@ -157,7 +188,8 @@ export function ActivityStatus({
     return () => clearInterval(t);
   }, [open]);
   const c = activity?.counts;
-  if (!c || c.running + c.queued + c.needs_review === 0)
+  const waitingJobs = c?.waiting ?? 0;
+  if (!c || c.running + c.queued + waitingJobs + c.needs_review === 0)
     return (
       <span className="activity-idle">
         <span className="status-dot" /> Idle
@@ -166,6 +198,7 @@ export function ActivityStatus({
   const parts = [
     c.running ? "Synthesizing " + c.running : "",
     c.queued ? c.queued + " queued" : "",
+    waitingJobs ? waitingJobs + " waiting" : "",
     c.needs_review ? c.needs_review + " in review" : "",
   ].filter(Boolean);
   const jobs = activity!.items.filter((j) => j.state !== "needs_review");
@@ -214,7 +247,10 @@ export function ActivityStatus({
                   : ""}
                 {j.cancel_requested ? " · cancelling" : ""}
               </span>
-              {(j.model || j.pages?.length) && (
+              {j.stage === "waiting" && j.waiting_reason && (
+                <span className="muted small">{j.waiting_reason}</span>
+              )}
+              {(j.model || (j.pages?.length ?? 0) > 0) && (
                 <span className="popover-meta">
                   {[j.model, j.pages?.length ? j.pages.length + " pages" : ""]
                     .filter(Boolean)
@@ -241,15 +277,21 @@ export function NotificationBell({
   onReview: (projectId: string, jobId: string) => void;
   onVault: () => void;
   onFailed: (projectId: string) => void;
-  onDismiss: (projectId: string, jobId: string) => void;
+  onDismiss: (projectId: string, jobId: string) => Promise<void>;
 }) {
   const { open, setOpen, root } = usePopover();
+  // Dismissed failures leave the list at once; they come back if dismissing fails.
+  const [dismissed, setDismissed] = useState<Set<string>>(new Set());
+  const failed = (waiting?.failed_jobs ?? []).filter(
+    (f) => !dismissed.has(f.job_id),
+  );
+  const hiddenCount = (waiting?.failed_jobs.length ?? 0) - failed.length;
   const [desktop, setDesktop] = useState(
     typeof Notification !== "undefined" &&
       Notification.permission === "granted" &&
-      localStorage.getItem("mace-desktop-notifications") === "on",
+      stored("mace-desktop-notifications") === "on",
   );
-  const total = waiting?.total ?? 0;
+  const total = Math.max(0, (waiting?.total ?? 0) - hiddenCount);
   const now = Date.now();
   const go = (f: () => void) => () => {
     setOpen(false);
@@ -306,7 +348,7 @@ export function NotificationBell({
               </span>
             </button>
           ))}
-          {waiting?.failed_jobs.map((f) => (
+          {failed.map((f) => (
             <div key={f.job_id} className="popover-item failed">
               <button
                 className="popover-link"
@@ -321,7 +363,16 @@ export function NotificationBell({
               <button
                 className="subtle"
                 aria-label={"Dismiss " + f.title}
-                onClick={() => onDismiss(f.project_id, f.job_id)}
+                onClick={() => {
+                  setDismissed((d) => new Set(d).add(f.job_id));
+                  onDismiss(f.project_id, f.job_id).catch(() =>
+                    setDismissed((d) => {
+                      const next = new Set(d);
+                      next.delete(f.job_id);
+                      return next;
+                    }),
+                  );
+                }}
               >
                 Dismiss
               </button>
@@ -332,7 +383,8 @@ export function NotificationBell({
               <span className="item-kind">Agent approval</span>
               <strong>{a.client_name}</strong>
               <span className="muted small">
-                The agent opened its approval page · {until(a.expires_at, now)}
+                Approve or deny in the browser tab your agent opened ·{" "}
+                {until(a.expires_at, now)}
               </span>
             </div>
           ))}
@@ -345,10 +397,7 @@ export function NotificationBell({
                   let on = e.target.checked;
                   if (on && Notification.permission !== "granted")
                     on = (await Notification.requestPermission()) === "granted";
-                  localStorage.setItem(
-                    "mace-desktop-notifications",
-                    on ? "on" : "off",
-                  );
+                  store("mace-desktop-notifications", on ? "on" : "off");
                   setDesktop(on);
                 }}
               />
@@ -405,7 +454,7 @@ export function useWaitingAlerts(
     if (
       typeof Notification !== "undefined" &&
       Notification.permission === "granted" &&
-      localStorage.getItem("mace-desktop-notifications") === "on" &&
+      stored("mace-desktop-notifications") === "on" &&
       document.hidden
     )
       for (const i of fresh.filter((i) => i.desktop))

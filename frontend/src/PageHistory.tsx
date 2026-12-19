@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import { api, allItems } from "./api";
+import { useDialog } from "./useDialog";
 
 type Entry = {
   seq: number;
@@ -43,6 +44,9 @@ export function PageHistory({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const query = "concept_id=" + encodeURIComponent(conceptId);
+  const dialog = useDialog<HTMLElement>(() => {
+    if (!busy) onClose();
+  });
 
   async function run(action: () => Promise<void>) {
     setError("");
@@ -65,6 +69,7 @@ export function PageHistory({
     <div className="modal-backdrop">
       <section
         className="modal wide"
+        ref={dialog}
         role="dialog"
         aria-modal="true"
         aria-labelledby="history-title"

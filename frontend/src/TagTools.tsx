@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Tag, X } from "lucide-react";
 import { Combobox } from "./Combobox";
 import { api } from "./api";
+import { useDialog } from "./useDialog";
 
 export type Count = { name: string; count: number };
 export type TagStats = { tags: Count[]; types: Count[] };
@@ -204,6 +205,8 @@ export function TagField({
   disabled?: boolean;
 }) {
   const [text, setText] = useState("");
+  // -1: Enter adds what was typed. Arrow keys pick a suggestion instead.
+  const [active, setActive] = useState(-1);
   const suggestions = known
     .filter(
       (t) =>
@@ -216,6 +219,7 @@ export function TagField({
     const t = normalizeTag(raw);
     if (t && !tags.includes(t)) onChange([...tags, t]);
     setText("");
+    setActive(-1);
   }
   return (
     <div className="tag-field">
@@ -244,12 +248,24 @@ export function TagField({
           onChange={(e) => {
             const v = e.target.value;
             if (v.endsWith(",")) add(v.slice(0, -1));
-            else setText(v);
+            else {
+              setText(v);
+              setActive(-1);
+            }
           }}
           onKeyDown={(e) => {
             if (e.key === "Enter") {
               e.preventDefault();
-              if (text.trim()) add(suggestions[0]?.name ?? text);
+              if (text.trim()) add(suggestions[active]?.name ?? text);
+            } else if (e.key === "ArrowDown" && suggestions.length) {
+              e.preventDefault();
+              setActive((i) => Math.min(suggestions.length - 1, i + 1));
+            } else if (e.key === "ArrowUp" && suggestions.length) {
+              e.preventDefault();
+              setActive((i) => Math.max(-1, i - 1));
+            } else if (e.key === "Escape" && active >= 0) {
+              e.preventDefault();
+              setActive(-1);
             } else if (e.key === "Backspace" && !text && tags.length)
               onChange(tags.slice(0, -1));
           }}
@@ -257,8 +273,14 @@ export function TagField({
       </div>
       {suggestions.length > 0 && (
         <div className="tag-suggestions" aria-label="Known tags">
-          {suggestions.map((t) => (
-            <button type="button" key={t.name} onClick={() => add(t.name)}>
+          {suggestions.map((t, i) => (
+            <button
+              type="button"
+              key={t.name}
+              className={i === active ? "active" : ""}
+              aria-current={i === active || undefined}
+              onClick={() => add(t.name)}
+            >
               #{t.name} <span>{t.count}</span>
             </button>
           ))}
@@ -279,7 +301,10 @@ export function ManageTags({
   prefix: string;
   readOnly: boolean;
   onClose: () => void;
-  onChanged: (message: string) => Promise<void>;
+  onChanged: (
+    message: string,
+    renamed: { sources: string[]; target: string },
+  ) => Promise<void>;
   onFilter: (tag: string) => void;
 }) {
   const [stats, setStats] = useState<TagStats | null>(null);
@@ -288,6 +313,9 @@ export function ManageTags({
   const [newName, setNewName] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const dialog = useDialog<HTMLElement>(() => {
+    if (!busy) onClose();
+  });
   async function load() {
     const [s, g] = await Promise.all([
       api<TagStats>(prefix + "/tags"),
@@ -299,23 +327,36 @@ export function ManageTags({
   useEffect(() => {
     void load().catch((e) => setError(e.message));
   }, [prefix]);
-  async function merge(source: string, target: string) {
+  // Merge each source tag into the target in turn, stopping at the first error, and
+  // report once at the end.
+  async function merge(sources: string[], target: string) {
     setBusy(true);
     setError("");
+    const done: string[] = [];
+    const pages = new Set<string>();
+    let final = target;
     try {
-      const r = await api<{ pages: string[]; target: string }>(
-        prefix + "/tags/merge",
-        "POST",
-        { source, target },
-      );
+      for (const source of sources) {
+        const r = await api<{ pages: string[]; target: string }>(
+          prefix + "/tags/merge",
+          "POST",
+          { source, target },
+        );
+        done.push(source);
+        r.pages.forEach((p) => pages.add(p));
+        final = r.target;
+      }
       setRenaming("");
-      await load();
-      await onChanged(
-        `#${source} is now #${r.target} on ${r.pages.length} page${r.pages.length === 1 ? "" : "s"}.`,
-      );
     } catch (e: any) {
       setError(e.message);
     } finally {
+      if (done.length) {
+        await load().catch(() => {});
+        await onChanged(
+          `${done.map((s) => "#" + s).join(", ")} ${done.length === 1 ? "is" : "are"} now #${final} on ${pages.size} page${pages.size === 1 ? "" : "s"}.`,
+          { sources: done, target: final },
+        ).catch(() => {});
+      }
       setBusy(false);
     }
   }
@@ -328,6 +369,7 @@ export function ManageTags({
     <div className="modal-backdrop">
       <section
         className="modal wide"
+        ref={dialog}
         role="dialog"
         aria-modal="true"
         aria-labelledby="tags-title"
@@ -363,11 +405,12 @@ export function ManageTags({
                 <button
                   disabled={busy || readOnly}
                   onClick={() =>
-                    void (async () => {
-                      for (const t of g.tags)
-                        if (t.name !== g.suggested)
-                          await merge(t.name, g.suggested);
-                    })()
+                    void merge(
+                      g.tags
+                        .map((t) => t.name)
+                        .filter((name) => name !== g.suggested),
+                      g.suggested,
+                    )
                   }
                 >
                   Merge into #{g.suggested}
@@ -391,7 +434,7 @@ export function ManageTags({
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
-                      void merge(t.name, newName);
+                      void merge([t.name], newName);
                     }}
                   >
                     <input
@@ -403,7 +446,11 @@ export function ManageTags({
                     <button className="primary" disabled={busy}>
                       Rename
                     </button>
-                    <button type="button" onClick={() => setRenaming("")}>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setRenaming("")}
+                    >
                       Cancel
                     </button>
                   </form>

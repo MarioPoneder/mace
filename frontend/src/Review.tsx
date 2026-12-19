@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { Check, FileText, GitMerge, X } from "lucide-react";
 import { api } from "./api";
 import { diffLines, diffStats, withContext, type DiffLine } from "./diff";
+import { useDialog } from "./useDialog";
 
 export type ReviewItem = {
   concept_id: string;
@@ -164,6 +165,26 @@ export function Review({
   const [error, setError] = useState("");
   const perPage = !!review.units;
   const base = prefix + "/jobs/" + review.job_id;
+  // Typed work that closing would lose: edited proposals or a change request note.
+  const unsaved = Object.keys(edits).length > 0 || note.trim() !== "";
+  function close() {
+    if (busy) return;
+    if (
+      unsaved &&
+      !window.confirm("Close the review and discard your edits and note?")
+    )
+      return;
+    onClose();
+  }
+  const dialog = useDialog<HTMLElement>(close);
+  // Diffs are the slow part: keep each unit's until its text changes.
+  const diffs = useRef(
+    new Map<string, { before: string; after: string; lines: DiffLine[] }>(),
+  );
+  const tabIds = {
+    conversation: "review-tab-notes",
+    files: "review-tab-pages",
+  };
 
   // One card per unit: a page, or a merge (the kept page plus the pages it retires).
   const units = useMemo(() => {
@@ -192,7 +213,16 @@ export function Review({
         (i) => i.retired && u.concept_ids.includes(i.concept_id),
       );
       const after = edits[u.unit] ?? kept.after;
-      const lines = kept.retired ? [] : diffLines(kept.before, after);
+      let lines: DiffLine[] = [];
+      if (!kept.retired) {
+        const cached = diffs.current.get(u.unit);
+        if (cached && cached.before === kept.before && cached.after === after)
+          lines = cached.lines;
+        else {
+          lines = diffLines(kept.before, after);
+          diffs.current.set(u.unit, { before: kept.before, after, lines });
+        }
+      }
       return { ...u, kept, retired, after, lines, stats: diffStats(lines) };
     });
   }, [review, edits]);
@@ -225,7 +255,9 @@ export function Review({
     }[],
   ) {
     const job: any = await api(base + "/review/pages", "POST", {
-      decisions: list,
+      decisions: list.map((d) =>
+        d.decision === "accept" ? { ...d, mark_verified: markVerified } : d,
+      ),
     });
     if (job.state && job.state !== "needs_review")
       await onDone(
@@ -255,16 +287,22 @@ export function Review({
     <div className="modal-backdrop">
       <section
         className="modal review-modal"
+        ref={dialog}
         role="dialog"
         aria-modal="true"
         aria-labelledby="review-title"
       >
-        <button className="close" aria-label="Close review" onClick={onClose}>
+        <button
+          className="close"
+          aria-label="Close review"
+          disabled={busy}
+          onClick={close}
+        >
           <X size={20} />
         </button>
         <p className="eyebrow">REVIEW</p>
         <h2 id="review-title">Review proposed changes</h2>
-        <p className="review-summary">
+        <p className="review-summary review-stats">
           {review.title ? <strong>{review.title}</strong> : null}
           {review.title ? " · " : ""}
           {units.length} page{units.length === 1 ? "" : "s"} ·{" "}
@@ -302,10 +340,32 @@ export function Review({
             </button>
           </div>
         )}
-        <div className="tabs" role="tablist" aria-label="Review sections">
+        <div
+          className="tabs"
+          role="tablist"
+          aria-label="Review sections"
+          onKeyDown={(e) => {
+            if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key))
+              return;
+            e.preventDefault();
+            const next =
+              e.key === "Home"
+                ? "conversation"
+                : e.key === "End"
+                  ? "files"
+                  : tab === "files"
+                    ? "conversation"
+                    : "files";
+            setTab(next);
+            document.getElementById(tabIds[next])?.focus();
+          }}
+        >
           <button
             role="tab"
+            id={tabIds.conversation}
+            aria-controls="review-panel-notes"
             aria-selected={tab === "conversation"}
+            tabIndex={tab === "conversation" ? 0 : -1}
             onClick={() => setTab("conversation")}
           >
             Notes and sources
@@ -315,7 +375,10 @@ export function Review({
           </button>
           <button
             role="tab"
+            id={tabIds.files}
+            aria-controls="review-panel-pages"
             aria-selected={tab === "files"}
+            tabIndex={tab === "files" ? 0 : -1}
             onClick={() => setTab("files")}
           >
             Pages changed <span className="tab-count">{units.length}</span>
@@ -323,7 +386,12 @@ export function Review({
         </div>
 
         {tab === "conversation" ? (
-          <div className="review-conversation" role="tabpanel">
+          <div
+            className="review-conversation"
+            role="tabpanel"
+            id="review-panel-notes"
+            aria-labelledby={tabIds.conversation}
+          >
             <h3>What the model noted</h3>
             {review.warnings.length === 0 && (
               <p className="muted">No warnings or contradictions.</p>
@@ -391,7 +459,11 @@ export function Review({
             )}
           </div>
         ) : (
-          <div role="tabpanel">
+          <div
+            role="tabpanel"
+            id="review-panel-pages"
+            aria-labelledby={tabIds.files}
+          >
             <div className="review-toolbar">
               <div className="segmented" role="group" aria-label="Diff layout">
                 <button aria-pressed={!split} onClick={() => setSplit(false)}>
@@ -584,6 +656,12 @@ export function Review({
                     })),
                   );
                 else {
+                  if (
+                    !window.confirm(
+                      "Reject every change in this proposal? Nothing is published.",
+                    )
+                  )
+                    return;
                   await api(base + "/review", "POST", { accept: false });
                   await onDone("Change set rejected.");
                 }
@@ -598,7 +676,6 @@ export function Review({
             <input
               type="checkbox"
               checked={markVerified}
-              disabled={perPage && pending.length < units.length}
               onChange={(e) => setMarkVerified(e.target.checked)}
             />
             Also mark accepted pages as verified
