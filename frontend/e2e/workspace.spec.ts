@@ -285,8 +285,27 @@ test("stale browser draft stays intact and protected ingestion opens review", as
   await expect(
     page.getByRole("heading", { name: "Review proposed changes" }),
   ).toBeVisible();
-  await expect(page.getByText("A change after the proposal.")).toBeVisible();
-  await acceptButton.click();
+  // The proposal is shown as a diff per page, decided page by page.
+  const file = page.getByRole("article", { name: "concepts/deployment" });
+  await expect(file.getByRole("table", { name: "Changes" })).toBeVisible();
+  await page.getByRole("button", { name: "Split", exact: true }).click();
+  await expect(
+    file.getByRole("table", { name: "Changes side by side" }),
+  ).toBeVisible();
+  const gap = file.getByRole("button", { name: /^Show \d+ unchanged line/ });
+  if (await gap.count()) await gap.first().click();
+  await expect(
+    file.getByText("A change after the proposal.").first(),
+  ).toBeVisible();
+  await page.getByRole("tab", { name: /Notes and sources/ }).click();
+  await expect(
+    page.getByRole("heading", { name: "What the model noted" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Request changes", exact: true }),
+  ).toBeDisabled();
+  await page.getByRole("tab", { name: /Pages changed/ }).click();
+  await file.getByRole("button", { name: "Accept", exact: true }).click();
   await expect(
     page.locator(".job").getByText("completed", { exact: true }),
   ).toBeVisible();
