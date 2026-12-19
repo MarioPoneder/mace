@@ -5,6 +5,7 @@ import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
   ArrowUpRight,
+  Bell,
   BookOpen,
   Check,
   ChevronRight,
@@ -35,6 +36,12 @@ import { Vault } from "./Vault";
 import { VaultApproval } from "./VaultApproval";
 import { Combobox } from "./Combobox";
 import { PageList } from "./PageList";
+import {
+  ActivityStatus,
+  NotificationBell,
+  useActivity,
+  useWaitingAlerts,
+} from "./Activity";
 import {
   ManageTags,
   readTags,
@@ -194,7 +201,6 @@ function App() {
     projects: string[] | null;
   } | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [vaultPending, setVaultPending] = useState(0);
   const dirty = editing && draft !== originalDraft;
   const activeProject = useRef<string | null>(null);
   const pageRequest = useRef(0);
@@ -387,23 +393,52 @@ function App() {
         }
       });
   }, [connected, oauthRequestId, vaultRequestId]);
+  // Agents get no approval link, so the workspace itself must show what waits.
+  const { activity, waiting } = useActivity(
+    !!connected && !oauthRequestId && !vaultRequestId,
+  );
+  const vaultPending = waiting?.counts.vault_requests ?? 0;
+  // New waiting items get their own toast, so they never replace a result message.
+  const [alert, setAlert] = useState("");
+  useWaitingAlerts(waiting, setAlert);
   useEffect(() => {
-    // Agents get no approval link, so the workspace itself must show that a request waits.
-    if (!connected || oauthRequestId || vaultRequestId) return;
-    let cancelled = false;
-    const poll = () =>
-      void api("/vault/requests")
-        .then((d) => {
-          if (!cancelled) setVaultPending(d.items.length);
-        })
-        .catch(() => {});
-    poll();
-    const timer = setInterval(poll, 3000);
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-    };
-  }, [connected, oauthRequestId, vaultRequestId]);
+    if (!alert) return;
+    const t = setTimeout(() => setAlert(""), 6000);
+    return () => clearTimeout(t);
+  }, [alert]);
+  // Pages of this project that a running job is changing.
+  const updating = new Set(
+    (activity?.items || [])
+      .filter((j) => j.project_id === project?.id && j.state !== "needs_review")
+      .flatMap((j) => j.pages || []),
+  );
+  // When a job of the open project finishes, show its pages and state.
+  const projectJobs = (activity?.items || [])
+    .filter((j) => j.project_id === project?.id)
+    .map((j) => j.job_id + j.state)
+    .join();
+  const lastProjectJobs = useRef(projectJobs);
+  useEffect(() => {
+    if (lastProjectJobs.current === projectJobs) return;
+    lastProjectJobs.current = projectJobs;
+    if (!project) return;
+    void refreshProject().catch(() => {});
+    void allItems(prefix + "/jobs")
+      .then(setJobs)
+      .catch(() => {});
+  }, [projectJobs]);
+  async function openFromBell(
+    projectId: string,
+    then: (pid: string) => Promise<void> = async () => {},
+    target: Route = { view: "ingest" } as Route,
+  ) {
+    const p = projects.find((x) => x.id === projectId);
+    if (!p) return setError("That project is no longer available.");
+    if (!canLeave()) return;
+    if (project?.id !== projectId) await openProject(p, target);
+    else navigate((target as any).view);
+    await then(projectId);
+  }
   useEffect(() => {
     if (!connected || !oauthRequestId) return;
     let cancelled = false;
@@ -1004,9 +1039,32 @@ function App() {
             )}
           </div>
           <div className="topbar-right">
-            <span className="local-badge">
-              <span className="status-dot" /> Local workspace
-            </span>
+            <ActivityStatus
+              activity={activity}
+              onOpenJob={(pid) => void run(() => openFromBell(pid))}
+            />
+            <NotificationBell
+              waiting={waiting}
+              onReview={(pid, jid) =>
+                void run(() =>
+                  openFromBell(pid, async (id) =>
+                    setReview(
+                      await api("/projects/" + id + "/jobs/" + jid + "/review"),
+                    ),
+                  ),
+                )
+              }
+              onVault={() => navigate("vault")}
+              onFailed={(pid) => void run(() => openFromBell(pid))}
+              onDismiss={(pid, jid) =>
+                void run(async () => {
+                  await api(
+                    "/projects/" + pid + "/jobs/" + jid + "/dismiss",
+                    "POST",
+                  );
+                })
+              }
+            />
             <span className="avatar">Y</span>
           </div>
         </header>
@@ -1014,6 +1072,20 @@ function App() {
           <div className="banner error" role="alert">
             {error}
             <button aria-label="Dismiss error" onClick={() => setError("")}>
+              <X size={16} />
+            </button>
+          </div>
+        )}
+        {alert && (
+          <div
+            className={
+              "banner success alert-toast" + (notice ? " stacked" : "")
+            }
+            aria-live="polite"
+          >
+            <Bell size={16} />
+            {alert}
+            <button aria-label="Dismiss alert" onClick={() => setAlert("")}>
               <X size={16} />
             </button>
           </div>
@@ -1280,6 +1352,7 @@ function App() {
                 results={results}
                 query={query}
                 selectedId={creating ? undefined : page?.concept_id}
+                updating={updating}
                 onOpen={(cid) => {
                   if (canLeave()) void run(() => loadPage(cid));
                 }}

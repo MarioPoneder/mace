@@ -1329,10 +1329,7 @@ class Jobs:
                     "VALIDATION_ERROR", "Citation labels, definitions, and supplied source IDs must agree."
                 )
             meta = okf.parse(existing[cid]["markdown"], cid + ".md")[0] if cid in existing else {}
-            if "verified" in meta:
-                verified = meta["verified"] if isinstance(meta["verified"], list) else [meta["verified"]]
-                meta["verified"] = [v for v in verified if not v.get("by", "").startswith("mace/")]
-                meta.setdefault("mace", {})["verification_stale"] = True
+            okf.expire_verification(meta, meta)
             meta.update(
                 type=item["type"],
                 title=item["title"],
@@ -1548,8 +1545,11 @@ class Jobs:
                 409,
             )
 
-    def _accept(self, job, chosen, chosen_retired, proposed, extra, key):
-        """Publish accepted pages of a proposal, and the merges among them, against the model's bases."""
+    def _accept(self, job, chosen, chosen_retired, proposed, extra, key, verify=()):
+        """Publish accepted pages of a proposal, and the merges among them, against the model's bases.
+
+        Pages in `verify` are also marked verified by the owner, at the revision they are published as.
+        """
         project_id = job["project_id"]
         # Links to every page this proposal retired so far, or retires now, point to the kept page.
         redirects = {**job.get("retired", {}), **chosen_retired}
@@ -1562,7 +1562,11 @@ class Jobs:
             current = self._current(project_id, cid)
             was = current["protected"] if current else False
             meta.setdefault("mace", {})["protected"] = was or _owner_edited(md, proposed[cid], cid + ".md")
-            pages[cid] = okf.render(meta, okf.redirect(cid, body, redirects))
+            body = okf.redirect(cid, body, redirects)
+            if cid in verify:
+                # The owner vouches for the text being accepted, at the revision it is published as.
+                okf.mark_verified(meta, body, now())
+            pages[cid] = okf.render(meta, body)
         # expected_revisions from the browser is no longer trusted for this: the check uses the
         # revisions the model worked from, which are never newer than what the browser saw.
         bases = self._review_bases(job, [*pages, *chosen_retired])
@@ -1589,6 +1593,10 @@ class Jobs:
             dict.fromkeys([*job.get("pages", []), *(cid for cid, md in pages.items() if md is not None)])
         )
         job["retired"] = redirects
+        if verify:
+            job["verified"] = list(
+                dict.fromkeys([*job.get("verified", []), *(c for c in chosen if c in verify)])
+            )
 
     def _finish_review(self, job):
         accepted = [u for u, d in job["decisions"].items() if d["decision"] == "accepted"]
@@ -1642,8 +1650,19 @@ class Jobs:
             }
             if accepted:
                 chosen_retired = {cid: into for cid, into in retired.items() if into in accepted}
+                verify = {
+                    _norm(d["concept_id"])
+                    for d in decisions
+                    if d["decision"] == "accept" and d.get("mark_verified")
+                } & set(accepted)
                 self._accept(
-                    job, accepted, chosen_retired, pages, extra, f"job:{job_id}:review:{uuid.uuid4().hex}"
+                    job,
+                    accepted,
+                    chosen_retired,
+                    pages,
+                    extra,
+                    f"job:{job_id}:review:{uuid.uuid4().hex}",
+                    verify,
                 )
             for unit, (decision, markdown) in chosen.items():
                 done[unit] = {
@@ -1658,7 +1677,9 @@ class Jobs:
         self._after(project_id, job_id)
         return self.get(project_id, job_id)
 
-    def resolve(self, project_id, job_id, accept, expected_revisions=None, edited_pages=None):
+    def resolve(
+        self, project_id, job_id, accept, expected_revisions=None, edited_pages=None, mark_verified=False
+    ):
         """Accept or reject every page of a proposal that is not decided yet, in one publication."""
         with self.store.lock(project_id):
             self.store.ensure_writable(project_id)
@@ -1684,7 +1705,9 @@ class Jobs:
                     chosen = dict(edited_pages)
                 chosen_retired = {cid: into for cid, into in retired.items() if into in chosen}
                 key = f"job:{job_id}:review:{uuid.uuid4().hex}" if done else "job:" + job_id
-                self._accept(job, chosen, chosen_retired, pages, extra, key)
+                self._accept(
+                    job, chosen, chosen_retired, pages, extra, key, set(chosen) if mark_verified else ()
+                )
                 for unit in open_units:
                     done[unit] = {
                         "decision": "accepted",

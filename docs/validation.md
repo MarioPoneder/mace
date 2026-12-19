@@ -15,7 +15,7 @@ Project scopes for agent connections and bounded page history follow commit `0ce
 **167 backend tests and all seven browser journeys passed.** All OCR cases ran with the existing portable Tesseract runtime; no system installation was modified. The backend suite covers:
 
 - Project naming, identity, archive/unarchive, restart persistence, and isolated page/source/job/search/context retrieval.
-- Exact-byte optimistic revisions, simultaneous competing writers, bounded per-page history with actor attribution, restore, external edits and deletions, replay without duplicates, explicit page protection, idempotency, moves, relative links, and provenance preservation.
+- Exact-byte optimistic revisions, simultaneous competing writers, bounded per-page history with actor attribution, restore, external edits and deletions, replay without duplicates, explicit page protection, owner-only page verification and its staleness after any later write, idempotency, moves, relative links, and provenance preservation.
 - Pages that the index cannot encode are refused before the commit point; an unreplayable journal is set aside at startup; the change log stays bounded.
 - Seven actual process-exit fault points: before/after journal persistence, first/all file replacements, compact receipt persistence, and before/after index updates. Restart produces the full old or new change set, with a compact retry receipt and no retained page snapshots. A concurrent external edit is retained separately.
 - Valid and malformed external Markdown, unknown OKF types/metadata, v0.1 timestamps, single-mapping verification, YAML alias rejection, and reserved pages.

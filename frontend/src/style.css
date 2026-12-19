@@ -2473,3 +2473,155 @@ button.tag:hover {
   padding: 4px 6px;
   font-weight: 500;
 }
+
+/* Header: what MACE is doing, and the bell for what waits for the owner. */
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.popover-root {
+  position: relative;
+}
+.activity-idle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.activity-status {
+  min-height: 36px;
+  padding: 4px 14px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.spin {
+  animation: spin 1s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.bell {
+  position: relative;
+  width: 40px;
+  min-height: 40px;
+  padding: 0;
+}
+.bell-count {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  box-sizing: border-box;
+  border-radius: 999px;
+  background: var(--gold);
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.popover {
+  position: absolute;
+  z-index: 50;
+  top: calc(100% + 8px);
+  right: 0;
+  width: 320px;
+  max-height: 70vh;
+  overflow-y: auto;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-card);
+  padding: 8px;
+  animation: fade-in 0.12s ease-out;
+}
+.popover.wide {
+  width: 380px;
+}
+.popover-title {
+  margin: 4px 8px 8px;
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+.popover-item {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 10px;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  min-height: 0;
+  text-align: left;
+  font-weight: 400;
+}
+.popover-item:hover {
+  background: var(--inset);
+}
+.popover-item.failed {
+  flex-direction: row;
+  align-items: center;
+}
+.popover-link {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  border: 0;
+  padding: 0;
+  min-height: 0;
+  text-align: left;
+  font-weight: 400;
+  background: transparent;
+}
+.popover-meta {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--faint);
+}
+.item-kind {
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+.desktop-toggle {
+  border-top: 1px solid var(--line);
+  margin: 6px 0 0;
+  padding: 10px 8px 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.updating-dot {
+  width: 8px;
+  height: 8px;
+  margin-top: 6px;
+  flex: none;
+  border-radius: 50%;
+  border: 2px solid var(--text);
+  border-right-color: transparent;
+  animation: spin 1s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .spin,
+  .updating-dot {
+    animation: none;
+  }
+}
+.banner.success.alert-toast.stacked {
+  bottom: 84px;
+}
