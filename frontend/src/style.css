@@ -2203,3 +2203,102 @@ label > input[type="radio"] {
   flex: none;
   accent-color: var(--primary);
 }
+
+/* Page list: topic folders, and search results that explain themselves. */
+.search-field kbd {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--faint);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-chip);
+  padding: 0 6px;
+}
+.search-field input {
+  font-size: 14px;
+}
+.folder + .folder {
+  margin-top: 4px;
+}
+.folder-toggle {
+  width: 100%;
+  min-height: 32px;
+  justify-content: flex-start;
+  gap: 6px;
+  border: 0;
+  border-radius: var(--radius-input);
+  padding: 4px 6px;
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--faint);
+  background: transparent;
+}
+.folder-toggle:hover {
+  background: var(--surface);
+}
+.folder-toggle svg {
+  transition: transform 0.12s;
+}
+.folder-toggle svg.open {
+  transform: rotate(90deg);
+}
+.folder-count {
+  margin-left: auto;
+}
+.folder-items {
+  padding-left: 6px;
+}
+.page-link {
+  min-height: 0;
+  border-radius: var(--radius-input);
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 14px;
+}
+.page-link > svg {
+  margin-top: 3px;
+}
+.page-link:hover,
+.page-link.active {
+  background: var(--surface);
+}
+.page-link.selected {
+  background: var(--surface);
+  box-shadow: inset 2px 0 0 var(--text);
+  font-weight: 700;
+}
+.page-link.inactive {
+  opacity: 0.55;
+}
+.page-link.result span,
+.page-link.result small {
+  white-space: normal;
+}
+.page-link .page-title {
+  display: block;
+}
+.page-link small.excerpt {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+  margin-top: 2px;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+}
+.page-link small.result-meta {
+  font-family: var(--mono);
+  font-size: 11px;
+  margin-top: 4px;
+}
+.page-link mark {
+  background: var(--inset-strong);
+  color: inherit;
+  font-weight: 700;
+  border-radius: 3px;
+  padding: 0 1px;
+}
+.tree-empty {
+  padding: 8px;
+}
