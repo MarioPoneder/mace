@@ -723,3 +723,172 @@ test("the address keeps the project and page across reloads and back navigation"
     page.getByText("That project is no longer available."),
   ).toBeVisible();
 });
+
+test("pages are grouped by topic folder and search explains its results", async ({
+  page,
+}) => {
+  await openWorkspace(page);
+  const session = await (await page.request.get("/api/session")).json();
+  const headers = {
+    Origin: "http://127.0.0.1:7821",
+    "X-Mace-CSRF": session.csrf,
+  };
+  const project = await (
+    await page.request.post("/api/projects", {
+      headers,
+      data: { name: "Folders project" },
+    })
+  ).json();
+  const write = (concept_id: string, title: string, body: string, extra = "") =>
+    page.request.post("/api/projects/" + project.id + "/pages", {
+      headers,
+      data: {
+        concept_id,
+        markdown: `---\ntype: Concept\ntitle: ${title}\n${extra}---\n\n# ${title}\n\n${body}\n`,
+      },
+    });
+  await write("concepts/ops/runbook", "Runbook", "Restart the staging worker.");
+  await write("concepts/ops/alerts", "Alerts", "Page the on-call person.");
+  await write(
+    "concepts/billing/invoices",
+    "Invoices",
+    "Invoices go out monthly.",
+  );
+  await write(
+    "concepts/ops/old-runbook",
+    "Old runbook",
+    "Restart the staging worker by hand.",
+    "status: deprecated\n",
+  );
+  await page.goto("/#/projects/" + project.id + "/wiki");
+  await page.reload();
+  const pages = page.getByRole("navigation", { name: "Pages" });
+
+  // Each topic folder is a group with a count; its generated index is its overview.
+  const ops = pages.getByRole("button", { name: /^Ops/ });
+  await expect(ops).toHaveAttribute("aria-expanded", "true");
+  await expect(ops).toContainText("4");
+  await expect(pages.getByRole("button", { name: /Invoices/ })).toBeVisible();
+  await expect(pages.locator(".page-link.inactive")).toContainText(
+    "Old runbook",
+  );
+  // Sources and the log start collapsed.
+  await expect(
+    pages.getByRole("button", { name: /Sources & log/ }),
+  ).toHaveAttribute("aria-expanded", "false");
+  // Folding a group is remembered across reloads.
+  await ops.click();
+  await expect(pages.getByRole("button", { name: /Alerts/ })).toHaveCount(0);
+  await page.reload();
+  await expect(
+    page
+      .getByRole("navigation", { name: "Pages" })
+      .getByRole("button", { name: /^Ops/ }),
+  ).toHaveAttribute("aria-expanded", "false");
+
+  // "/" focuses search; results show a highlighted excerpt, type and folder.
+  await page.locator("body").click();
+  await page.keyboard.press("/");
+  await expect(page.getByLabel("Search knowledge")).toBeFocused();
+  await page.keyboard.type("staging");
+  const results = page.getByRole("navigation", { name: "Search results" });
+  const first = results.locator(".page-link").first();
+  await expect(first).toContainText("Runbook");
+  await expect(first.locator("mark").first()).toHaveText("staging");
+  await expect(first).toContainText("Concept · Ops");
+  // Deprecated pages are left out of search by default.
+  await expect(results.locator(".page-link")).toHaveCount(1);
+  // Enter opens the top result.
+  await page.keyboard.press("Enter");
+  await expect(
+    page.locator(".document").getByRole("heading", { name: "Runbook" }),
+  ).toBeVisible();
+});
+
+test("tags are picked with counts, filter as chips, and merge when duplicated", async ({
+  page,
+}) => {
+  await openWorkspace(page);
+  const session = await (await page.request.get("/api/session")).json();
+  const headers = {
+    Origin: "http://127.0.0.1:7821",
+    "X-Mace-CSRF": session.csrf,
+  };
+  const project = await (
+    await page.request.post("/api/projects", {
+      headers,
+      data: { name: "Tags project" },
+    })
+  ).json();
+  const write = (concept_id: string, title: string, tags: string) =>
+    page.request.post("/api/projects/" + project.id + "/pages", {
+      headers,
+      data: {
+        concept_id,
+        markdown: `---\ntype: Concept\ntitle: ${title}\ntags: ${tags}\n---\n\n# ${title}\n\nText.\n`,
+      },
+    });
+  await write("concepts/ops/runbook", "Runbook", "[ops, release]");
+  await write("concepts/ops/alerts", "Alerts", "[ops]");
+  await write("concepts/ops/deploys", "Deploys", "[Releases]");
+  await page.goto("/#/projects/" + project.id + "/wiki/concepts/ops/runbook");
+  await page.reload();
+  const list = page.getByRole("navigation", { name: "Pages" });
+
+  // The tag picker lists tags with page counts; picking one adds a chip.
+  await page
+    .getByRole("button", { name: "Filter by tag", exact: true })
+    .click();
+  const tagList = page.getByRole("listbox", { name: "Filter by tag" });
+  await expect(tagList.getByRole("option", { name: /#ops/ })).toContainText(
+    "2",
+  );
+  // Tags written by hand are stored normalized: "Releases" became "releases".
+  await expect(
+    tagList.getByRole("option", { name: /#releases/ }),
+  ).toBeVisible();
+  await tagList.getByRole("option", { name: /#ops/ }).click();
+  await expect(list.getByRole("button", { name: /Deploys/ })).toHaveCount(0);
+  await expect(list.getByRole("button", { name: /Alerts/ })).toBeVisible();
+
+  // A tag on the page adds a second filter; both must match.
+  await page
+    .locator(".document")
+    .getByRole("button", { name: "#release", exact: true })
+    .click();
+  await expect(list.getByRole("button", { name: /Alerts/ })).toHaveCount(0);
+  await expect(list.getByRole("button", { name: /Runbook/ })).toBeVisible();
+  await page.getByRole("button", { name: "Remove tag filter ops" }).click();
+  await page.getByRole("button", { name: "Remove tag filter release" }).click();
+  await expect(list.getByRole("button", { name: /Deploys/ })).toBeVisible();
+
+  // The Tags dialog suggests merging "release" and "releases".
+  await page.getByRole("button", { name: "Tags", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Tags" });
+  await expect(dialog).toContainText("singular and plural");
+  await dialog.getByRole("button", { name: /^Merge into #/ }).click();
+  await expect(dialog.getByText("Possible duplicates")).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Close tags" }).click();
+  await page
+    .getByRole("button", { name: "Filter by tag", exact: true })
+    .click();
+  await expect(
+    page.getByRole("listbox", { name: "Filter by tag" }).getByRole("option"),
+  ).toHaveCount(2);
+  await page.keyboard.press("Escape");
+
+  // The editor has a tag field; typed tags are normalized before saving.
+  await page.getByRole("button", { name: "Edit page", exact: true }).click();
+  const field = page.getByLabel("Tags", { exact: true });
+  await field.fill("On Call");
+  await field.press("Enter");
+  await expect(page.getByLabel("Markdown editor")).toHaveValue(/"on-call"/);
+  await page.getByRole("button", { name: "Remove tag ops" }).click();
+  await page.getByRole("button", { name: "Save page", exact: true }).click();
+  await expect(
+    page.locator(".document").getByRole("button", { name: "#on-call" }),
+  ).toBeVisible();
+  await expect(
+    page.locator(".document").getByRole("button", { name: "#ops" }),
+  ).toHaveCount(0);
+});

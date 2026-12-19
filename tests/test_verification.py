@@ -385,3 +385,38 @@ def test_moving_pages_keeps_their_verification(store, project, markdown):
     assert "/concepts/area/target.md" in relinked["body"]
     assert relinked["verification"] == "verified"
     assert store.read_page(project, "concepts/area/target")["verification"] == "verified"
+
+
+def test_tag_normalization_and_tag_merges_keep_a_verification(store, project, markdown):
+    # Written on disk with unnormalized tags: the verify write normalizes them and stays verified.
+    wiki = store.project_dir(project) / "wiki" / "concepts"
+    wiki.mkdir(parents=True, exist_ok=True)
+    (wiki / "launch.md").write_text(markdown.replace("tags: [release]", "tags: ['#Release Notes', ops]"))
+    store.rescan(project)
+    page = store.read_page(project, "concepts/launch")
+    verified = store.verify_page(project, "concepts/launch", page["revision"])
+    assert verified["metadata"]["tags"] == ["release-notes", "ops"]
+    assert verified["verification"] == "verified"
+    # Merging one tag into another relabels the page; it stays verified and is filterable both ways.
+    store.merge_tags(project, "ops", "operations")
+    merged = store.read_page(project, "concepts/launch")
+    assert merged["metadata"]["tags"] == ["release-notes", "operations"]
+    assert merged["verification"] == "verified"
+    found = store.pages(project, tags=["operations"], verification="verified")["items"]
+    assert [i["concept_id"] for i in found] == ["concepts/launch"]
+    assert store.pages(project, tags=["operations"], verification="stale")["items"] == []
+    hits = store.search(project, "staging", tags=["release-notes"], verification="verified")["items"]
+    assert [i["concept_id"] for i in hits] == ["concepts/launch"]
+
+
+def test_api_combines_tag_and_verification_filters(client, markdown):
+    _, url = api(client)
+    page = create(client, url, "concepts/launch", markdown)
+    create(client, url, "concepts/other", markdown.replace("Launch checklist", "Other"))
+    verify(client, url, "concepts/launch", page["revision"])
+    params = {"tags": ["release"], "verification": "verified"}
+    assert listed(client, url, **params) == {"concepts/launch": "verified"}
+    found = client.get(url + "/search", params={"query": "staging", **params}).json()["items"]
+    assert [i["concept_id"] for i in found] == ["concepts/launch"]
+    unverified = listed(client, url, tags=["release"], verification="unverified")
+    assert unverified == {"concepts/other": "unverified"}

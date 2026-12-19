@@ -134,9 +134,12 @@ def fingerprint(meta, body):
     """A digest of what a verification vouches for: the page without its verification and MACE state.
 
     Protection and other `mace` bookkeeping can change without changing what the page says, so
-    they are left out; any other change to the frontmatter or the body changes the fingerprint.
+    they are left out, and tags count as normalized, so normalizing their spelling is no change.
+    Any other change to the frontmatter or the body changes the fingerprint.
     """
     content = {k: v for k, v in meta.items() if k not in ("verified", "mace")}
+    if isinstance(content.get("tags"), list):
+        content["tags"] = normalize_tags(content["tags"])
     data = json.dumps(content, sort_keys=True, default=str, ensure_ascii=False) + "\n" + body
     return hashlib.sha256(data.encode()).hexdigest()
 
@@ -187,7 +190,7 @@ def mark_verified(meta, body, at):
 
 
 def relinked(before, before_body, meta, body):
-    """MACE rewrote only links (a move or merge): carry a current verification over to the new text."""
+    """MACE rewrote only links or tag labels (a move, merge or tag merge): carry a current verification over."""
     old, new = fingerprint(before, before_body), fingerprint(meta, body)
     for entry in verifications(meta):
         if issued(entry) and entry.get("content") == old:
@@ -228,3 +231,23 @@ def redirect(concept_id, body, redirects):
         return match.group(0).replace(href, "/" + redirects[target] + ".md" + suffix)
 
     return LINK.sub(replace, body)
+
+
+def normalize_tag(tag):
+    """One spelling per tag: lowercase, hyphens for spaces and underscores, no leading '#'."""
+    tag = re.sub(r"[\s_]+", "-", tag.strip().lstrip("#").strip().lower())
+    return re.sub(r"-{2,}", "-", tag).strip("-")
+
+
+def normalize_tags(tags):
+    """Normalized tags in their first order, without empty tags or duplicates."""
+    return list(dict.fromkeys(t for t in (normalize_tag(tag) for tag in tags) if t))
+
+
+def normalize_page(markdown, path):
+    """The page with normalized tags. Pages whose tags are already normalized come back unchanged."""
+    meta, body = parse(markdown, path)
+    if "tags" not in meta or meta["tags"] == normalize_tags(meta["tags"]):
+        return markdown
+    meta["tags"] = normalize_tags(meta["tags"])
+    return render(meta, body)

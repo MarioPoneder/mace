@@ -42,6 +42,7 @@ class Service:
         methods = {
             "get_project": self.store.project,
             "list_pages": self.store.pages,
+            "list_tags": self.store.tags,
             "read_page": self.store.read_page,
             "search": self.store.search,
             "get_context": self.store.context,
