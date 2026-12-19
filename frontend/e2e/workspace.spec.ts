@@ -1037,3 +1037,155 @@ test("the owner verifies a page, edits make it stale, and the list filters by st
   await page.getByRole("button", { name: "Mark as verified" }).click();
   await expect(doc.locator(".verify-badge")).toHaveText("Verified");
 });
+
+test("a short list is chosen from by keyboard, and Tab closes it", async ({
+  page,
+}) => {
+  await openWorkspace(page);
+  await page
+    .getByRole("button", { name: "Settings & agents", exact: true })
+    .click();
+  const trigger = page.getByRole("button", { name: "Appearance", exact: true });
+  await trigger.focus();
+  await page.keyboard.press("Enter");
+  const list = page.getByRole("listbox", { name: "Appearance" });
+  await expect(list).toBeVisible();
+  // No search box: the trigger keeps focus and points at the highlighted row.
+  await expect(trigger).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  const active = await trigger.getAttribute("aria-activedescendant");
+  expect(active).toBeTruthy();
+  await expect(page.locator(`[id="${active}"]`)).toHaveText("Light");
+  await page.keyboard.press("Enter");
+  await expect(list).toHaveCount(0);
+  await expect(trigger).toHaveAttribute("data-value", "light");
+
+  // Space picks too.
+  await page.keyboard.press("ArrowDown");
+  await expect(list).toBeVisible();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press(" ");
+  await expect(list).toHaveCount(0);
+  await expect(trigger).toHaveAttribute("data-value", "dark");
+
+  // Tab moves on and closes the list without choosing.
+  await page.keyboard.press("ArrowDown");
+  await expect(list).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(list).toHaveCount(0);
+  await expect(trigger).toHaveAttribute("data-value", "dark");
+  await trigger.focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Home");
+  await page.keyboard.press("Enter");
+  await expect(trigger).toHaveAttribute("data-value", "system");
+});
+
+test("waiting jobs show in the header with the reason they wait", async ({
+  page,
+}) => {
+  await page.route("**/api/jobs/active", (route) =>
+    route.fulfill({
+      json: {
+        items: [
+          {
+            project_id: "p1",
+            project_name: "Waiting project",
+            job_id: "j1",
+            title: "Release notes",
+            kind: "source",
+            state: "waiting",
+            stage: "waiting",
+            started_at: null,
+            stage_started_at: null,
+            model: null,
+            pages: [],
+            retired: [],
+            cancel_requested: false,
+            waiting_reason: "Waits for “Runbook” to be reviewed.",
+          },
+        ],
+        counts: { running: 0, queued: 0, waiting: 1, needs_review: 0 },
+        version: "waiting-1",
+      },
+    }),
+  );
+  await openWorkspace(page);
+  await expect(page.getByText("Idle", { exact: true })).toHaveCount(0);
+  const status = page.getByRole("button", { name: "1 waiting" });
+  await expect(status).toBeVisible();
+  await status.click();
+  const panel = page.getByRole("dialog", { name: "MACE activity" });
+  await expect(panel).toContainText("Release notes");
+  await expect(panel).toContainText("Waiting project · Waiting");
+  await expect(panel).toContainText("Waits for “Runbook” to be reviewed.");
+  // No stray zero from an empty page list.
+  await expect(panel.locator(".popover-meta")).toHaveCount(0);
+});
+
+test("accepting a page in review can mark it verified", async ({ page }) => {
+  await openWorkspace(page);
+  const session = await (await page.request.get("/api/session")).json();
+  const headers = {
+    Origin: "http://127.0.0.1:7821",
+    "X-Mace-CSRF": session.csrf,
+  };
+  const project = await (
+    await page.request.post("/api/projects", {
+      headers,
+      data: { name: "Verify in review" },
+    })
+  ).json();
+  await page.request.post("/api/projects/" + project.id + "/pages", {
+    headers,
+    data: {
+      concept_id: "concepts/deployment",
+      markdown:
+        "---\ntype: Concept\ntitle: Deployment\n---\n\n# Deployment\n\nShip on Fridays.\n",
+    },
+  });
+  await page.goto("/#/projects/" + project.id + "/add");
+  await page.reload();
+  await page.request.post("/api/projects/" + project.id + "/ingest/text", {
+    headers,
+    data: {
+      title: "Deployment guide",
+      text: "Run staging before production and record release ownership.",
+    },
+  });
+  await page
+    .getByRole("button", { name: "Review changes", exact: true })
+    .click({ timeout: 20000 });
+  const review = page.getByRole("dialog", { name: "Review proposed changes" });
+  await expect(review).toBeVisible();
+  // Tabs move with the arrow keys.
+  await review.getByRole("tab", { name: /Pages changed/ }).focus();
+  await page.keyboard.press("ArrowLeft");
+  await expect(
+    review.getByRole("tab", { name: /Notes and sources/ }),
+  ).toBeFocused();
+  await expect(
+    review.getByRole("tab", { name: /Notes and sources/ }),
+  ).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("ArrowRight");
+
+  await review.getByLabel("Also mark accepted pages as verified").check();
+  const decided = page.waitForRequest((r) => r.url().endsWith("/review/pages"));
+  await review
+    .getByRole("article", { name: "concepts/deployment" })
+    .getByRole("button", { name: /^Accept/ })
+    .click();
+  const body = (await decided).postDataJSON();
+  expect(body.decisions[0]).toMatchObject({
+    concept_id: "concepts/deployment",
+    decision: "accept",
+    mark_verified: true,
+  });
+  await expect(review).toHaveCount(0, { timeout: 10000 });
+  const saved = await (
+    await page.request.get(
+      "/api/projects/" + project.id + "/page?concept_id=concepts/deployment",
+    )
+  ).json();
+  expect(saved.verification).toBe("verified");
+});

@@ -39,8 +39,9 @@ function download(bytes: BlobPart, filename: string) {
   link.href = url;
   link.download = filename;
   link.click();
-  // Release the URL without retaining decrypted content in the app.
-  URL.revokeObjectURL(url);
+  // Release the URL once the download has started, so decrypted content isn't kept
+  // around; revoking at once can cancel the download in some browsers.
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 type NamedVault = { id: string; name: string };

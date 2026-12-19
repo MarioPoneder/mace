@@ -54,6 +54,7 @@ import {
   type TagStats,
 } from "./TagTools";
 import { applyTheme, saveTheme, savedTheme, type Theme } from "./theme";
+import { dialogOpen, useDialog } from "./useDialog";
 
 applyTheme();
 
@@ -141,6 +142,170 @@ const fmtDate = (v: string) =>
 const freshPage =
   "---\ntype: Concept\ntitle: Untitled concept\ndescription: A short description\ntags: []\n---\n\n# Untitled concept\n\nStart writing here.\n";
 
+// Rendered Markdown. Links between pages open in the app; images never load.
+function Reader({
+  markdown,
+  cid,
+  prefix,
+  onOpenPage,
+}: {
+  markdown: string;
+  cid: string;
+  prefix: string;
+  onOpenPage: (cid: string) => void;
+}) {
+  const body = markdown.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "");
+  return (
+    <div className="prose">
+      <Markdown
+        remarkPlugins={[remarkGfm]}
+        skipHtml
+        components={{
+          img: ({ src, alt }) => (
+            <span className="blocked-image">
+              Image: {alt || "source media"}{" "}
+              {src && /^https?:\/\//.test(src) && (
+                <a href={src} target="_blank" rel="noreferrer">
+                  Open image <ArrowUpRight size={12} />
+                </a>
+              )}
+            </span>
+          ),
+          a: ({ href, children, ...props }) => {
+            if (!href) return <span>{children}</span>;
+            if (href.startsWith("#"))
+              return (
+                <a href={href} {...props}>
+                  {children}
+                </a>
+              );
+            if (/^https?:\/\//.test(href))
+              return (
+                <a href={href} target="_blank" rel="noreferrer">
+                  {children}
+                  <ArrowUpRight size={12} />
+                </a>
+              );
+            if (/^[a-z]+:/i.test(href) || href.startsWith("//"))
+              return <span>{children}</span>;
+            const resolved = new URL(href, "http://bundle/" + cid + ".md")
+              .pathname;
+            if (resolved.startsWith("/assets/")) {
+              const parts = resolved.split("/");
+              return (
+                <a
+                  href={
+                    "/api" +
+                    prefix +
+                    "/assets/" +
+                    parts[2] +
+                    "/" +
+                    parts[3]?.replace(/\.bin$/, "")
+                  }
+                  download
+                >
+                  {children}
+                </a>
+              );
+            }
+            if (resolved.endsWith(".md"))
+              return (
+                <a
+                  href={href}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onOpenPage(decodeURIComponent(resolved.slice(1, -3)));
+                  }}
+                >
+                  {children}
+                </a>
+              );
+            return <span>{children}</span>;
+          },
+        }}
+      >
+        {body}
+      </Markdown>
+    </div>
+  );
+}
+
+// A button that opens the file chooser: reachable by keyboard and visibly disabled.
+function FilePicker({
+  children,
+  className = "",
+  accept,
+  multiple = false,
+  disabled = false,
+  title,
+  onFiles,
+}: {
+  children: React.ReactNode;
+  className?: string;
+  accept?: string;
+  multiple?: boolean;
+  disabled?: boolean;
+  title?: string;
+  onFiles: (files: File[]) => void;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  return (
+    <>
+      <button
+        type="button"
+        className={className}
+        disabled={disabled}
+        title={title}
+        onClick={() => input.current?.click()}
+      >
+        {children}
+      </button>
+      <input
+        ref={input}
+        type="file"
+        accept={accept}
+        multiple={multiple}
+        hidden
+        tabIndex={-1}
+        disabled={disabled}
+        onChange={(e) => {
+          const files = Array.from(e.target.files || []);
+          e.target.value = "";
+          if (files.length) onFiles(files);
+        }}
+      />
+    </>
+  );
+}
+
+// A modal dialog with the shared keyboard behaviour (focus, Tab trap, Escape).
+function Dialog({
+  labelledBy,
+  className = "modal",
+  onClose,
+  children,
+}: {
+  labelledBy: string;
+  className?: string;
+  onClose: () => void;
+  children: React.ReactNode;
+}) {
+  const ref = useDialog<HTMLElement>(onClose);
+  return (
+    <div className="modal-backdrop">
+      <section
+        className={className}
+        ref={ref}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={labelledBy}
+      >
+        {children}
+      </section>
+    </div>
+  );
+}
+
 function App() {
   const [connected, setConnected] = useState<boolean | null>(null);
   const [needsPairing, setNeedsPairing] = useState(false);
@@ -167,7 +332,8 @@ function App() {
   const [filterTags, setFilterTags] = useState<string[]>([]);
   const [tagStats, setTagStats] = useState<TagStats>({ tags: [], types: [] });
   const [tagsOpen, setTagsOpen] = useState(false);
-  const [synthOpen, setSynthOpen] = useState(false);
+  const [synthOpen, setSynthOpen] = useState<"rerun" | "merges" | null>(null);
+  const [serviceVersion, setServiceVersion] = useState("");
   const [filterStatus, setFilterStatus] = useState("");
   const [results, setResults] = useState<any[] | null>(null);
   const [editing, setEditing] = useState(false);
@@ -262,7 +428,8 @@ function App() {
         e.key !== "/" ||
         e.metaKey ||
         e.ctrlKey ||
-        target.closest("input, textarea, select, [contenteditable=true]")
+        target.closest("input, textarea, select, [contenteditable=true]") ||
+        dialogOpen()
       )
         return;
       if (!searchBox.current) return;
@@ -291,13 +458,18 @@ function App() {
     if (busy) return false;
     return !dirty || window.confirm("Discard your unsaved changes?");
   }
+  // Switch screens; callers that already asked canLeave() use this directly.
+  function go(next: View) {
+    setEditing(false);
+    setView(next);
+    setError("");
+    setNotice("");
+  }
   function navigate(next: View) {
-    if (canLeave()) {
-      setEditing(false);
-      setView(next);
-      setError("");
-      setNotice("");
-    }
+    if (canLeave()) go(next);
+  }
+  function openLinked(cid: string) {
+    if (canLeave()) void run(() => loadPage(cid));
   }
   async function selectProject(p: Project) {
     if (canLeave()) await openProject(p);
@@ -423,21 +595,25 @@ function App() {
       .filter((j) => j.project_id === project?.id && j.state !== "needs_review")
       .flatMap((j) => j.pages || []),
   );
-  // When a job of the open project finishes, show its pages and state.
-  const projectJobs = (activity?.items || [])
+  // When a job of the open project leaves the active list (published, in review, failed or
+  // cancelled), refresh the project's pages once; stage changes alone don't need it.
+  const activeIds = (activity?.items || [])
     .filter((j) => j.project_id === project?.id)
-    .map((j) => j.job_id + j.state)
-    .join();
-  const lastProjectJobs = useRef(projectJobs);
+    .map((j) => j.job_id);
+  const lastActive = useRef<{ pid?: string; ids: string[] }>({ ids: [] });
+  const refreshTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => {
-    if (lastProjectJobs.current === projectJobs) return;
-    lastProjectJobs.current = projectJobs;
-    if (!project) return;
-    void refreshProject().catch(() => {});
-    void allItems(prefix + "/jobs")
-      .then(setJobs)
-      .catch(() => {});
-  }, [projectJobs]);
+    const before = lastActive.current;
+    lastActive.current = { pid: project?.id, ids: activeIds };
+    if (!project || before.pid !== project.id) return;
+    if (!before.ids.some((id) => !activeIds.includes(id))) return;
+    clearTimeout(refreshTimer.current);
+    refreshTimer.current = setTimeout(
+      () => void refreshProject().catch(() => {}),
+      400,
+    );
+  }, [activeIds.join(), project?.id]);
+  useEffect(() => () => clearTimeout(refreshTimer.current), []);
   async function openFromBell(
     projectId: string,
     then: (pid: string) => Promise<void> = async () => {},
@@ -447,7 +623,7 @@ function App() {
     if (!p) return setError("That project is no longer available.");
     if (!canLeave()) return;
     if (project?.id !== projectId) await openProject(p, target);
-    else navigate((target as any).view);
+    else go(target.view);
     await then(projectId);
   }
   useEffect(() => {
@@ -479,41 +655,12 @@ function App() {
     window.addEventListener("beforeunload", listener);
     return () => window.removeEventListener("beforeunload", listener);
   }, [dirty]);
-  useEffect(() => {
-    if (!modal && !review && !historyOpen) return;
-    const previous = document.activeElement as HTMLElement | null;
-    const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
-    const elements = () =>
-      Array.from(
-        dialog?.querySelectorAll<HTMLElement>(
-          "button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled),a[href],summary",
-        ) || [],
-      );
-    elements()[0]?.focus();
-    const handler = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setModal(null);
-        setReview(null);
-        setHistoryOpen(false);
-      }
-      if (event.key !== "Tab") return;
-      const list = elements();
-      const first = list[0];
-      const last = list[list.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last?.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first?.focus();
-      }
-    };
-    document.addEventListener("keydown", handler);
-    return () => {
-      document.removeEventListener("keydown", handler);
-      previous?.focus();
-    };
-  }, [!!modal, !!review, historyOpen]);
+  const jobsUnfinished =
+    view === "ingest" &&
+    jobs.some(
+      (j) =>
+        !["completed", "failed", "cancelled", "needs_review"].includes(j.state),
+    );
   useEffect(() => {
     if (!project) return;
     let cancelled = false;
@@ -532,13 +679,35 @@ function App() {
         if (!cancelled) setError((e as Error).message);
       }
     }
+    // The lists follow the activity poll, whose version changes when a job moves. A job
+    // can finish between two activity polls, so the job list also polls while one of its
+    // jobs is unfinished. Hidden tabs don't poll.
     void update();
-    const timer = setInterval(() => void update(), 2000);
+    const timer = jobsUnfinished
+      ? setInterval(() => {
+          if (!document.hidden) void update();
+        }, 2000)
+      : undefined;
     return () => {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [view, project?.id]);
+  }, [view, project?.id, activity?.version, jobsUnfinished]);
+  useEffect(() => {
+    if (!connected) return;
+    api<{ version?: string }>("/health")
+      .then((h) => setServiceVersion(h.version || ""))
+      .catch(() => {});
+  }, [connected]);
+  // Result messages fade like alerts; errors stay until dismissed.
+  useEffect(() => {
+    if (!notice) return;
+    const t = setTimeout(
+      () => setNotice(""),
+      notice.length > 120 ? 10000 : 6000,
+    );
+    return () => clearTimeout(t);
+  }, [notice]);
   useEffect(() => {
     if (view === "settings")
       void run(async () => {
@@ -574,92 +743,6 @@ function App() {
       clearTimeout(timer);
     };
   }, [query, project?.id, filterType, filterTags.join(","), filterStatus]);
-
-  function Reader({
-    markdown,
-    cid = page?.concept_id || "index",
-  }: {
-    markdown: string;
-    cid?: string;
-  }) {
-    const body = markdown.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "");
-    return (
-      <div className="prose">
-        <Markdown
-          remarkPlugins={[remarkGfm]}
-          skipHtml
-          components={{
-            img: ({ src, alt }) => (
-              <span className="blocked-image">
-                Image: {alt || "source media"}{" "}
-                {src && /^https?:\/\//.test(src) && (
-                  <a href={src} target="_blank" rel="noreferrer">
-                    Open image <ArrowUpRight size={12} />
-                  </a>
-                )}
-              </span>
-            ),
-            a: ({ href, children, ...props }) => {
-              if (!href) return <span>{children}</span>;
-              if (href.startsWith("#"))
-                return (
-                  <a href={href} {...props}>
-                    {children}
-                  </a>
-                );
-              if (/^https?:\/\//.test(href))
-                return (
-                  <a href={href} target="_blank" rel="noreferrer">
-                    {children}
-                    <ArrowUpRight size={12} />
-                  </a>
-                );
-              if (/^[a-z]+:/i.test(href) || href.startsWith("//"))
-                return <span>{children}</span>;
-              const resolved = new URL(href, "http://bundle/" + cid + ".md")
-                .pathname;
-              if (resolved.startsWith("/assets/")) {
-                const parts = resolved.split("/");
-                return (
-                  <a
-                    href={
-                      "/api" +
-                      prefix +
-                      "/assets/" +
-                      parts[2] +
-                      "/" +
-                      parts[3]?.replace(/\.bin$/, "")
-                    }
-                    download
-                  >
-                    {children}
-                  </a>
-                );
-              }
-              if (resolved.endsWith(".md"))
-                return (
-                  <a
-                    href={href}
-                    onClick={(e) => {
-                      e.preventDefault();
-                      if (canLeave())
-                        void run(() =>
-                          loadPage(decodeURIComponent(resolved.slice(1, -3))),
-                        );
-                    }}
-                  >
-                    {children}
-                  </a>
-                );
-              return <span>{children}</span>;
-            },
-          }}
-        >
-          {body}
-        </Markdown>
-      </div>
-    );
-  }
 
   async function savePage() {
     try {
@@ -1021,7 +1104,10 @@ function App() {
             <Settings2 size={18} /> Settings & agents
           </button>
           <div className="service-status">
-            <span className="status-dot" /> Local service <span>v0.1</span>
+            <span className="status-dot" /> Local service
+            {serviceVersion && (
+              <span className="service-version">v{serviceVersion}</span>
+            )}
           </div>
         </div>
       </aside>
@@ -1068,16 +1154,18 @@ function App() {
               }
               onVault={() => navigate("vault")}
               onFailed={(pid) => void run(() => openFromBell(pid))}
-              onDismiss={(pid, jid) =>
-                void run(async () => {
+              onDismiss={async (pid, jid) => {
+                try {
                   await api(
                     "/projects/" + pid + "/jobs/" + jid + "/dismiss",
                     "POST",
                   );
-                })
-              }
+                } catch (e) {
+                  setError((e as Error).message);
+                  throw e;
+                }
+              }}
             />
-            <span className="avatar">Y</span>
           </div>
         </header>
         {error && (
@@ -1144,6 +1232,7 @@ function App() {
               </div>
               <button
                 className="primary"
+                disabled={busy}
                 onClick={() => {
                   setName("");
                   setDescription("");
@@ -1189,27 +1278,23 @@ function App() {
               <h2>
                 Your projects <span>{projects.length}</span>
               </h2>
-              <label className="button subtle">
+              <FilePicker
+                className="subtle"
+                accept=".zip"
+                disabled={busy}
+                onFiles={([file]) =>
+                  void run(async () => {
+                    const form = new FormData();
+                    form.append("file", file);
+                    const result = await api("/import", "POST", form);
+                    await refreshProjects();
+                    await selectProject(result.project);
+                    setNotice("Imported. " + result.warnings.join(" "));
+                  })
+                }
+              >
                 <Upload size={15} /> Import bundle
-                <input
-                  type="file"
-                  accept=".zip"
-                  hidden
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (file)
-                      void run(async () => {
-                        const form = new FormData();
-                        form.append("file", file);
-                        const result = await api("/import", "POST", form);
-                        await refreshProjects();
-                        await selectProject(result.project);
-                        setNotice("Imported. " + result.warnings.join(" "));
-                      });
-                    e.target.value = "";
-                  }}
-                />
-              </label>
+              </FilePicker>
             </div>
             {projects.length === 0 ? (
               <div className="empty-state">
@@ -1224,6 +1309,7 @@ function App() {
                 </p>
                 <button
                   className="primary"
+                  disabled={busy}
                   onClick={() => {
                     setName("");
                     setDescription("");
@@ -1361,7 +1447,9 @@ function App() {
                 <span>{(results || visiblePages).length}</span>
               </p>
               <PageList
+                key={project.id}
                 projectId={project.id}
+                onLeaveTop={() => searchBox.current?.focus()}
                 pages={visiblePages}
                 results={results}
                 query={query}
@@ -1373,6 +1461,7 @@ function App() {
               />
               <div className="tree-footer">
                 <button
+                  disabled={busy}
                   onClick={() =>
                     void run(async () => {
                       await api(prefix + "/rescan", "POST");
@@ -1383,8 +1472,11 @@ function App() {
                 >
                   Rescan files
                 </button>
-                <button onClick={() => setTagsOpen(true)}>Tags</button>
+                <button disabled={busy} onClick={() => setTagsOpen(true)}>
+                  Tags
+                </button>
                 <button
+                  disabled={busy}
                   onClick={() => {
                     setName(project.name);
                     setDescription(project.description);
@@ -1482,7 +1574,9 @@ function App() {
                   {preview ? (
                     <Reader
                       markdown={draft}
-                      cid={creating ? conceptId : page?.concept_id}
+                      cid={(creating ? conceptId : page?.concept_id) || "index"}
+                      prefix={prefix}
+                      onOpenPage={openLinked}
                     />
                   ) : (
                     <textarea
@@ -1504,7 +1598,10 @@ function App() {
                     <div className="actions">
                       {!page.read_only && (
                         <>
-                          <button onClick={() => setHistoryOpen(true)}>
+                          <button
+                            disabled={busy}
+                            onClick={() => setHistoryOpen(true)}
+                          >
                             <History size={15} /> History
                           </button>
                           {page.concept_id.startsWith("concepts/") &&
@@ -1557,7 +1654,7 @@ function App() {
                             </button>
                           ) : null}
                           <button
-                            disabled={project.archived}
+                            disabled={busy || project.archived}
                             onClick={() =>
                               void run(async () => {
                                 setPage(
@@ -1576,7 +1673,7 @@ function App() {
                               : "Protect page"}
                           </button>
                           <button
-                            disabled={project.archived}
+                            disabled={busy || project.archived}
                             onClick={() => {
                               setName(page.concept_id);
                               setModal("move");
@@ -1586,7 +1683,7 @@ function App() {
                           </button>
                           <button
                             className="primary"
-                            disabled={project.archived}
+                            disabled={busy || project.archived}
                             onClick={() => {
                               setDraft(page.markdown);
                               setOriginalDraft(page.markdown);
@@ -1649,7 +1746,12 @@ function App() {
                         </button>
                       ))}
                     </div>
-                    <Reader markdown={page.markdown} />
+                    <Reader
+                      markdown={page.markdown}
+                      cid={page.concept_id}
+                      prefix={prefix}
+                      onOpenPage={openLinked}
+                    />
                     {page.read_only && (
                       <p className="readonly-note">
                         <LockKeyhole size={14} />
@@ -1678,6 +1780,9 @@ function App() {
                           <Reader
                             key={i}
                             markdown={`[${String(s.title || s.id || "Source").replace(/[\[\]]/g, "")}](${s.resource})`}
+                            cid={page.concept_id}
+                            prefix={prefix}
+                            onOpenPage={openLinked}
                           />
                         ))}
                       </div>
@@ -1750,27 +1855,32 @@ function App() {
                 onDragOver={(e) => e.preventDefault()}
                 onDrop={(e) => {
                   e.preventDefault();
-                  if (!project.archived)
+                  if (project.archived)
+                    setError(
+                      "This project is archived and read-only. Unarchive it in Manage project to add sources.",
+                    );
+                  else if (busy)
+                    setError("Wait for the current action to finish.");
+                  else if (e.dataTransfer.files.length)
                     void run(() => uploadFiles(e.dataTransfer.files));
                 }}
               >
                 <Upload size={30} />
                 <h2>Drop in your documents</h2>
                 <p>PDF, Office, text, HTML, EPUB, and document images.</p>
-                <label className="button primary">
+                <FilePicker
+                  className="primary"
+                  multiple
+                  disabled={busy || project.archived}
+                  onFiles={(files) => void run(() => uploadFiles(files))}
+                >
                   Choose files
-                  <input
-                    type="file"
-                    multiple
-                    hidden
-                    disabled={busy || project.archived}
-                    onChange={(e) => {
-                      if (e.target.files)
-                        void run(() => uploadFiles(e.target.files!));
-                      e.target.value = "";
-                    }}
-                  />
-                </label>
+                </FilePicker>
+                {project.archived && (
+                  <small>
+                    This project is archived, so it takes no sources.
+                  </small>
+                )}
                 <small>
                   {limits.max_input_mib} MiB per file · {limits.batch_items}{" "}
                   items per batch · OCR requires Tesseract
@@ -1863,19 +1973,22 @@ function App() {
               </h2>
               <div className="actions">
                 <button
-                  disabled={project.archived}
-                  onClick={() => setSynthOpen(true)}
+                  disabled={busy || project.archived}
+                  onClick={() => setSynthOpen("rerun")}
                 >
                   <RefreshCw size={15} /> Rerun synthesis…
                 </button>
                 <button
-                  disabled={project.archived}
+                  disabled={busy || project.archived}
                   title="Find pages that cover the same topic and propose merging them. Nothing changes until you accept the review."
-                  onClick={() => setSynthOpen(true)}
+                  onClick={() => setSynthOpen("merges")}
                 >
                   Suggest merges…
                 </button>
-                <button onClick={() => void run(() => refreshProject())}>
+                <button
+                  disabled={busy}
+                  onClick={() => void run(() => refreshProject())}
+                >
                   Refresh wiki
                 </button>
               </div>
@@ -1896,7 +2009,12 @@ function App() {
                       <h3>
                         {j.title}
                         <span className={"pill state-" + j.state}>
-                          {j.state.replaceAll("_", " ")}
+                          {j.cancel_requested &&
+                          !["cancelled", "completed", "failed"].includes(
+                            j.state,
+                          )
+                            ? "cancelling"
+                            : j.state.replaceAll("_", " ")}
                         </span>
                       </h3>
                       <p className="small muted">
@@ -1990,18 +2108,31 @@ function App() {
                         "publishing",
                       ].includes(j.state) && (
                         <button
-                          disabled={project.archived}
-                          onClick={() =>
+                          disabled={
+                            busy || project.archived || j.cancel_requested
+                          }
+                          onClick={() => {
+                            if (
+                              j.state === "needs_review" &&
+                              !window.confirm(
+                                "Discard this proposal? Its changes are not published. You can synthesize the source again later.",
+                              )
+                            )
+                              return;
                             void run(async () => {
                               await api(
                                 prefix + "/jobs/" + j.id + "/cancel",
                                 "POST",
                               );
                               setJobs(await allItems(prefix + "/jobs"));
-                            })
-                          }
+                            });
+                          }}
                         >
-                          Cancel
+                          {j.cancel_requested
+                            ? "Cancelling…"
+                            : j.state === "needs_review"
+                              ? "Discard proposal"
+                              : "Cancel"}
                         </button>
                       )}
                     </div>
@@ -2050,32 +2181,27 @@ function App() {
                   <p className="muted">
                     {s.origin || "Local document or pasted text"}
                   </p>
-                  <label className="button subtle">
+                  <FilePicker
+                    className="subtle"
+                    disabled={busy || project.archived}
+                    onFiles={([file]) =>
+                      void run(async () => {
+                        const form = new FormData();
+                        form.append("file", file);
+                        await api(
+                          prefix + "/sources/" + s.source_id + "/replace",
+                          "POST",
+                          form,
+                        );
+                        setNotice(
+                          "Replacement queued. Previous source versions are preserved.",
+                        );
+                        setView("ingest");
+                      })
+                    }
+                  >
                     Add replacement version
-                    <input
-                      type="file"
-                      hidden
-                      disabled={busy || project.archived}
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (file)
-                          void run(async () => {
-                            const form = new FormData();
-                            form.append("file", file);
-                            await api(
-                              prefix + "/sources/" + s.source_id + "/replace",
-                              "POST",
-                              form,
-                            );
-                            setNotice(
-                              "Replacement queued. Previous source versions are preserved.",
-                            );
-                            setView("ingest");
-                          });
-                        e.target.value = "";
-                      }}
-                    />
-                  </label>
+                  </FilePicker>
                   <button
                     className="subtle"
                     disabled={busy || project.archived}
@@ -2198,9 +2324,7 @@ function App() {
                   <span className="pill">
                     {settings.key_configured
                       ? "Key configured · …" + settings.key_suffix
-                      : settings.provider === "openai"
-                        ? "No key configured"
-                        : "No key saved"}
+                      : "No key configured"}
                   </span>
                 </div>
                 <div className="field">
@@ -2709,114 +2833,152 @@ function App() {
         )}
       </main>
       {modal && (
-        <div className="modal-backdrop">
-          <section
-            className="modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="modal-title"
+        <Dialog
+          labelledBy="modal-title"
+          onClose={() => {
+            if (!busy) setModal(null);
+          }}
+        >
+          <button
+            className="close"
+            aria-label="Close dialog"
+            disabled={busy}
+            onClick={() => setModal(null)}
           >
+            <X size={20} />
+          </button>
+          <h2 id="modal-title">
+            {modal === "create"
+              ? "Create a project"
+              : modal === "move"
+                ? "Move concept"
+                : "Manage project"}
+          </h2>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void run(async () => {
+                if (modal === "create") {
+                  const p = await api("/projects", "POST", {
+                    name,
+                    description,
+                  });
+                  await refreshProjects();
+                  await selectProject(p);
+                } else if (modal === "move") {
+                  await api(prefix + "/move", "POST", {
+                    concept_id: page?.concept_id,
+                    new_id: name,
+                    expected_revision: page?.revision,
+                  });
+                  await refreshProject();
+                  await loadPage(name);
+                } else {
+                  await api(prefix, "PATCH", { name, description });
+                  await refreshProject();
+                }
+                setModal(null);
+              });
+            }}
+          >
+            <label>
+              {modal === "move" ? "New concept ID" : "Project name"}
+              <input
+                autoFocus
+                required
+                maxLength={modal === "move" ? 240 : 120}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </label>
+            {modal !== "move" && (
+              <label>
+                Description
+                <textarea
+                  rows={3}
+                  maxLength={2000}
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                />
+              </label>
+            )}
+            <div className="actions">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setModal(null)}
+              >
+                Cancel
+              </button>
+              <button className="primary" disabled={busy}>
+                {modal === "create" ? "Create project" : "Save changes"}
+              </button>
+            </div>
+          </form>
+          {modal === "rename" && (
             <button
-              className="close"
-              aria-label="Close dialog"
-              onClick={() => setModal(null)}
-            >
-              <X size={20} />
-            </button>
-            <h2 id="modal-title">
-              {modal === "create"
-                ? "Create a project"
-                : modal === "move"
-                  ? "Move concept"
-                  : "Manage project"}
-            </h2>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
+              className="archive-button"
+              disabled={busy}
+              onClick={() => {
+                if (
+                  !project?.archived &&
+                  !window.confirm(
+                    "Archive this project? It becomes read-only until you unarchive it.",
+                  )
+                )
+                  return;
                 void run(async () => {
-                  if (modal === "create") {
-                    const p = await api("/projects", "POST", {
-                      name,
-                      description,
-                    });
-                    await refreshProjects();
-                    await selectProject(p);
-                  } else if (modal === "move") {
-                    await api(prefix + "/move", "POST", {
-                      concept_id: page?.concept_id,
-                      new_id: name,
-                      expected_revision: page?.revision,
-                    });
-                    await refreshProject();
-                    await loadPage(name);
-                  } else {
-                    await api(prefix, "PATCH", { name, description });
-                    await refreshProject();
-                  }
+                  await api(prefix, "PATCH", {
+                    archived: !project?.archived,
+                  });
+                  await refreshProject();
                   setModal(null);
                 });
               }}
             >
-              <label>
-                {modal === "move" ? "New concept ID" : "Project name"}
-                <input
-                  autoFocus
-                  required
-                  maxLength={modal === "move" ? 240 : 120}
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                />
-              </label>
-              {modal !== "move" && (
-                <label>
-                  Description
-                  <textarea
-                    rows={3}
-                    maxLength={2000}
-                    value={description}
-                    onChange={(e) => setDescription(e.target.value)}
-                  />
-                </label>
-              )}
-              <div className="actions">
-                <button type="button" onClick={() => setModal(null)}>
-                  Cancel
-                </button>
-                <button className="primary" disabled={busy}>
-                  {modal === "create" ? "Create project" : "Save changes"}
-                </button>
-              </div>
-            </form>
-            {modal === "rename" && (
-              <button
-                className="archive-button"
-                onClick={() =>
-                  void run(async () => {
-                    await api(prefix, "PATCH", {
-                      archived: !project?.archived,
-                    });
-                    await refreshProject();
-                    setModal(null);
-                  })
-                }
-              >
-                {project?.archived
-                  ? "Unarchive project"
-                  : "Archive project (make read-only)"}
-              </button>
-            )}
-          </section>
-        </div>
+              {project?.archived
+                ? "Unarchive project"
+                : "Archive project (make read-only)"}
+            </button>
+          )}
+        </Dialog>
       )}
       {tagsOpen && project && (
         <ManageTags
           prefix={prefix}
           readOnly={project.archived}
           onClose={() => setTagsOpen(false)}
-          onChanged={async (message) => {
+          onChanged={async (message, renamed) => {
             setNotice(message);
             await refreshProject();
-            if (page) await loadPage(page.concept_id);
+            if (!editing) {
+              if (page) await loadPage(page.concept_id);
+              return;
+            }
+            // Keep the draft: rename its tags the same way, and take the page's new
+            // revision so saving doesn't conflict with the tag change itself.
+            const rename = (md: string) =>
+              writeTags(md, [
+                ...new Set(
+                  readTags(md).map((t) =>
+                    renamed.sources.includes(t) ? renamed.target : t,
+                  ),
+                ),
+              ]);
+            const touched = readTags(originalDraft).some((t) =>
+              renamed.sources.includes(t),
+            );
+            if (readTags(draft).some((t) => renamed.sources.includes(t)))
+              setDraft(rename(draft));
+            if (!creating && page && touched) {
+              const fresh = await api<Page>(
+                prefix +
+                  "/page?concept_id=" +
+                  encodeURIComponent(page.concept_id),
+              );
+              setPage(fresh);
+              setOriginalDraft(rename(originalDraft));
+            }
           }}
           onFilter={(tag) => {
             setFilterTags([tag]);
@@ -2847,11 +3009,23 @@ function App() {
           protectedPages={
             new Set(pages.filter((p) => p.protected).map((p) => p.concept_id))
           }
-          render={(markdown, cid) => <Reader markdown={markdown} cid={cid} />}
+          render={(markdown, cid) => (
+            <Reader
+              markdown={markdown}
+              cid={cid}
+              prefix={prefix}
+              onOpenPage={openLinked}
+            />
+          )}
           onClose={() => setReview(null)}
-          onReload={async () =>
-            setReview(await api(prefix + "/jobs/" + review.job_id + "/review"))
-          }
+          onReload={async () => {
+            const jid = review.job_id;
+            const fresh = await api(prefix + "/jobs/" + jid + "/review");
+            // The owner may have closed or switched reviews meanwhile.
+            setReview((current: any) =>
+              current && current.job_id === jid ? fresh : current,
+            );
+          }}
           onDone={async (message) => {
             setReview(null);
             setJobs(await allItems(prefix + "/jobs"));
@@ -2864,7 +3038,8 @@ function App() {
         <SynthesisActions
           prefix={prefix}
           readOnly={project.archived}
-          onClose={() => setSynthOpen(false)}
+          focus={synthOpen}
+          onClose={() => setSynthOpen(null)}
           onStarted={async (message) => {
             setJobs(await allItems(prefix + "/jobs"));
             setNotice(message);
