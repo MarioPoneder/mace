@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import mimetypes
 import re
 import uuid
@@ -9,13 +10,15 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import okf
+from .budgets import CONTEXT_BYTES, source_limit
 from .errors import MaceError
 from .extract import extract
 from .fetch import MAX_INPUT, fetch_url, validate_url
 from .limits import SOURCE_TOKENS
-from .provider import Proposal
+from .provider import INSTRUCTIONS, Proposal
 from .util import atomic_write, digest, dumps, now, paginate, token_count
 
+log = logging.getLogger("mace.jobs")
 TERMINAL = {"completed", "cancelled", "failed", "needs_review"}
 
 
@@ -148,6 +151,12 @@ class Jobs:
             job = self.get(project_id, job_id, True)
             if job["state"] not in ("failed", "cancelled"):
                 raise MaceError("REVISION_CONFLICT", "Only failed or cancelled jobs can retry.", 409)
+            # A saved reply that failed its checks would fail the same way again: ask the model anew.
+            # An unexpected failure keeps it, so a retry after fixing the installation costs no call.
+            if job["state"] == "failed" and job.get("error", {}).get("code") != "INGESTION_FAILED":
+                proposal = self.store.project_dir(project_id) / "staging" / job_id / "proposal.json"
+                proposal.unlink(missing_ok=True)
+                job.pop("proposal", None)
             job.update(state="queued", cancel_requested=False)
             job.pop("error", None)
             self._save(job)
@@ -198,6 +207,13 @@ class Jobs:
             ).fetchone()
         return json.loads(row["data"]) if row else None
 
+    def source_limit(self):
+        """The largest extracted source that fits the input budget with instructions and context."""
+        if not hasattr(self.provider, "credentials"):
+            return SOURCE_TOKENS
+        budget = self.provider.credentials.settings(raw=True)["input_budget"]
+        return source_limit(budget, token_count(INSTRUCTIONS), SOURCE_TOKENS)
+
     def _context(self, job, source, extracted):
         project_id = job["project_id"]
         with self.store.lock(project_id):
@@ -213,7 +229,10 @@ class Jobs:
             context = []
             for cid in dict.fromkeys(dependent + [hit["concept_id"] for hit in hits]):
                 page = self.store.read_page(project_id, cid)
-                if not page["read_only"] and token_count(context) + token_count(page["markdown"]) < 16000:
+                if (
+                    not page["read_only"]
+                    and token_count(context) + token_count(page["markdown"]) < CONTEXT_BYTES
+                ):
                     context.append(
                         {
                             "concept_id": cid,
@@ -285,10 +304,15 @@ class Jobs:
                 extracted = await extract(
                     await blocking((stage / "input.bin").read_bytes), source["filename"], source["mime"]
                 )
-                if token_count(extracted["text"]) > SOURCE_TOKENS:
+                size, limit = (
+                    token_count(json.dumps(extracted["text"], ensure_ascii=False)),
+                    self.source_limit(),
+                )
+                if size > limit:
                     raise MaceError(
                         "LIMIT_EXCEEDED",
-                        f"Normalized source exceeds {SOURCE_TOKENS:,} byte-v1 tokens. Split it; no content was published.",
+                        f"The extracted source is {size:,} bytes; this model and input budget allow {limit:,}. "
+                        "Split it, or raise the input budget in Settings if the model allows. No content was published.",
                     )
                 await blocking(atomic_write, extracted_file, dumps(extracted).encode())
             extracted = json.loads(await blocking(extracted_file.read_text))
@@ -310,9 +334,9 @@ class Jobs:
             await blocking(self._transition, job, "validating")
             pages, bases, extra = await blocking(self._validate, job, source, extracted)
             if not pages:
-                raise MaceError(
-                    "NO_KNOWLEDGE",
-                    "The model produced no supported knowledge. Review warnings and source quality.",
+                # The source is still evidence: store it, so pages can cite it later.
+                job["warnings"].append(
+                    "No page changes proposed. The source is stored in the source library."
                 )
             # The model reads untrusted evidence, so it does not decide alone what is published.
             # Automatic publication covers new pages and pages that cite this source only.
@@ -344,6 +368,8 @@ class Jobs:
                 state="cancelled" if exc.code == "CANCELLED" else "failed", error=exc.result()["error"]
             )
             await blocking(self._save, job)
+            if exc.code != "CANCELLED":
+                log.warning("Job %s in project %s failed: %s: %s", job_id, project_id, exc.code, exc.message)
         except asyncio.CancelledError:
             # The persisted stage is reconciled on startup; never claim cancellation or success here.
             raise
@@ -356,6 +382,7 @@ class Jobs:
                 },
             )
             await blocking(self._save, job)
+            log.exception("Job %s in project %s failed unexpectedly", job_id, project_id)
 
     def _validate(self, job, source, extracted):
         try:
@@ -374,9 +401,20 @@ class Jobs:
                     evidence[s["id"]] = s
         pages, bases = {}, {}
         for item in proposal["pages"]:
-            cid = item["concept_id"]
-            if not cid.startswith("concepts/") or okf.reserved(cid + ".md") or cid in pages:
-                raise MaceError("VALIDATION_ERROR", "Synthesis may only propose distinct knowledge concepts.")
+            cid = item["concept_id"].strip().strip("/").removesuffix(".md")
+            if cid in pages:
+                raise MaceError("VALIDATION_ERROR", f"Synthesis proposed the page {cid!r} twice.")
+            if okf.reserved(cid + ".md") or cid.startswith(("references/", "assets/")):
+                raise MaceError(
+                    "VALIDATION_ERROR",
+                    f"Synthesis may not write {cid!r}: indexes, logs and sources are read-only.",
+                )
+            # A revision keeps the ID of the existing page it was given; new pages go under concepts/.
+            if cid not in existing and not okf.is_new_concept_id(cid):
+                raise MaceError(
+                    "VALIDATION_ERROR",
+                    f"Synthesis proposed {cid!r}, which is neither an existing page it was given nor a new ID under concepts/.",
+                )
             if not item["source_ids"] or any(s not in evidence for s in item["source_ids"]):
                 raise MaceError(
                     "VALIDATION_ERROR", "Every machine-authored page must cite supplied evidence."

@@ -20,7 +20,7 @@ from .auth import BROWSER_SESSION_SECONDS, MAX_SCOPE_PROJECTS, OWNER, Credential
 from .errors import MaceError
 from .fetch import MAX_INPUT
 from .jobs import Jobs
-from .limits import BATCH_ITEMS, PDF_PAGES, SOURCE_TOKENS
+from .limits import BATCH_ITEMS, PDF_PAGES
 from .mcp_server import build_mcp
 from .oauth import OAuth
 from .origins import allowed_origins
@@ -106,6 +106,7 @@ class SettingsUpdate(StrictModel):
     remove_key: bool = False
     input_budget: int | None = None
     output_budget: int | None = None
+    automatic_budgets: bool = False
     open_vault_requests: bool | None = None
 
 
@@ -695,7 +696,7 @@ def create_app(
             "max_input_mib": MAX_INPUT // 1024**2,
             "batch_items": BATCH_ITEMS,
             "pdf_pages": PDF_PAGES,
-            "source_tokens": SOURCE_TOKENS,
+            "source_tokens": jobs.source_limit(),
             "mcp_endpoint": oauth.resource,
         }
 

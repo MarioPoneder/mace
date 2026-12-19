@@ -177,7 +177,11 @@ def build_mcp(service, oauth=None):
 
     @tool
     def create_page(project_id: str, concept_id: str, markdown: str, idempotency_key: str):
-        """Create a cited OKF concept with conflict protection. Requires write capability."""
+        """Create a cited OKF concept with conflict protection. Requires write capability.
+
+        concept_id goes under concepts/, without .md, optionally in subfolders by area:
+        for example concepts/companies/oak-security. Prefer ingest_text or ingest_url for
+        knowledge that comes from a document, so the source is stored and cited."""
 
     @tool
     def update_page(project_id: str, concept_id: str, markdown: str, expected_revision: str):

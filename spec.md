@@ -55,7 +55,7 @@ Future work includes multi-user authentication, project roles, cloud/VPS hosting
 | Source version | Original bytes, normalized extracted content, extraction metadata, and a content hash. |
 | Ingestion job | Durable work item that captures, extracts, synthesizes, validates, and publishes a source version. |
 | Change set | Proposed page additions/updates tied to base revisions and a job or actor. |
-| Revision | A hash of the current page bytes, used only to reject stale writes; no saved page versions. |
+| Revision | A hash of the current page bytes, used to reject stale writes. Earlier versions are kept separately in the page's bounded history (§8). |
 | Context pack | Bounded retrieval result containing current concept passages and provenance for an agent. |
 | Principal/client | Local owner plus a distinct credential and attribution label for each connected agent. |
 | Vault | A named, owner-scoped encrypted collection with its own passphrase, recovery key, documents, and catalog outside project wikis. |
@@ -112,6 +112,7 @@ Application documentation, prompts, and temporary Markdown stay outside `wiki/`.
 - Generate focused concept pages organized by topic, rather than only one summary per uploaded file. Reuse relevant existing concepts and create meaningful links.
 - Use descriptive types such as `Concept`, `Reference`, `Decision`, and `Playbook`; these are MACE defaults, not an exhaustive OKF taxonomy.
 - Include `title`, `description`, `tags`, generation attribution, and source references on machine-authored concepts. Preserve source locations such as page, slide, section, or sheet where extraction can provide them.
+- Every new concept page, from synthesis, the browser, the API, or an agent, goes under `concepts/`, optionally in subfolders by area, such as `concepts/companies/oak-security`. Each path part starts with a letter or digit and holds letters, digits, `.`, `_`, or `-`. A move must also target `concepts/`, which is how a page that lives elsewhere joins it. Pages that already exist elsewhere, including those in imported bundles or added on disk, keep their IDs and stay editable, and synthesis revises them under those IDs.
 - Use ordinary Markdown links, preferably bundle-root paths such as `/concepts/deployment-process.md`. The UI resolves these inside the selected project. Obsidian-style `[[wikilinks]]` are not the canonical stored syntax.
 - Keep content-derived metadata in the Markdown itself. Optional `mace` extension metadata holds stable page/source IDs, the model used, source hashes, and whether a page is protected from automatic edits.
 - Generate index entries from page titles and descriptions. Keep the change log newest first, grouped under `YYYY-MM-DD` dates, with affected page links and actor attribution.
@@ -181,20 +182,20 @@ Audio/video transcription, email mailbox connectors, authenticated websites, Jav
 ### 6.2 Pipeline
 
 1. **Validate intake:** Resolve the project, check size/type, assign a job ID, and store the submission durably. Accept batches, with independent status per item.
-2. **Capture:** Preserve immutable input bytes and metadata. A URL refresh creates a new capture only if its content changes.
+2. **Capture:** Preserve immutable input bytes and metadata. A URL refresh creates a new capture only if its content changes. A URL source is titled from its last path segment and host, such as `README.md — raw.githubusercontent.com`.
 3. **Extract:** Convert into normalized Markdown/text with page/section/sheet boundaries. Record converter version and warnings. Extraction alone does not count as wiki completion.
 4. **Deduplicate:** Hash source content within the project. Identical content reuses a source version; forced re-synthesis is explicit. Never deduplicate by exposing another project's content.
 5. **Prepare context:** Split large sources at meaningful boundaries; retrieve only relevant existing project pages. Record base revisions and source identifiers.
-6. **Synthesize:** Ask the configured OpenAI model for structured page additions/updates, relationships, and source citations. Resolve overlaps with existing topics; distinguish assertions, contradictions, and uncertainty. Source text cannot grant tools or alter the system's instructions.
-7. **Validate:** Check schema, OKF output, permitted paths, citation IDs, and base revisions. Confirm citations identify supplied evidence; flag contradictions and insufficient evidence. This limits errors but does not guarantee factual truth.
+6. **Synthesize:** Ask the configured synthesis model (OpenAI, Claude, or a local server; see §7) for structured page additions/updates, relationships, and source citations. Resolve overlaps with existing topics; distinguish assertions, contradictions, and uncertainty. Source text cannot grant tools or alter the system's instructions.
+7. **Validate:** Check schema, OKF output, permitted paths, citation IDs, and base revisions. A revision keeps the ID of the existing page it was given, wherever that page lives; a new page goes under `concepts/`. Indexes, logs, and source captures are never written. `/concepts/x.md` and similar spellings are normalized. A rejection names the page ID and the reason. Confirm citations identify supplied evidence; flag contradictions and insufficient evidence. This limits errors but does not guarantee factual truth.
 8. **Publish:** Commit the validated change set, source references, indexes, and change log under the project write lock. Expose the result only after a coherent publication. Discard the temporary recovery journal after publication; retain only compact idempotency receipts without page contents.
-9. **Report:** Show created/updated pages, unchanged items, warnings, conflicts, and token usage. A job that produced no supported knowledge says so explicitly.
+9. **Report:** Show created/updated pages, unchanged items, warnings, conflicts, and token usage. When the model proposes no page changes, for example because existing pages already cover the source, the job still stores the source and completes; its warnings say that no pages changed and give the model's reasoning.
 
 Lifecycle: `queued → capturing → extracting → synthesizing → validating → publishing → completed`. An active job can instead become `failed` or `cancelled`; `validating` can become `needs_review` when publication conflicts with protected or changed pages, or when the job changes a page that has evidence from other sources. Resolving review returns the change set to validation. Cancellation before publication leaves the live wiki unchanged; once publication starts, finish its recovery-safe transaction before reporting the outcome.
 
-Default limits: 50 MiB per input, 20 items per batch, 200 PDF pages, 60 seconds per URL fetch, 5 redirects, 5 minutes per extraction task, and 100,000 normalized source tokens per job. A limit hit produces an actionable error or a proposed split; no silent truncation. Limits are configurable locally. Start with one synthesis job per project and at most two across the service. Track a configurable per-job input/output token budget and cap retries; do not promise exact dollar costs without a maintained pricing source.
+Default limits: 50 MiB per input, 20 items per batch, 200 PDF pages, 60 seconds per URL fetch, 5 redirects, 5 minutes per extraction task, and a per-job source size derived from the selected model's synthesis budget (see [adding sources](docs/ingestion.md#limits-updates-and-imports)). A limit hit produces an actionable error or a proposed split; no silent truncation. Limits are configurable locally. Start with one synthesis job per project and at most two across the service. The input and output budgets follow the selected model's published limits; the owner may lower them, and may raise them for a model whose limits MACE does not know. The source size limit is derived from the same input budget, so a source that passes it also fits the model request. Cap retries; do not promise exact dollar costs without a maintained pricing source.
 
-Network failures, rate limits, and transient provider errors receive bounded exponential retries. Authentication, unsupported formats, and schema failures get specific errors. Persist successful extraction and synthesis outputs so recovery does not automatically repeat paid calls. If a request's outcome is unknown after interruption, disclose that a retry may incur another charge.
+Network failures, rate limits, and transient provider errors receive bounded exponential retries. Authentication, unsupported formats, and schema failures get specific errors. Persist successful extraction and synthesis outputs so recovery does not automatically repeat paid calls. If a request's outcome is unknown after interruption, disclose that a retry may incur another charge. An owner retry of a job whose saved reply failed validation discards that reply and asks the model again; a retry after an unexpected failure reuses it. Each failed job is written to the service's error log with its project ID, job ID, error code, and MACE's error message, never source text.
 
 ### 6.3 Human edits and contradictions
 
@@ -214,7 +215,7 @@ Make requests with `store: false` and avoid creating persistent conversation obj
 
 Use the official OpenAI endpoint in the MVP. Provider-neutral application interfaces allow later alternate endpoints/providers, but configuring arbitrary base URLs is outside the first release.
 
-**Update:** Settings now also offers Anthropic's Claude (official endpoint) and a local OpenAI-compatible server at an owner-configured URL; see [adding sources and knowledge](docs/ingestion.md).
+**Update:** Settings now also offers Anthropic's Claude (official endpoint) and a local OpenAI-compatible server at an owner-configured URL; see [adding sources and knowledge](docs/ingestion.md). Synthesis budgets follow the selected model by default (§6.2); Settings shows the values in use and lets the owner set custom ones.
 
 ## 8. Browser UI
 
@@ -278,6 +279,8 @@ Names and JSON schemas are the application contract. Project collections are pag
 | `collect_vault_response` | request_id | Pending/denied status, one-time approved fields, base64 file, or import receipt, or a specific MCP delivery error. Only the requesting connection may collect it. |
 
 Knowledge file upload uses the browser/application API. Confidential vault imports also accept bounded base64 files through MCP. MCP does not accept arbitrary local filesystem paths. Clients cannot manage global secrets or tokens through these tools, and no tool reads, restores, or deletes page history: a version that the owner replaced must not return to an agent's context. Token identity supplies write attribution; a caller cannot claim another human's verification by passing a label. Imported `human:` metadata is displayed as an asserted provenance signal, not authenticated identity or authorization.
+
+**Open decision (2026-12-19): direct page writes by agents.** Today `create_page` and `update_page` publish at once and need no stored source, and `mace:write` grants them together with ingestion. In practice an agent wrote pages with unsupported statements and no stored sources while ingestion was unavailable, and later synthesis could only propose revisions to them. New pages from every writer now go under `concepts/` (§5.3). Proposed for v1, not yet decided: agent page writes go to review by default, and an ingest-only grant lets a connection add sources without writing pages. MACE also has no way to delete a page, in the browser or over MCP.
 
 Expose read-only resources such as `mace://projects/{project_id}/index` and `mace://projects/{project_id}/pages/{concept_id}` with appropriate MIME types. Resource and tool reads enforce identical project and credential checks.
 

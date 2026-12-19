@@ -27,7 +27,7 @@ Synthesis uses the model chosen for **MACE**, independently of the connected age
 | Anthropic (Claude) | API key in Settings, `ANTHROPIC_API_KEY`, or with neither, the sign-in from `ant auth login` on the computer that runs MACE | Curated list: Claude Opus 5.5 (recommended), Claude Sonnet 5.5, Claude Haiku 5.5, Claude Fable 5.2 |
 | Local server | Server URL (LM Studio `http://127.0.0.1:1234/v1`, Ollama `http://127.0.0.1:11434/v1`); key optional | Any model the server lists: **Load models from saved server** |
 
-The curated lists are not a live account-access check. Existing saved model IDs remain selectable even if they are outside the list. A local server must speak the OpenAI Chat Completions API with JSON-schema `response_format`, which LM Studio, Ollama, llama.cpp server, and vLLM do. Load a model whose context length fits the input budget: the default budget of 100,000 byte-v1 tokens is roughly 25,000–35,000 model tokens, so lower the budget for a model with a smaller context. Smaller local models follow the citation rules less reliably; review their proposals closely.
+The curated lists are not a live account-access check. Existing saved model IDs remain selectable even if they are outside the list. A local server must speak the OpenAI Chat Completions API with JSON-schema `response_format`, which LM Studio, Ollama, llama.cpp server, and vLLM do. MACE does not know a local model's context length, so it assumes a conservative 32,768 tokens with 8,192 for output. If you loaded the model with a larger context, set custom budgets in Settings. Smaller local models follow the citation rules less reliably; review their proposals closely.
 
 For Claude models that support it, MACE turns on Anthropic's server-side refusal fallback, so a request one model declines for policy reasons is retried on another model in the same call.
 
@@ -38,6 +38,8 @@ For Claude models that support it, MACE turns on Anthropic's server-side refusal
 3. Follow the jobs shown on the page. Submitting a source queues work; it does not mean the source has already been published.
 4. Inspect completed pages in the wiki and captured evidence in **Source library**. Use **Read extraction** to check converted text and **Original** to download the capture.
 5. If a job needs review, open **Review changes**, inspect the proposal, and accept or reject it. Protected content, conflicting revisions, or synthesis uncertainty can require review. A source that changes a page with evidence from other sources always requires review: the job warning names those pages. This rule does not depend on the model's own judgment.
+
+   When the model finds a source already covered and proposes no page changes, the job still completes and stores the source, so pages can cite it later; the job's warnings give the model's reasoning. A revision keeps the ID of the existing page it revises, wherever that page lives; new pages go under `concepts/`. A failed job's error names any page ID the model got wrong. **Retry** asks the model again after a rejected reply; after an unexpected failure it reuses the saved reply, so a retry costs no new call. Each failed job is also written to the service's error log with its project and job ID.
 
 Each item in a batch has its own result. A failed item does not roll back other successful items. Archived projects cannot ingest or edit content.
 
@@ -96,7 +98,7 @@ Run staging checks before production.[^policy]
 [^policy]: Release policy, deployment section.
 ```
 
-Use real evidence and replace the example reference. `create_page` takes `project_id`, `concept_id` (for example `concepts/deployment-checks`, without `.md`), `markdown`, and `idempotency_key`. For `update_page`, first read the page and send its current `revision` as `expected_revision`; stale writes fail instead of overwriting intervening edits. Direct page creation does not capture or version the referenced original document as a source-library item. Browser manual edits protect pages from automatic replacement by default. Edits replace the current page without retaining previous page versions. The `revision` hash only prevents stale writes; it is not a saved history entry.
+Use real evidence and replace the example reference. `create_page` takes `project_id`, `concept_id` (under `concepts/`, without `.md`, optionally in subfolders such as `concepts/companies/oak-security`; any other new ID is refused), `markdown`, and `idempotency_key`. For `update_page`, first read the page and send its current `revision` as `expected_revision`; stale writes fail instead of overwriting intervening edits. Direct page creation does not capture or version the referenced original document as a source-library item. Browser manual edits protect pages from automatic replacement by default. Each edit is kept in the page's bounded history, which records who made it; the owner can restore an earlier version under **History**. The `revision` hash prevents stale writes.
 
 ## Supported sources
 
@@ -120,10 +122,22 @@ URL capture accepts public addresses on ports 80/443. It blocks local/private ne
 
 ## Limits, updates, and imports
 
-Default intake limits are **50 MiB per item**, **20 items per file/URL batch**, **200 PDF pages or image frames**, and **100,000 normalized source tokens**. MACE's `byte-v1` tokenizer counts UTF-8 bytes, not an LLM's tokenization. The synthesis input budget defaults to 100,000 byte-v1 tokens including instructions and context; output defaults to 12,000 provider tokens. A source close to the input budget may need splitting to leave space for context. Oversized sources fail with guidance; there is no automatic chunked synthesis.
+Default intake limits are **50 MiB per item**, **20 items per file/URL batch**, and **200 PDF pages or image frames**. MACE's `byte-v1` tokenizer counts UTF-8 bytes, not an LLM's tokenization; a byte count is never below a model's token count.
+
+Synthesis budgets follow the selected model unless you set custom ones in **Settings & agents**:
+
+| Model | Input budget (bytes) | Output budget (tokens) |
+| --- | --- | --- |
+| Claude Opus 5.5, Sonnet 5.5, Haiku 5.5, Fable 5.2 (1M-token window) | 931,904 | 64,000 |
+| GPT-5.6 Terra, GPT-6 Astra (922,000-token input limit) | 917,904 | 32,000 |
+| GPT-5.4 Mini (272,000-token input limit) | 267,904 | 32,000 |
+| Another OpenAI or Claude model | 91,904 (OpenAI) or 163,904 (Claude): a safe guess | 32,000 |
+| Local server | 20,480: a safe guess for a 32,768-token context | 8,192 |
+
+The input budget covers the instructions, up to 16,000 bytes of existing pages for context, and the source. A source may therefore use the input budget minus about 19 KB, measured as sent (a line break counts two bytes), and never more than 1,000,000 bytes. A larger source fails before any model call, with both numbers in the message. For a model whose limits MACE does not know, you can raise the budgets up to 2,000,000 bytes in and 128,000 tokens out. Larger inputs cost more with hosted providers. Oversized sources fail with guidance; there is no automatic chunked synthesis.
 
 URL fetching defaults to 60 seconds and five redirects; extraction defaults to five minutes. Local administrators can adjust bounded `MACE_*` limits before startup, while synthesis budgets are editable in Settings. See the README's local-limits section. Changes to service environment variables require a restart.
 
 To correct a file, use **Add replacement version** in **Source library**. To refresh a URL source, submit that same URL again from **Add knowledge** or through `ingest_url` with a new idempotency key. Earlier captures remain available under the same source identity; unchanged completed captures are reused. Failed jobs offer **Retry**. After an interrupted provider request with an unknown outcome, retrying may incur another charge.
 
-For an existing wiki, use **Import bundle** from **All projects** with an OKF ZIP or full MACE export. Import creates a new project after checking paths and content; it does not merge into the selected project or regenerate concepts. Full exports add current project metadata to the portable Markdown and source assets. Page history is not retained or exported; legacy history in an imported full export is skipped with a warning. Exports exclude global API keys, client credentials, and in-flight jobs. Editing managed Markdown directly on disk is also detected by polling, but it does not enqueue source synthesis.
+For an existing wiki, use **Import bundle** from **All projects** with an OKF ZIP or full MACE export. Import creates a new project after checking paths and content; it does not merge into the selected project or regenerate concepts. Full exports add current project metadata to the portable Markdown and source assets. Page history stays local and is not exported; legacy history in an imported full export is skipped with a warning. Exports exclude global API keys, client credentials, and in-flight jobs. Editing managed Markdown directly on disk is also detected by polling, but it does not enqueue source synthesis.

@@ -55,9 +55,19 @@ def main():
             origin = public_origin(args.public_origin)[0]
         except ValueError as exc:
             parser.error(str(exc))
+    import logging
+
     import uvicorn
 
     from .api import create_app
+
+    # Job failures go to stderr with a time, so a service log shows why an ingestion failed.
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    logger = logging.getLogger("mace")
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
 
     try:
         app = create_app(data_dir, args.port, announce=True, host=args.host, public_origin=origin)

@@ -166,7 +166,7 @@ Run `opencode mcp auth mace`, or open `/mcps` and sign in. Remove `oauth: false`
 
 MACE advertises discovery at `/.well-known/oauth-protected-resource/mcp` and `/.well-known/oauth-authorization-server`. Clients should discover endpoints from the MCP authentication challenge. Registration accepts HTTPS and loopback HTTP callbacks; registered callback matching, resource binding, and PKCE are enforced. Public clients need no secret; secret-based registered clients use their issued secret. This version does not fetch Client ID Metadata Documents (CIMD). Let the SDK negotiate the MCP protocol; do not append `/sse`.
 
-After connecting, use `list_projects`, select the intended `project_id`, then call `search`, `read_page`, or `get_context`. The browser's current project does not select the agent's project. `get_context` retrieves current concepts without automatically including captured source text; use `read_source` or explicit `seed_pages` for evidence. Read a page before updating it to obtain its current conflict-check hash. Page history is not stored. Pagination uses `next_cursor`.
+After connecting, use `list_projects`, select the intended `project_id`, then call `search`, `read_page`, or `get_context`. The browser's current project does not select the agent's project. `get_context` retrieves current concepts without automatically including captured source text; use `read_source` or explicit `seed_pages` for evidence. Read a page before updating it to obtain its current conflict-check hash. Each edit is kept in the page's bounded history, which the owner can restore from the browser. Pagination uses `next_cursor`.
 
 ## Agents on other devices
 

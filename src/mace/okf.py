@@ -16,6 +16,24 @@ def reserved(path):
     return PurePosixPath(path).name in {"index.md", "log.md"}
 
 
+# Every new page, from any writer, lives under concepts/, optionally in subfolders by area.
+# Imported bundles and pages that already exist elsewhere keep their IDs.
+CONCEPT_ID = re.compile(r"concepts(?:/\w[\w.-]*)+")
+
+
+def is_new_concept_id(concept_id):
+    return bool(CONCEPT_ID.fullmatch(concept_id)) and not reserved(concept_id + ".md")
+
+
+def check_new_concept_id(concept_id):
+    if not is_new_concept_id(concept_id):
+        raise MaceError(
+            "VALIDATION_ERROR",
+            f"New pages go under concepts/, for example concepts/companies/oak-security; {concept_id!r} is not "
+            "allowed. Each part starts with a letter or digit and holds letters, digits, '.', '_' or '-'.",
+        )
+
+
 def parse(markdown: str, path: str):
     if len(markdown.encode()) > MAX_PAGE_BYTES:
         raise MaceError("LIMIT_EXCEEDED", "A page may contain at most 2 MiB.")

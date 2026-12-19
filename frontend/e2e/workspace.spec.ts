@@ -324,6 +324,17 @@ test("model selection persists and keeps a previously configured model available
     .click();
   await expect(provider).toHaveValue("anthropic");
   await expect(model).toHaveValue("claude-opus-5-5");
+  // Budgets follow the model: Claude Opus 5.5 has a 1M-token window.
+  await expect(
+    page.getByText("Input 931,904 bytes · output 64,000 tokens.", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await page.getByLabel("Set budgets from the model").uncheck();
+  await expect(
+    page.getByLabel("Input budget (bytes)", { exact: true }),
+  ).toHaveAttribute("max", "931904");
+  await page.getByLabel("Set budgets from the model").check();
   await provider.selectOption({
     label: "Local server (LM Studio, Ollama, llama.cpp)",
   });

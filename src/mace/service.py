@@ -1,7 +1,17 @@
+from urllib.parse import unquote, urlsplit
+
 from . import okf
 from .auth import authorize
 from .errors import MaceError
 from .vault import Vault
+
+
+def url_title(url):
+    """A readable title for a URL source: its last path segment and host, without slashes."""
+    parts = urlsplit(url)
+    name = unquote(parts.path.rstrip("/").rsplit("/", 1)[-1]).replace("/", " ").strip()
+    host = parts.hostname or "web page"
+    return (f"{name} — {host}" if name else host)[:200]
 
 
 class Service:
@@ -45,7 +55,7 @@ class Service:
                 if not args["title"].endswith((".txt", ".md")):
                     args["title"] += ".txt"
             else:
-                args["title"] = "Public URL"
+                args["title"] = url_title(args["url"])
             return self.jobs.enqueue(actor=principal.label, **args)
         if name in ("create_page", "update_page"):
             if not principal.owner:
