@@ -149,3 +149,23 @@ def redirect(concept_id, body, redirects):
         return match.group(0).replace(href, "/" + redirects[target] + ".md" + suffix)
 
     return LINK.sub(replace, body)
+
+
+def normalize_tag(tag):
+    """One spelling per tag: lowercase, hyphens for spaces and underscores, no leading '#'."""
+    tag = re.sub(r"[\s_]+", "-", tag.strip().lstrip("#").strip().lower())
+    return re.sub(r"-{2,}", "-", tag).strip("-")
+
+
+def normalize_tags(tags):
+    """Normalized tags in their first order, without empty tags or duplicates."""
+    return list(dict.fromkeys(t for t in (normalize_tag(tag) for tag in tags) if t))
+
+
+def normalize_page(markdown, path):
+    """The page with normalized tags. Pages whose tags are already normalized come back unchanged."""
+    meta, body = parse(markdown, path)
+    if "tags" not in meta or meta["tags"] == normalize_tags(meta["tags"]):
+        return markdown
+    meta["tags"] = normalize_tags(meta["tags"])
+    return render(meta, body)
