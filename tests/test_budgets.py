@@ -95,7 +95,7 @@ class Provider:
         self.credentials = credentials
         self.calls = 0
 
-    async def synthesize(self, evidence, context):
+    async def synthesize(self, evidence, context, wiki_map=None):
         self.calls += 1
         raise AssertionError("an oversized source must not reach the model")
 

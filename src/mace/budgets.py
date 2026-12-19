@@ -47,7 +47,12 @@ MARGIN = 4_096
 UNKNOWN_CEILING = (2_000_000, 128_000)
 MINIMUM = 512
 # Existing pages sent as context with each source, and the JSON envelope around the request.
+# CONTEXT_BYTES is always reserved; when the input budget leaves room beside the source, context
+# grows up to CONTEXT_MAX so synthesis sees more of the pages it may merge with.
 CONTEXT_BYTES = 16_000
+CONTEXT_MAX = 160_000
+# The wiki map: every page's ID, title, and description, so synthesis places knowledge without duplicates.
+MAP_BYTES = 48_000
 ENVELOPE_BYTES = 1_024
 # Budgets that every installation saved before budgets followed the model.
 LEGACY_DEFAULTS = (100_000, 12_000)

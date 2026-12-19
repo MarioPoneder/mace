@@ -199,7 +199,7 @@ Network failures, rate limits, and transient provider errors receive bounded exp
 
 ### 6.3 Human edits and contradictions
 
-A manual edit sets the page to protected from automatic replacement by default. Later ingestion can propose changes to it, with a diff and supporting sources, but cannot overwrite it. The user can explicitly return a page to automatic management.
+A manual edit by the owner sets the page to protected from automatic replacement by default, as does a reviewed proposal that the owner changed before accepting it. Agent writes and proposals accepted unchanged do not protect a page. Later ingestion can propose changes to it, with a diff and supporting sources, but cannot overwrite it. The user can explicitly return a page to automatic management.
 
 If two sources disagree, keep their attributions and describe the disagreement or queue a review item. Do not silently choose a winner. Source refreshes mark dependent concepts for re-synthesis; they do not erase previous source captures. Automatically generated pages may update without per-page approval when validation succeeds and their base revisions still match.
 

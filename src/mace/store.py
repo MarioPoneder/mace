@@ -12,7 +12,7 @@ import uuid
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-from . import okf
+from . import indexes, okf
 from .errors import MaceError
 from .limits import PAGE_REVISIONS, REVISION_BYTES
 from .util import atomic_write, digest, dumps, fsync_dir, now, page_path, paginate, safe_path, token_count
@@ -514,6 +514,28 @@ class Store:
             ]
             return {"project_id": project_id, **paginate(items, cursor, limit)}
 
+    def wiki_map(self, project_id):
+        """Every knowledge page's ID, title, and description, for synthesis to place new knowledge."""
+        self.project(project_id)
+        with self.sql() as db:
+            rows = db.execute(
+                "SELECT id,metadata FROM pages WHERE project=? AND diagnostic IS NULL ORDER BY id",
+                (project_id,),
+            ).fetchall()
+        items = []
+        for r in rows:
+            if okf.reserved(r["id"] + ".md") or r["id"].startswith(("references/", "assets/")):
+                continue
+            meta = json.loads(r["metadata"])
+            items.append(
+                {
+                    "concept_id": r["id"],
+                    "title": str(meta.get("title", r["id"])),
+                    "description": str(meta.get("description", ""))[:300],
+                }
+            )
+        return items
+
     def read_page(self, project_id, concept_id):
         page_path(concept_id)
         with self.lock(project_id):
@@ -629,11 +651,17 @@ class Store:
                         existing.pop(rel[5:-3], None)
                     else:
                         existing[rel[5:-3]] = okf.parse(data.decode(), rel[5:])[0]
-            index = '---\nokf_version: "0.2"\n---\n\n# Knowledge index\n\n'
-            for cid, meta in sorted(existing.items()):
-                title = str(meta.get("title", cid)).replace("[", "").replace("]", "").replace("\n", " ")
-                index += f"- [{title}](/{cid}.md) — {meta.get('description', '')}\n"
-            changes["wiki/index.md"] = index.encode()
+            generated = indexes.build(existing)
+            # A folder that no longer holds pages loses its sub-index.
+            wiki = root / "wiki"
+            for stale in (wiki / "concepts").rglob("index.md") if (wiki / "concepts").exists() else ():
+                rel = stale.relative_to(wiki).as_posix()
+                if rel not in generated:
+                    changes["wiki/" + rel] = None
+            for rel, text in generated.items():
+                path = wiki / rel
+                if rel == "index.md" or not path.exists() or path.read_text() != text:
+                    changes["wiki/" + rel] = text.encode()
             old_log = (
                 (root / "wiki/log.md").read_text() if (root / "wiki/log.md").exists() else "# Change log\n"
             )
@@ -678,8 +706,19 @@ class Store:
                 verifiers = meta["verified"] if isinstance(meta["verified"], list) else [meta["verified"]]
                 meta["verified"] = [v for v in verifiers if not v.get("by", "").startswith("mace/")]
                 meta.setdefault("mace", {})["verification_stale"] = True
-            meta.setdefault("mace", {})["protected"] = True
-            if actor != "human:owner":
+            if actor == "human:owner":
+                # Only the owner's own writing is protected from automatic replacement.
+                meta.setdefault("mace", {})["protected"] = True
+            else:
+                # An agent neither protects a page nor lifts the owner's protection: the page keeps
+                # the state it had, and a new page stays under automatic management.
+                current = None
+                if not create:
+                    current_path = safe_path(self.project_dir(project_id) / "wiki", rel)
+                    if current_path.exists():
+                        current = okf.parse(current_path.read_text(), rel)[0]
+                was = bool((current or {}).get("mace", {}).get("protected", False))
+                meta.setdefault("mace", {})["protected"] = was
                 # A token may assert imported metadata, but cannot impersonate an authenticated verifier.
                 meta["mace"]["asserted_metadata"] = True
             self.publish(
