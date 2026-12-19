@@ -60,8 +60,9 @@ async def test_synthesize_again_with_another_model(paired):
     job = client.post(
         f"/api/projects/{pid}/sources/{first['source_id']}/resynthesize", json={"model": "claude-haiku-5-5"}
     ).json()
-    assert job["model"] == "claude-haiku-5-5"
+    assert job["requested_model"] == "claude-haiku-5-5"
     await app.state.jobs.run(pid, job["id"])
+    assert job_state(client, pid, job["id"])["model"] == "claude-haiku-5-5"
     page = client.get(f"/api/projects/{pid}/page", params={"concept_id": "concepts/deployment"}).json()
     assert page["metadata"]["mace"]["model"] == "claude-haiku-5-5"
     # The saved model is unchanged.

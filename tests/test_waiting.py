@@ -1,160 +1,228 @@
-"""One pending change per page: proposals wait for the review of a page, then run again together."""
+"""What waits for the owner across projects, and what MACE is working on, for the browser's header."""
 
-import json
+import asyncio
 
-from engine_fakes import Recorder, ingest, job_state, project, queue_text
+import pytest
+from fastapi.testclient import TestClient
+from test_ingestion import FakeProvider
 from test_merging import RETIRE_BETA, MergingProvider, sourced
+from test_oauth import begin, register
 
+from mace.api import create_app
+from mace.errors import MaceError
 from mace.jobs import Jobs
 
+ORIGIN = "http://127.0.0.1:7820"
 
-async def seed(client, app, pid):
-    """A published page, then a proposal for it that waits for review."""
-    provider = app.state.jobs.provider = Recorder()
-    await ingest(client, app, pid, "seed", "Run staging before production.")
+
+@pytest.fixture
+def app(tmp_path):
+    app = create_app(tmp_path / "app", start_workers=False, provider=FakeProvider())
+    with TestClient(app, base_url=ORIGIN) as c:
+        c.headers["Origin"] = ORIGIN
+        paired = c.post("/api/pair", json={"code": app.state.credentials.pairing_code})
+        c.headers["X-Mace-CSRF"] = paired.json()["csrf"]
+        app.state.client = c
+        yield app
+
+
+def ingest(app, project, title, text):
+    client = app.state.client
+    job = client.post(f"/api/projects/{project}/ingest/text", json={"title": title, "text": text}).json()
+    asyncio.run(app.state.jobs.run(project, job["id"]))
+    return client.get(f"/api/projects/{project}/jobs/{job['id']}").json()
+
+
+def test_reviews_and_failures_wait_until_resolved_or_dismissed(app):
+    client, provider, store = app.state.client, app.state.jobs.provider, app.state.store
+    empty = client.get("/api/waiting").json()
+    assert empty["total"] == 0
+    assert empty["counts"] == {"reviews": 0, "vault_requests": 0, "failed_jobs": 0, "agent_approvals": 0}
+
+    project = client.post("/api/projects", json={"name": "Ops"}).json()["id"]
+    assert ingest(app, project, "guide.txt", "Run staging before production.")["state"] == "completed"
     provider.review = True
-    held = await ingest(client, app, pid, "held", "Run staging twice.")
+    held = ingest(app, project, "second.txt", "Run staging twice.")
     assert held["state"] == "needs_review"
-    return provider, held
+    provider.review, provider.invalid = False, True
+    failed = ingest(app, project, "bad.txt", "Cites nothing it was given.")
+    assert failed["state"] == "failed"
 
+    waiting = client.get("/api/waiting").json()
+    assert waiting["counts"] == {"reviews": 1, "vault_requests": 0, "failed_jobs": 1, "agent_approvals": 0}
+    assert waiting["total"] == 2
+    [review] = waiting["reviews"]
+    assert review["project_id"] == project and review["project_name"] == "Ops"
+    assert review["job_id"] == held["id"] and review["title"] == "second.txt"
+    assert review["kind"] == "source"
+    assert review["pages"] == ["concepts/deployment"] and review["retired"] == []
+    assert review["outdated"] is False and review["outdated_pages"] == []
+    assert review["created_at"] and review["updated_at"]
+    assert "Model flagged contradictions or uncertainty for review." in review["warnings"]
+    [failure] = waiting["failed_jobs"]
+    assert failure["job_id"] == failed["id"] and failure["error"]["code"] == "VALIDATION_ERROR"
+    assert client.get("/api/waiting").json()["version"] == waiting["version"]
 
-async def test_a_job_for_a_page_in_review_waits_and_runs_again_afterwards(paired):
-    client, app = paired
-    pid = project(client)
-    provider, held = await seed(client, app, pid)
-    provider.review = False
-    calls = len(provider.calls)
-    late = await ingest(client, app, pid, "late", "Run integration tests.")
-    assert late["state"] == "waiting" and "proposal" not in late
-    assert late["waiting"]["reason"] == "review"
-    assert late["waiting"]["jobs"] == [
-        {"job_id": held["id"], "title": "held.txt", "concept_ids": ["concepts/deployment"]}
+    # A change to the page since the model saw it makes the proposal outdated, as on the review screen.
+    page = store.read_page(project, "concepts/deployment")
+    store.write_page(project, "concepts/deployment", page["markdown"] + "\nEdited.\n", page["revision"])
+    changed = client.get("/api/waiting").json()
+    assert changed["reviews"][0]["outdated"] is True
+    assert changed["reviews"][0]["outdated_pages"] == ["concepts/deployment"]
+    assert client.get(f"/api/projects/{project}/jobs/{held['id']}/review").json()["outdated"] == [
+        "concepts/deployment"
     ]
-    assert late["waiting_reason"] == "Waiting for your review of concepts/deployment (in “held.txt”)."
-    listed = {j["id"]: j for j in client.get(f"/api/projects/{pid}/jobs").json()["items"]}
-    assert listed[late["id"]]["state"] == "waiting"
-    assert len(provider.calls) == calls + 1
+    assert changed["version"] != waiting["version"]
 
-    response = client.post(
-        f"/api/projects/{pid}/jobs/{held['id']}/review/pages",
-        json={"decisions": [{"concept_id": "concepts/deployment", "decision": "accept"}]},
+    # Dismissing a failure takes it off the list; only failed jobs can be dismissed.
+    dismissed = client.post(f"/api/projects/{project}/jobs/{failed['id']}/dismiss")
+    assert dismissed.status_code == 200 and dismissed.json()["dismissed_at"]
+    assert client.post(f"/api/projects/{project}/jobs/{failed['id']}/dismiss").status_code == 200
+    assert client.post(f"/api/projects/{project}/jobs/{held['id']}/dismiss").status_code == 409
+    assert client.get("/api/waiting").json()["counts"]["failed_jobs"] == 0
+
+    # Running it again clears the dismissal: a new failure waits again.
+    assert client.post(f"/api/projects/{project}/jobs/{failed['id']}/retry").json()["state"] == "queued"
+    asyncio.run(app.state.jobs.run(project, failed["id"]))
+    assert [f["job_id"] for f in client.get("/api/waiting").json()["failed_jobs"]] == [failed["id"]]
+
+    # Rejecting the review resolves it.
+    client.post(f"/api/projects/{project}/jobs/{held['id']}/review", json={"accept": False})
+    assert client.get("/api/waiting").json()["counts"]["reviews"] == 0
+
+    # Archived projects are read-only: nothing in them can be accepted or run, so nothing waits.
+    archived = client.post("/api/projects", json={"name": "Old"}).json()
+    provider.invalid = False
+    ingest(app, archived["id"], "old.txt", "Run staging before production.")
+    provider.review = True
+    ingest(app, archived["id"], "older.txt", "Run staging twice.")
+    assert client.get("/api/waiting").json()["counts"]["reviews"] == 1
+    assert client.patch(f"/api/projects/{archived['id']}", json={"archived": True}).status_code == 200
+    assert client.get("/api/waiting").json()["counts"]["reviews"] == 0
+
+
+def test_old_failures_stop_waiting(store, project):
+    jobs = Jobs(store, FakeProvider())
+    jobs.provider.invalid = True
+    job = jobs.enqueue(project, "human:owner", "bad.txt", b"Cites nothing.")
+    asyncio.run(jobs.run(project, job["id"]))
+    assert [f["job_id"] for f in jobs.failures()] == [job["id"]]
+    assert jobs.failures(days=0) == []
+
+
+def test_vault_requests_and_agent_approvals_wait_with_their_expiry(app):
+    client = app.state.client
+    token = client.post("/api/clients", json={"label": "Agent"}).json()["token"]
+    principal = app.state.credentials.client(token)
+    request = app.state.service.call(
+        "request_vault_access", principal, purpose="Fill visa form", fields=["number"]
     )
-    assert response.status_code == 200, response.text
-    queued = job_state(client, pid, late["id"])
-    assert queued["state"] == "queued" and "waiting" not in queued
-    assert queued["prefer_pages"] == ["concepts/deployment"]
-    await app.state.jobs.run(pid, late["id"])
-    # Synthesized again against the page as the accepted review left it.
-    assert provider.calls[-1]["context"][0] == "concepts/deployment"
-    accepted = app.state.store.read_page(pid, "concepts/deployment")
-    assert job_state(client, pid, late["id"])["state"] == "needs_review"
-    review = client.get(f"/api/projects/{pid}/jobs/{late['id']}/review").json()
-    assert review["outdated"] == [] and review["items"][0]["before"] == accepted["markdown"]
+    begin(client, register(client))
+
+    waiting = client.get("/api/waiting").json()
+    assert waiting["counts"] == {"reviews": 0, "vault_requests": 1, "failed_jobs": 0, "agent_approvals": 1}
+    assert waiting["total"] == 2
+    [vault] = waiting["vault_requests"]
+    assert vault["id"] == request["request_id"]
+    assert vault["client_label"] == "Agent" and vault["purpose"] == "Fill visa form"
+    assert vault["mode"] == "fields" and vault["fields"] == ["number"]
+    assert 0 < vault["expires_in"] <= 300 and vault["expires_at"].endswith("Z")
+    [approval] = waiting["agent_approvals"]
+    assert approval["client_name"] == "Test agent"
+    assert approval["requested_scopes"] == ["mace:read", "mace:write"]
+    assert 0 < approval["expires_in"] <= 600 and approval["expires_at"].endswith("Z")
+    assert "id" not in approval
+
+    epoch = client.get("/api/vault/requests").json()["epoch"]
+    client.post(f"/api/vault/requests/{request['request_id']}", json={"allow": False, "epoch": epoch})
+    assert client.get("/api/waiting").json()["counts"]["vault_requests"] == 0
 
 
-async def test_waiting_jobs_for_the_same_page_run_together(paired):
-    client, app = paired
-    pid = project(client)
-    provider, held = await seed(client, app, pid)
-    b = await ingest(client, app, pid, "b", "Run integration tests.")
-    c = await ingest(client, app, pid, "c", "Run smoke tests.")
-    assert b["state"] == c["state"] == "waiting"
+def test_active_jobs_report_stage_model_and_pages(app):
+    client = app.state.client
+    project = client.post("/api/projects", json={"name": "Ops"}).json()["id"]
+    assert client.get("/api/jobs/active").json()["items"] == []
+    job = client.post(f"/api/projects/{project}/ingest/text", json={"title": "a.txt", "text": "Text."}).json()
+    active = client.get("/api/jobs/active").json()
+    [item] = active["items"]
+    assert item["job_id"] == job["id"] and item["project_name"] == "Ops"
+    assert item["state"] == item["stage"] == "queued"
+    assert item["started_at"] is None and item["model"] is None and item["pages"] is None
+    assert active["counts"] == {"running": 0, "queued": 1, "waiting": 0, "needs_review": 0, "stages": {}}
+    assert active["version"]
 
-    client.post(f"/api/projects/{pid}/jobs/{held['id']}/review", json={"accept": True})
-    lead, other = job_state(client, pid, b["id"]), job_state(client, pid, c["id"])
-    assert lead["state"] == "queued" and lead["combined_jobs"] == [c["id"]]
-    assert other["state"] == "waiting" and other["waiting"] == {
-        "reason": "combined",
-        "combined_into": b["id"],
-        "since": other["waiting"]["since"],
+
+async def test_stages_are_recorded_while_a_job_runs(store, project):
+    for name, sid in (
+        ("alpha", "src-a"),
+        ("beta", "src-b"),
+        ("gamma", "src-c"),
+        ("delta", "src-c"),
+        ("epsilon", "src-c"),
+    ):
+        store.write_page(
+            project, f"concepts/{name}", sourced(name.title(), sid), None, "agent:x", create=True
+        )
+    seen = {}
+
+    class Recording(MergingProvider):
+        async def select_pages(self, evidence, wiki_map):
+            seen["selecting"] = jobs.active()
+            return await super().select_pages(evidence, wiki_map)
+
+        async def synthesize(self, evidence, context, wiki_map=None):
+            seen["synthesizing"] = jobs.active()
+            return await super().synthesize(evidence, context, wiki_map)
+
+    jobs = Jobs(store, Recording(RETIRE_BETA))
+    job = jobs.enqueue(project, "human:owner", "new.txt", b"Alpha and beta are the same thing.")
+    await jobs.run(project, job["id"])
+
+    selecting = seen["selecting"]["items"][0]
+    assert selecting["state"] == "synthesizing" and selecting["stage"] == "selecting"
+    assert selecting["started_at"] and selecting["stage_started_at"] and selecting["pages"] is None
+    assert seen["selecting"]["counts"]["stages"] == {"selecting": 1}
+    synthesizing = seen["synthesizing"]["items"][0]
+    assert synthesizing["stage"] == "synthesizing"
+    assert synthesizing["stage_started_at"] >= selecting["stage_started_at"]
+    assert seen["synthesizing"]["counts"] == {
+        "running": 1,
+        "queued": 0,
+        "waiting": 0,
+        "needs_review": 0,
+        "stages": {"synthesizing": 1},
     }
-    assert other["waiting_reason"] == "Runs together with “b.txt”."
 
-    calls = len(provider.calls)
-    await app.state.jobs.run(pid, b["id"])
-    assert len(provider.calls) == calls + 1
-    assert provider.calls[-1]["evidence"] == [b["source_id"], c["source_id"]]
-    review = client.get(f"/api/projects/{pid}/jobs/{b['id']}/review").json()
-    assert [s["job_id"] for s in review["sources"]] == [b["id"], c["id"]]
-    after = review["items"][0]["after"]
-    assert b["source_id"] in after and c["source_id"] in after
-    done = client.post(f"/api/projects/{pid}/jobs/{b['id']}/review", json={"accept": True}).json()
-    assert done["state"] == "completed"
-    combined = job_state(client, pid, c["id"])
-    assert combined["state"] == "completed" and combined["combined_into"] == b["id"]
-    assert combined["pages"] == done["pages"]
-    sources = {s["source_id"] for s in client.get(f"/api/projects/{pid}/sources").json()["items"]}
-    assert {b["source_id"], c["source_id"]} <= sources
+    # The merge waits for review; the waiting list shows the page it writes and the one it retires.
+    assert jobs.active()["items"] == [] and jobs.active()["counts"]["needs_review"] == 1
+    [review] = jobs.reviews()
+    assert review["pages"] == ["concepts/alpha"] and review["retired"] == ["concepts/beta"]
+    assert review["outdated"] is False
 
 
-async def test_rejecting_a_combined_proposal_cancels_its_sources_and_failure_releases_them(paired):
-    client, app = paired
-    pid = project(client)
-    provider, held = await seed(client, app, pid)
-    b = await ingest(client, app, pid, "b", "Run integration tests.")
-    c = await ingest(client, app, pid, "c", "Run smoke tests.")
-    client.post(f"/api/projects/{pid}/jobs/{held['id']}/review", json={"accept": False})
-    await app.state.jobs.run(pid, b["id"])
-    assert job_state(client, pid, b["id"])["state"] == "needs_review"
-    client.post(f"/api/projects/{pid}/jobs/{b['id']}/review", json={"accept": False})
-    assert job_state(client, pid, c["id"])["state"] == "cancelled"
-
-    # A lead that fails lets each source run on its own.
-    d = await ingest(client, app, pid, "d", "Run load tests.")
-    e = await ingest(client, app, pid, "e", "Run chaos tests.")
-    held2 = await ingest(client, app, pid, "held2", "Run nothing.")
-    assert d["state"] == "needs_review" and e["state"] == held2["state"] == "waiting"
-    client.post(f"/api/projects/{pid}/jobs/{d['id']}/review", json={"accept": False})
-    assert job_state(client, pid, e["id"])["combined_jobs"] == [held2["id"]]
-
-    async def broken(*args, **kwargs):
-        return {"pages": [{"concept_id": "index"}]}, {}
-
-    provider.synthesize, working = broken, provider.synthesize
-    await app.state.jobs.run(pid, e["id"])
-    provider.synthesize = working
-    assert job_state(client, pid, e["id"])["state"] == "failed"
-    released = job_state(client, pid, held2["id"])
-    assert released["state"] == "queued" and "waiting" not in released
-
-
-async def test_a_page_retired_by_a_pending_merge_holds_other_jobs(store, project):
+async def test_merge_suggestions_wait_as_reorganise_reviews(store, project):
     store.write_page(project, "concepts/alpha", sourced("Alpha", "src-a"), None, "agent:x", create=True)
     store.write_page(project, "concepts/beta", sourced("Beta", "src-b"), None, "agent:x", create=True)
-    for name in ("gamma", "delta", "epsilon"):
-        store.write_page(project, f"concepts/{name}", sourced(name, "src-d"), None, "agent:x", create=True)
-    jobs = Jobs(store, MergingProvider(RETIRE_BETA))
-    merge = jobs.enqueue(project, "human:owner", "merge.txt", b"Alpha and beta are one.")
-    await jobs.run(project, merge["id"])
-    assert jobs.get(project, merge["id"])["state"] == "needs_review"
 
-    class BetaOnly(Recorder):
-        async def select_pages(self, evidence, wiki_map):
-            return {"concept_ids": ["concepts/beta"]}, {"total_tokens": 1}
+    class Clustering(MergingProvider):
+        async def structured(self, content, instructions, schema):
+            if schema.__name__ == "PageClusters":
+                seen.append(jobs.active()["items"][0]["stage"])
+                return {"clusters": [["concepts/alpha", "concepts/beta"]]}, {"total_tokens": 1}
+            seen.append(jobs.active()["items"][0]["stage"])
+            return await self.synthesize([{"id": "src-a"}], [], None)
 
-    jobs.provider = BetaOnly("concepts/beta")
-    other = jobs.enqueue(project, "human:owner", "beta.txt", b"More about beta.")
-    await jobs.run(project, other["id"])
-    waiting = jobs.get(project, other["id"])
-    assert waiting["state"] == "waiting"
-    assert waiting["waiting"]["jobs"][0]["concept_ids"] == ["concepts/beta"]
-
-    # A waiting job can be cancelled, and survives a restart as it is.
-    third = jobs.enqueue(project, "human:owner", "beta2.txt", b"Even more about beta.")
-    await jobs.run(project, third["id"])
-    assert jobs.get(project, third["id"])["state"] == "waiting"
-    assert jobs.cancel(project, third["id"])["state"] == "cancelled"
-    jobs.stop.set()
-    await jobs.worker()
-    assert jobs.get(project, other["id"])["state"] == "waiting"
+    seen = []
+    jobs = Jobs(store, Clustering(RETIRE_BETA, ["src-a", "src-b"]))
+    job = jobs.enqueue_reorganise(project, "human:owner")
+    await jobs.run(project, job["id"])
+    assert seen == ["selecting", "synthesizing"]
+    [review] = jobs.reviews()
+    assert review["kind"] == "suggest_merges" and review["job_id"] == job["id"]
+    assert review["pages"] == ["concepts/alpha"] and review["retired"] == ["concepts/beta"]
 
 
-async def test_waiting_state_over_the_api_and_cancel(paired):
-    client, app = paired
-    pid = project(client)
-    await seed(client, app, pid)
-    job = queue_text(client, pid, "late", "Run integration tests.")
-    await app.state.jobs.run(pid, job["id"])
-    response = client.post(f"/api/projects/{pid}/jobs/{job['id']}/cancel")
-    assert response.status_code == 200 and response.json()["state"] == "cancelled"
-    assert json.loads(json.dumps(response.json()))["waiting"]["reason"] == "review"
+def test_dismiss_refuses_unknown_jobs(store, project):
+    with pytest.raises(MaceError) as missing:
+        Jobs(store, FakeProvider()).dismiss(project, "00000000-0000-0000-0000-000000000000")
+    assert missing.value.code == "JOB_NOT_FOUND"

@@ -15,7 +15,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.datastructures import Headers
 
-from . import __version__, desktop, extract
+from . import __version__, desktop, extract, waiting
 from .archives import MAX_ARCHIVE, export_project, import_project
 from .auth import BROWSER_SESSION_SECONDS, MAX_SCOPE_PROJECTS, OWNER, Credentials, principal_context
 from .errors import MaceError
@@ -766,6 +766,18 @@ def create_app(
     @app.post("/api/projects/{project_id}/jobs/{job_id}/retry")
     def retry(project_id: str, job_id: str):
         return jobs.retry(project_id, job_id)
+
+    @app.post("/api/projects/{project_id}/jobs/{job_id}/dismiss")
+    def dismiss(project_id: str, job_id: str):
+        return jobs.dismiss(project_id, job_id)
+
+    @app.get("/api/waiting")
+    def waiting_for_owner():
+        return waiting.waiting(jobs, vault, oauth)
+
+    @app.get("/api/jobs/active")
+    def active_jobs():
+        return waiting.active(jobs)
 
     @app.get("/api/projects/{project_id}/jobs/{job_id}/review")
     def review(project_id: str, job_id: str):
