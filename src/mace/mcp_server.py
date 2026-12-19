@@ -196,7 +196,9 @@ def build_mcp(service, oauth=None):
 
     @tool
     def cancel_job(project_id: str, job_id: str):
-        """Cancel before publication; requires write capability."""
+        """Cancel a job before publication; requires write capability. A proposal waiting for the
+        owner's review cannot be cancelled here: only the owner accepts or discards it, in the browser.
+        Cancelling a refresh also cancels the sources that run together with it."""
 
     @tool
     def create_page(project_id: str, concept_id: str, markdown: str, idempotency_key: str):
