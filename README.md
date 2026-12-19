@@ -19,7 +19,7 @@ The implementation includes projects, protected manual edits, full-text search, 
 
 ## Run locally
 
-Linux or macOS, Python 3.11+, and Node.js 22+ are required to build from source. Python 3.14 is used in CI. OCR requires Tesseract with English language data. Linux converters require `libseccomp2`; macOS uses the built-in `/usr/bin/sandbox-exec`. See the [macOS setup guide](docs/macos-setup.md) for Apple Silicon and Intel installation, background startup, and troubleshooting.
+Linux or macOS, Python 3.11+, and Node.js 22+ are required to build from source. CI tests Python 3.11 and 3.14; see [testing, pull requests, and releases](docs/releasing.md). OCR requires Tesseract with English language data. Linux converters require `libseccomp2`; macOS uses the built-in `/usr/bin/sandbox-exec`. See the [macOS setup guide](docs/macos-setup.md) for Apple Silicon and Intel installation, background startup, and troubleshooting.
 
 ### macOS prerequisites
 

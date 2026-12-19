@@ -1,0 +1,12 @@
+# Version updates for the pinned GitHub Actions, grouped into one weekly pull request.
+# Python and npm packages get security updates only (repository setting): a Python pin lives in
+# both pyproject.toml and requirements.lock, and Dependabot changes only the first, which CI rejects.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ['*']

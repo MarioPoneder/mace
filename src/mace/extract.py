@@ -20,6 +20,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+from . import __version__
 from .errors import MaceError
 from .limits import CONVERTER_ENV, EXTRACT_SECONDS, PDF_PAGES
 from .util import dumps
@@ -501,7 +502,11 @@ def convert(data, suffix):
         raise MaceError(
             "EXTRACTION_EMPTY", "No useful text was extracted. Check file readability or OCR quality."
         )
-    return {"text": text, "warnings": list(dict.fromkeys(warnings)), "converter": "mace-native/0.1.0"}
+    return {
+        "text": text,
+        "warnings": list(dict.fromkeys(warnings)),
+        "converter": f"mace-native/{__version__}",
+    }
 
 
 async def extract(data, filename, mime="", confidential=False):

@@ -14,7 +14,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.datastructures import Headers
 
-from . import desktop, extract
+from . import __version__, desktop, extract
 from .archives import MAX_ARCHIVE, export_project, import_project
 from .auth import BROWSER_SESSION_SECONDS, MAX_SCOPE_PROJECTS, OWNER, Credentials, principal_context
 from .errors import MaceError
@@ -346,7 +346,7 @@ def create_app(
             store.close()
 
     app = FastAPI(
-        title="MACE", version="0.1.0", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
+        title="MACE", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
     )
     app.state.store, app.state.credentials, app.state.jobs, app.state.service = (
         store,
@@ -379,7 +379,7 @@ def create_app(
 
     @app.get("/api/health")
     def health():
-        return {"ok": True, "version": "0.1.0"}
+        return {"ok": True, "version": __version__}
 
     def secure(request):
         # Only the public origin is HTTPS; loopback http:// browsers would drop a Secure cookie.

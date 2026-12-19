@@ -1,38 +1,127 @@
-name: Checks
-on: [push, pull_request]
-permissions:
-  contents: read
+name: CI
+# Pull requests and main run the same checks; a release tag runs them again (release.yml).
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+  workflow_dispatch:
+
+# Nothing here writes to the repository. Jobs add permissions only where they need them.
+permissions: {}
+
+concurrency:
+  # A new push to a pull request replaces its running checks; main and releases always finish.
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
+    name: test (${{ matrix.os }}, Python ${{ matrix.python }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, macos-15-intel]
+        include:
+          # Oldest supported Python (pyproject.toml) and the one the docs install.
+          - { os: ubuntu-24.04, python: '3.11' }
+          - { os: ubuntu-24.04, python: '3.14', package: true }
+          - { os: macos-15, python: '3.14' }
     runs-on: ${{ matrix.os }}
-    # A pull request from a fork runs this job. Bound its run time.
     timeout-minutes: 30
+    permissions:
+      contents: read
     env:
       # Keep Unix control-socket paths below macOS's 104-byte limit.
       TMPDIR: /tmp
       PYTEST_ADDOPTS: --basetemp=/tmp/mace-tests
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
     steps:
-      # Actions are pinned by commit. A tag can be moved to different code.
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # Actions are pinned by commit, because a tag can be moved to other code. Dependabot updates them.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.14'
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: requirements.lock
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - run: sudo apt-get update && sudo apt-get install -y tesseract-ocr tesseract-ocr-eng libseccomp2 fonts-dejavu-core
-        if: runner.os == 'Linux'
-      - run: brew install tesseract
-        if: runner.os == 'macOS'
-      - run: python -m venv .venv && .venv/bin/pip install --require-hashes -r requirements.lock && .venv/bin/pip install --no-deps --no-build-isolation -e .
-      - run: npm ci --no-audit --no-fund && npx playwright install --with-deps chromium
-        working-directory: frontend
+      - name: Install system packages
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update
+            sudo apt-get install -y tesseract-ocr tesseract-ocr-eng libseccomp2 fonts-dejavu-core
+          else
+            brew install tesseract
+          fi
+      - name: Install Python dependencies
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install --disable-pip-version-check --require-hashes -r requirements.lock
+          .venv/bin/pip install --disable-pip-version-check --no-deps --no-build-isolation -e .
       - run: ./scripts/check.sh
+      - name: Keep the packages for a release
+        if: matrix.package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  # Homebrew no longer publishes Intel packages, so Tesseract would build from source for longer
+  # than any timeout. Intel Macs run everything but the OCR check, and not on pull requests:
+  # these runners are scarce and slow to start.
+  test-intel:
+    name: test (macos-15-intel, Python 3.14, no OCR)
+    if: github.event_name != 'pull_request'
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      TMPDIR: /tmp
+      PYTEST_ADDOPTS: --basetemp=/tmp/mace-tests
+      MACE_SKIP_OCR: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+          cache: pip
+          cache-dependency-path: requirements.lock
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install Python dependencies
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install --disable-pip-version-check --require-hashes -r requirements.lock
+          .venv/bin/pip install --disable-pip-version-check --no-deps --no-build-isolation -e .
+      - run: ./scripts/check.sh
+
+  # The one check that branch protection requires. Its name stays the same when the jobs above change.
+  ci-ok:
+    name: CI ok
+    if: always()
+    needs: [test, test-intel]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: All checks passed (a skipped Intel job counts as passed)
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results: $RESULTS"
+          for result in $RESULTS; do
+            case "$result" in success | skipped) ;; *) exit 1 ;; esac
+          done

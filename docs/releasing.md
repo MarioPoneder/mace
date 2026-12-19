@@ -1,0 +1,70 @@
+# Testing, pull requests, and releases
+
+## The rules
+
+1. Every change reaches `main` through a pull request whose **CI ok** check passed.
+2. `main` is always releasable. A release is an annotated tag `vX.Y.Z` on a `main` commit.
+3. The version lives in one place: `__version__` in `src/mace/__init__.py`. The package, `mace --version`, `/api/health`, the MCP server, and page attribution all read it.
+4. A published tag is never moved or reused. A broken release is fixed by the next patch version.
+
+## What runs where
+
+| Trigger | Workflow | Runs |
+| --- | --- | --- |
+| Pull request | `ci.yml` | Linux with Python 3.11 and 3.14, Apple Silicon macOS with Python 3.14 |
+| Push to `main` | `ci.yml` | The same, plus Intel macOS |
+| Tag `vX.Y.Z` | `release.yml` | Tag checks, the full `ci.yml` on the tagged commit, then the GitHub release |
+
+Each CI job runs `scripts/check.sh`, the same script you run locally:
+
+- Lint and formatting: ruff and Prettier.
+- The Python tests and the OCR check.
+- The frontend build and the Playwright browser journeys.
+- The package build and `scripts/check-package.py`, which installs the wheel into a clean environment from `requirements.lock`, runs `pip check`, starts `mace serve`, and checks that it serves the browser UI and the right version.
+
+**CI ok** is the only required check. It passes when every job passed, or when the Intel job was skipped because the run belongs to a pull request. Its name stays the same when jobs change, so branch protection never needs editing.
+
+A new push to a pull request cancels that pull request's running checks. Runs on `main` and on tags always finish.
+
+Intel macOS runs everything except the OCR check. Homebrew no longer publishes Intel packages, so Tesseract builds from source for longer than any CI timeout. On an Intel Mac, OCR needs a Tesseract that you install yourself.
+
+## Before opening a pull request
+
+```bash
+./scripts/check.sh
+```
+
+On a machine without Tesseract, use `MACE_SKIP_OCR=1 ./scripts/check.sh`.
+
+## Dependencies
+
+- **Python:** a pin lives in both `pyproject.toml` (for people who install the package) and `requirements.lock` (exact versions and hashes, which CI and the installer use). Change both. Then refresh the hashes with the command in the lock's header. If the two disagree, `scripts/check-package.py` fails with both versions.
+- **Frontend:** `frontend/package-lock.json`. Change it with `npm install <package>@<version>` in `frontend/`.
+- **GitHub Actions:** pinned by commit. Dependabot opens one grouped pull request a week.
+- **Security updates:** Dependabot opens these for Python and npm packages. A Python security update changes only `pyproject.toml`, so its CI fails until you update the lock on that branch.
+
+## Releasing
+
+Versions follow [Semantic Versioning](https://semver.org). Before 1.0.0, a minor version may change behavior and a patch version only fixes.
+
+1. Open a pull request named "Release X.Y.Z" that sets `__version__` in `src/mace/__init__.py`. Merge it when **CI ok** passes.
+2. Tag the merge commit on `main` and push the tag:
+
+   ```bash
+   git switch main && git pull --ff-only
+   git tag -a vX.Y.Z -m "MACE X.Y.Z"
+   git push origin vX.Y.Z
+   ```
+
+3. The **Release** workflow then:
+   1. checks that the tag matches `__version__` and points to a commit on `main`;
+   2. runs the full CI on that commit, Intel macOS included;
+   3. publishes a GitHub release with the wheel, the source archive, `SHA256SUMS`, generated release notes, and signed build provenance.
+
+4. Anyone can verify a downloaded file:
+
+   ```bash
+   gh attestation verify mace_local-X.Y.Z-py3-none-any.whl --repo mhl42/mace
+   ```
+
+If the workflow fails before publishing, fix the cause on `main` through a pull request, then release the next patch version. Leave the failed tag in place.

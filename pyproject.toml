@@ -4,7 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mace-local"
-version = "0.1.0"
+# The version lives in src/mace/__init__.py; a release tag must match it.
+dynamic = ["version"]
 description = "Local, source-backed knowledge for people and agents"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -23,6 +24,9 @@ dev = ["pytest>=8", "pytest-asyncio>=1", "ruff>=0.12", "build>=1"]
 
 [project.scripts]
 mace = "mace.cli:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "mace.__version__"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
