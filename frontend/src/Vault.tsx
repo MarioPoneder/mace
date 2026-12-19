@@ -723,7 +723,7 @@ function VaultEditor({
               </label>
               <p className="muted">
                 Extraction reads PDF text or uses local OCR, then sends the text
-                to your configured OpenAI model. Review suggestions before
+                to your configured synthesis model. Review suggestions before
                 saving. Turn this off to enter fields yourself.
               </p>
               {extractionWarnings.map((w, i) => (

@@ -25,9 +25,9 @@ from .mcp_server import build_mcp
 from .oauth import OAuth
 from .origins import allowed_origins
 from .origins import public_origin as parse_public_origin
-from .provider import OpenAIProvider
 from .service import Service
 from .store import Store
+from .synthesis import ConfiguredProvider
 from .util import atomic_write, safe_path
 from .vault import MAX_DISCLOSURE, MAX_VAULT, Decision, Lock, VaultCreate, VaultRename, VaultWrite
 from .vault_fields import FieldExtractor
@@ -99,7 +99,9 @@ class OAuthDecision(StrictModel):
 
 
 class SettingsUpdate(StrictModel):
+    provider: str | None = None
     model: str | None = None
+    base_url: str | None = None
     api_key: str | None = None
     remove_key: bool = False
     input_budget: int | None = None
@@ -245,7 +247,7 @@ def create_app(
     # One canonical OAuth issuer and resource. With a public origin, OAuth clients use it;
     # grants stay bound to the resource they were issued for.
     oauth = OAuth(store, credentials, public_origin or origin)
-    provider = provider or OpenAIProvider(credentials)
+    provider = provider or ConfiguredProvider(credentials)
     jobs = Jobs(store, provider)
     # Vault requests open on this computer's own desktop, so their links stay on loopback.
     service = Service(store, jobs, origin)
@@ -708,6 +710,10 @@ def create_app(
     @app.post("/api/settings/test")
     async def test_connection():
         return await provider.test()
+
+    @app.get("/api/settings/models")
+    async def local_models():
+        return {"items": await provider.local_models()}
 
     @app.get("/api/clients")
     def clients():

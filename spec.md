@@ -214,6 +214,8 @@ Make requests with `store: false` and avoid creating persistent conversation obj
 
 Use the official OpenAI endpoint in the MVP. Provider-neutral application interfaces allow later alternate endpoints/providers, but configuring arbitrary base URLs is outside the first release.
 
+**Update:** Settings now also offers Anthropic's Claude (official endpoint) and a local OpenAI-compatible server at an owner-configured URL; see [adding sources and knowledge](docs/ingestion.md).
+
 ## 8. Browser UI
 
 | Screen | Required behavior |

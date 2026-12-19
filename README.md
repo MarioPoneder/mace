@@ -15,7 +15,7 @@ Each project has its own portable wiki: `concepts/` holds reusable pages organiz
 
 This follows [Andrej Karpathy's LLM Wiki idea](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f): retain sources and use an LLM to build and maintain interconnected knowledge over time. MACE stores its wikis using [Open Knowledge Format (OKF) v0.2](https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/0b87c52c6ef999286c745e19998fdfcd03d5dbee/SPEC.md), an open specification that [standardizes the LLM wiki pattern](https://cloud.google.com/blog/products/data-analytics/how-the-open-knowledge-format-can-improve-data-sharing) through shared Markdown and metadata conventions, making knowledge portable across tools and agents.
 
-The implementation includes projects, protected manual edits, full-text search, bounded context packs, durable ingestion and review, OpenAI settings, revocable client tokens, portable import/export, and named encrypted document vaults with reviewed field extraction and browser approval for agent access and imports. Agent connections can be limited to selected projects. Each concept page keeps a bounded local history that records who made each change, and the owner can restore an earlier version. Source captures remain available as citation evidence. Agent context includes relevant current concepts by default, with source text available on request. Runtime knowledge, vault files, and credentials live outside this repository.
+The implementation includes projects, protected manual edits, full-text search, bounded context packs, durable ingestion and review, a choice of synthesis provider (OpenAI, Anthropic's Claude, or a local OpenAI-compatible server such as LM Studio or Ollama), revocable client tokens, portable import/export, and named encrypted document vaults with reviewed field extraction and browser approval for agent access and imports. Agent connections can be limited to selected projects. Each concept page keeps a bounded local history that records who made each change, and the owner can restore an earlier version. Source captures remain available as citation evidence. Agent context includes relevant current concepts by default, with source text available on request. Runtime knowledge, vault files, and credentials live outside this repository.
 
 ## Run locally
 
@@ -59,7 +59,7 @@ After updating MACE, rebuild the frontend and restart the foreground process or
 configured user service so both the browser assets and MCP server use the new
 code. See the background-service instructions below and the [macOS restart guide](docs/macos-setup.md#background-service-optional).
 
-Open [the local workspace](http://127.0.0.1:7820) and enter the pairing code that the service prints at startup. Reading, searching, writing, and exporting work without an OpenAI key. Configure an OpenAI key and choose a synthesis model from the dropdown in **Settings & agents** to synthesize sources. Save settings, then test the saved connection to confirm model access. The connection test makes a small billable API request.
+Open [the local workspace](http://127.0.0.1:7820) and enter the pairing code that the service prints at startup. Reading, searching, writing, and exporting work without a model provider. To synthesize sources, open **Settings & agents**, choose a provider (OpenAI, Anthropic, or a local server), enter its key or server URL, and choose a synthesis model. Save settings, then test the saved connection to confirm model access. With a hosted provider, the connection test makes a small billable API request.
 
 Default data directory: `~/Library/Application Support/MACE` on macOS and `~/.local/share/mace` on Linux. Setting `$XDG_DATA_HOME` selects `$XDG_DATA_HOME/mace` on either platform. Override it with `--data-dir /absolute/path`. MACE refuses a public bind address and refuses runtime data inside a Git repository. One process may own a data directory.
 
@@ -99,13 +99,13 @@ For a **manual bearer token**, create a client token in Settings. Paste the raw 
 Authorization: Bearer YOUR_CLIENT_TOKEN
 ```
 
-Read-only is the default. Write-enabled clients can ingest sources and create/update cited concepts; neither permission grants administration or API-key access. OAuth access tokens expire after fifteen minutes and refresh tokens rotate. OAuth adds local browser approval; hosted chats still require a separately configured reachable endpoint. Manual tokens are displayed once. Access/refresh tokens and authorization codes are stored as hashes, and connections are checked on every MCP request. OpenAI credentials are separate.
+Read-only is the default. Write-enabled clients can ingest sources and create/update cited concepts; neither permission grants administration or API-key access. OAuth access tokens expire after fifteen minutes and refresh tokens rotate. OAuth adds local browser approval; hosted chats still require a separately configured reachable endpoint. Manual tokens are displayed once. Access/refresh tokens and authorization codes are stored as hashes, and connections are checked on every MCP request. Synthesis provider keys are separate.
 
 The pinned official Python SDK is **mcp 2.3.0**. Tests cover **2026-07-28** discovery/calls and **2025-11-25** initialization/tools/resources. Each project-scoped call requires `project_id`; there is no global current project. See [the protocol and storage notes](docs/architecture.md).
 
 ## Documents and retrieval
 
-See [adding sources and knowledge](docs/ingestion.md) for browser and MCP intake, supported source types, direct agent-written pages, import bundles, limits, and which workflow uses MACE’s OpenAI key. The same guide is available on the **Add knowledge** screen.
+See [adding sources and knowledge](docs/ingestion.md) for browser and MCP intake, supported source types, direct agent-written pages, import bundles, limits, and which workflow uses MACE’s synthesis provider. The same guide is available on the **Add knowledge** screen.
 
 The tested converters cover TXT, Markdown, HTML, text PDF, scanned PDF, DOCX, PPTX including notes, XLSX, CSV, JSON, XML, EPUB in spine order, and PNG/JPEG/TIFF OCR. Extraction runs in a separate process with kernel-enforced network denial, file confinement, and CPU, time, and output limits. The converter can write only to its temporary work directory and cannot read your home directory, mounted volumes, or the MACE data directory. macOS enforces this with `sandbox-exec`. Linux uses seccomp and Landlock; a kernel without Landlock (before 5.13) still extracts, but adds a warning to the job because the file confinement is absent. Linux additionally enforces a 1.5-GiB address-space limit; macOS has no equivalent hard memory cap in this implementation. ZIP-based formats and import bundles are inflated in bounded steps, and a member that is larger than its declared size is rejected. Office formulas and macros are never executed. See [validation and limitations](docs/validation.md) for the fixture coverage and release checks.
 
@@ -123,12 +123,12 @@ and metadata. Existing single vaults appear as **Personal**. Each vault supports
 **20 MiB per document**, 200 documents, and 64 MiB of encrypted data. Oversized
 files warn immediately. Vault names remain visible while locked.
 
-Imports can read PDF text or use local OCR and ask the configured OpenAI model
+Imports can read PDF text or use local OCR and ask the configured synthesis model
 for fields such as passport number, name, and expiry date. Review and edit the
-suggestions before encryption and saving. This optional, billable step sends
-extracted document text through MACE's API to OpenAI. Turn extraction off for
-manual fields and storage without a model call. Ordinary vault encryption and
-unlocking need no OpenAI key.
+suggestions before encryption and saving. This optional step sends extracted
+document text through MACE's API to the configured provider, which bills for it
+unless it is a local server. Turn extraction off for manual fields and storage
+without a model call. Ordinary vault encryption and unlocking need no provider.
 
 Extraction progress, errors, and the number of fields found appear beside the
 import button. Empty recognition reports an explicit failure. OCR streams images
