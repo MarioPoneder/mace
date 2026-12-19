@@ -1150,9 +1150,9 @@ class Store:
             self.ensure_writable(project_id)
             with self.sql() as db:
                 db.execute(
-                    """DELETE FROM revisions WHERE project=?1 AND id=?2 AND seq<
-                    (SELECT max(seq) FROM revisions WHERE project=?1 AND id=?2)""",
-                    (project_id, concept_id),
+                    """DELETE FROM revisions WHERE project=? AND id=? AND seq<
+                    (SELECT max(seq) FROM revisions WHERE project=? AND id=?)""",
+                    (project_id, concept_id, project_id, concept_id),
                 )
             return self.history(project_id, concept_id)
 
