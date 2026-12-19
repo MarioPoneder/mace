@@ -23,37 +23,61 @@ def accept(jobs, project, job_id, edits=None):
     return jobs.resolve(project, job_id, True, revisions, after)
 
 
-@pytest.mark.parametrize("first", [0, 1])
-async def test_two_proposals_for_one_page_never_overwrite_each_other(store, project, first):
+async def test_two_proposals_for_one_page_never_overwrite_each_other(store, project):
     provider = FakeProvider()
     jobs = Jobs(store, provider)
     seed = jobs.enqueue(project, "human:owner", "guide.txt", b"Run staging before production.")
     await jobs.run(project, seed["id"])
     provider.review = True
-    waiting = [
-        await held(jobs, project, "a.txt", b"Run staging twice."),
-        await held(jobs, project, "b.txt", b"Run integration tests."),
+    first = await held(jobs, project, "a.txt", b"Run staging twice.")
+    # The second proposal for the same page waits instead of opening a second review of it.
+    second = jobs.enqueue(project, "human:owner", "b.txt", b"Run integration tests.")
+    await jobs.run(project, second["id"])
+    waiting = jobs.get(project, second["id"])
+    assert waiting["state"] == "waiting" and "proposal" not in waiting
+    assert waiting["waiting"]["jobs"] == [
+        {"job_id": first, "title": "a.txt", "concept_ids": ["concepts/deployment"]}
     ]
-    winner, other = waiting[first], waiting[1 - first]
-    page = store.read_page(project, "concepts/deployment")["markdown"]
-    accept(jobs, project, winner, {"concepts/deployment": page + "\nThe owner's accepted change.\n"})
+    assert "concepts/deployment" in waiting["waiting_reason"]
 
-    review = jobs.review(project, other)
-    assert review["outdated"] == ["concepts/deployment"]
+    page = store.read_page(project, "concepts/deployment")["markdown"]
+    accept(jobs, project, first, {"concepts/deployment": page + "\nThe owner's accepted change.\n"})
+    # Resolving the review queues the waiting job, which is synthesized against the new page.
+    assert jobs.get(project, second["id"])["state"] == "queued"
+    calls = provider.calls
+    await jobs.run(project, second["id"])
+    assert provider.calls == calls + 1
+    review = jobs.review(project, second["id"])
+    assert review["outdated"] == []
     assert "The owner's accepted change." in review["items"][0]["before"]
+    assert accept(jobs, project, second["id"])["state"] == "completed"
+
+
+async def test_a_stale_review_is_refused_and_synthesized_again(store, project):
+    provider = FakeProvider()
+    jobs = Jobs(store, provider)
+    seed = jobs.enqueue(project, "human:owner", "guide.txt", b"Run staging before production.")
+    await jobs.run(project, seed["id"])
+    provider.review = True
+    job = await held(jobs, project, "a.txt", b"Run staging twice.")
+    current = store.read_page(project, "concepts/deployment")
+    store.write_page(
+        project, "concepts/deployment", current["markdown"] + "\nThe owner's edit.\n", current["revision"]
+    )
+    assert jobs.review(project, job)["outdated"] == ["concepts/deployment"]
     with pytest.raises(MaceError) as refused:
-        accept(jobs, project, other)
+        accept(jobs, project, job)
     assert refused.value.code == "REVISION_CONFLICT"
     assert "older version of concepts/deployment" in refused.value.message
-    assert "The owner's accepted change." in store.read_page(project, "concepts/deployment")["markdown"]
+    assert "The owner's edit." in store.read_page(project, "concepts/deployment")["markdown"]
 
     # Synthesizing it again uses the current page, and then it can be accepted.
     calls = provider.calls
-    assert jobs.retry(project, other)["state"] == "queued"
-    await jobs.run(project, other)
+    assert jobs.retry(project, job)["state"] == "queued"
+    await jobs.run(project, job)
     assert provider.calls == calls + 1
-    assert jobs.review(project, other)["outdated"] == []
-    assert accept(jobs, project, other)["state"] == "completed"
+    assert jobs.review(project, job)["outdated"] == []
+    assert accept(jobs, project, job)["state"] == "completed"
 
 
 async def test_browser_revisions_cannot_skip_the_check(store, project):

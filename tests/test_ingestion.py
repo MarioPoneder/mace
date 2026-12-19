@@ -119,6 +119,13 @@ async def test_second_source_cannot_rewrite_existing_page_without_review(store, 
         source_id=jobs.get(project, first["id"])["source_id"],
     )
     await jobs.run(project, update["id"])
+    # It waits while the other proposal for the same page is in review, then runs again.
+    waiting = jobs.get(project, update["id"])
+    assert waiting["state"] == "waiting", waiting
+    assert waiting["waiting"]["jobs"][0]["job_id"] == hostile["id"]
+    jobs.resolve(project, hostile["id"], False)
+    assert jobs.get(project, update["id"])["state"] == "queued"
+    await jobs.run(project, update["id"])
     assert jobs.get(project, update["id"])["state"] == "completed"
 
 

@@ -1,6 +1,7 @@
 """Durable ingestion state machine; extraction and proposals survive restarts."""
 
 import asyncio
+import contextlib
 import json
 import logging
 import mimetypes
@@ -11,6 +12,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import __version__, okf
+from .auth import model_override
 from .budgets import CONTEXT_BYTES, CONTEXT_MAX, ENVELOPE_BYTES, MAP_BYTES, source_limit
 from .errors import MaceError
 from .extract import extract
@@ -20,14 +22,58 @@ from .provider import (
     CLUSTER_INSTRUCTIONS,
     INSTRUCTIONS,
     REORGANISE_INSTRUCTIONS,
+    SELECT_INSTRUCTIONS,
     PageClusters,
     Proposal,
     payloads,
+    with_guidance,
 )
 from .util import atomic_write, digest, dumps, now, paginate, token_count
 
 log = logging.getLogger("mace.jobs")
 TERMINAL = {"completed", "cancelled", "failed", "needs_review"}
+# States the worker leaves alone at startup: finished, waiting for the owner, or not started.
+RESTING = (*TERMINAL, "queued", "waiting")
+ACTIVE = ("capturing", "extracting", "synthesizing", "validating", "publishing")
+# Jobs that propose merges of existing pages; "reorganise" is the name before "suggest_merges".
+MERGE_KINDS = ("suggest_merges", "reorganise")
+MERGE_TITLE = "Merge suggestions"
+MAX_NOTE = 4000
+MAX_CHANGE_REQUESTS = 20
+
+
+def _norm(cid):
+    return cid.strip().strip("/").removesuffix(".md")
+
+
+def _units(pages, retired):
+    """Review units: each written page, with the pages retired into it. A merge is one unit."""
+    units = {cid: [cid] for cid in pages}
+    for cid, into in retired.items():
+        units[into].append(cid)
+    return units
+
+
+def _check_model(model):
+    if model is None:
+        return None
+    model = model.strip()
+    if not model or len(model) > 150:
+        raise MaceError("VALIDATION_ERROR", "Model identifier must contain 1–150 characters.")
+    return model
+
+
+@contextlib.contextmanager
+def _using(model):
+    """Settings, budgets, and provider calls in this block use `model` instead of the saved one."""
+    token = model_override.set(model) if model else None
+    try:
+        yield
+    finally:
+        if token is not None:
+            model_override.reset(token)
+
+
 # How long a failed job stays among the things waiting for the owner, unless dismissed earlier.
 FAILURE_DAYS = 7
 
@@ -127,7 +173,17 @@ class Jobs:
         }
 
     def enqueue(
-        self, project_id, actor, title, data=None, url=None, idempotency_key=None, force=False, source_id=None
+        self,
+        project_id,
+        actor,
+        title,
+        data=None,
+        url=None,
+        idempotency_key=None,
+        force=False,
+        source_id=None,
+        meta=None,
+        capture=None,
     ):
         with self.store.lock(project_id):
             self.store.ensure_writable(project_id)
@@ -166,6 +222,9 @@ class Jobs:
             stage.mkdir(parents=True, mode=0o700)
             if data is not None:
                 atomic_write(stage / "input.bin", data)
+            if capture is not None:
+                # A stored source synthesized again: the capture is known, nothing is fetched.
+                atomic_write(stage / "capture.json", dumps(capture).encode())
             job = {
                 "id": job_id,
                 "project_id": project_id,
@@ -182,17 +241,135 @@ class Jobs:
                 "force": force,
                 "cancel_requested": False,
                 "replacement_source_id": source_id,
+                **(meta or {}),
             }
             self._save(job)
             return self.get(project_id, job_id)
 
+    def _latest_capture(self, project_id, source_id):
+        """A stored source's latest capture: (reference metadata, capture record, extracted text, original)."""
+        version = self.store.read_source(project_id, source_id)["version"]
+        root = self.store.project_dir(project_id) / "wiki"
+        path = root / "references" / source_id / (version + ".md")
+        meta, body = okf.parse(path.read_text(), path.name)
+        capture = meta.get("mace", {}).get("source") or {}
+        if body.startswith("[Download original]"):
+            body = body.split("\n\n", 1)[1] if "\n\n" in body else ""
+        asset = root / "assets" / source_id / f"{capture.get('hash')}.bin"
+        return meta, capture, body, asset
+
+    def enqueue_source(
+        self,
+        project_id,
+        actor,
+        source_id,
+        trigger="resynthesize",
+        focus=None,
+        model=None,
+        batch_id=None,
+        extra=None,
+    ):
+        """Synthesize a stored source again from its latest capture, even when that capture completed."""
+        model = _check_model(model)
+        with self.store.lock(project_id):
+            self.store.ensure_writable(project_id)
+            meta, capture, _, asset = self._latest_capture(project_id, source_id)
+            if not asset.is_file():
+                raise MaceError(
+                    "PAGE_NOT_FOUND",
+                    f"The original capture of {source_id} is missing; replace the source.",
+                    404,
+                )
+            keep = ("id", "hash", "origin", "final_url", "filename", "mime", "captured_at", "actor")
+            record = {k: capture.get(k) for k in keep}
+            title = (meta.get("title") or capture.get("filename") or source_id).replace("/", " ")[:240]
+            return self.enqueue(
+                project_id,
+                actor,
+                title,
+                asset.read_bytes(),
+                force=True,
+                source_id=source_id,
+                capture=record,
+                meta={
+                    "origin": capture.get("origin"),
+                    "trigger": trigger,
+                    "focus": list(focus or []),
+                    # The model this job runs with instead of the saved one; `model` records the one used.
+                    "requested_model": model,
+                    "batch_id": batch_id,
+                    **(extra or {}),
+                },
+            )
+
+    def resynthesize_job(self, project_id, job_id, actor):
+        """Start a finished job's work again as a new job: its source, or new merge suggestions."""
+        job = self.get(project_id, job_id, True)
+        if job.get("kind") in MERGE_KINDS:
+            return self.enqueue_suggest_merges(project_id, actor)
+        if not job.get("source_id"):
+            raise MaceError(
+                "VALIDATION_ERROR", "This job never captured its source. Use Retry to run it again."
+            )
+        return self.enqueue_source(project_id, actor, job["source_id"], model=job.get("requested_model"))
+
+    def refresh_page(self, project_id, concept_id, actor, model=None):
+        """Queue synthesis of the sources a page cites, limited to that page."""
+        concept_id = _norm(concept_id)
+        page = self.store.read_page(project_id, concept_id)
+        if page["read_only"]:
+            raise MaceError("FORBIDDEN", "Only knowledge pages can be refreshed.", 403)
+        ids = list(dict.fromkeys(k for s in page["sources"] if (k := _source_key(s))))
+        queued, skipped = [], []
+        for sid in ids:
+            try:
+                self._latest_capture(project_id, sid)
+            except (MaceError, OSError):
+                skipped.append({"source_id": sid, "reason": "Not in the source library."})
+                continue
+            queued.append(sid)
+        if not queued:
+            raise MaceError(
+                "VALIDATION_ERROR",
+                "This page cites no source stored in the source library, so there is nothing to synthesize again.",
+            )
+        with self.store.lock(project_id):
+            # Several sources run as one synthesis: the lead job carries the others as evidence.
+            # They wait from the start, so the worker never runs one of them on its own first.
+            held = {"state": "waiting", "waiting": {"reason": "combined", "since": now()}}
+            others = [
+                self.enqueue_source(project_id, actor, sid, "refresh", [concept_id], model, extra=held)
+                for sid in queued[1:]
+            ]
+            lead = self.enqueue_source(
+                project_id,
+                actor,
+                queued[0],
+                "refresh",
+                [concept_id],
+                model,
+                extra={"combined_jobs": [j["id"] for j in others]},
+            )
+            for j in others:
+                other = self.get(project_id, j["id"], True)
+                other["waiting"]["combined_into"] = lead["id"]
+                other["waiting_reason"] = f"Runs together with “{lead['title']}”."
+                self._save(other)
+            jobs = [lead] + [self.get(project_id, j["id"]) for j in others]
+        return {"project_id": project_id, "concept_id": concept_id, "jobs": jobs, "skipped": skipped}
+
     def enqueue_reorganise(self, project_id, actor):
+        """Deprecated name of enqueue_suggest_merges."""
+        return self.enqueue_suggest_merges(project_id, actor)
+
+    def enqueue_suggest_merges(self, project_id, actor):
         """Queue a job that finds duplicate pages and proposes merging them, always for review."""
         with self.store.lock(project_id):
             self.store.ensure_writable(project_id)
             with self.store.sql() as db:
                 active = db.execute(
-                    """SELECT data FROM jobs WHERE project=? AND json_extract(data,'$.kind')='reorganise'
+                    """SELECT data FROM jobs WHERE project=?
+                    AND json_extract(data,'$.kind') IN ('suggest_merges','reorganise')
                     AND state NOT IN ('completed','cancelled','failed','needs_review') LIMIT 1""",
                     (project_id,),
                 ).fetchone()
@@ -204,8 +381,8 @@ class Jobs:
                 "id": job_id,
                 "project_id": project_id,
                 "actor": actor,
-                "kind": "reorganise",
-                "title": "Find and merge duplicate pages",
+                "kind": "suggest_merges",
+                "title": MERGE_TITLE,
                 "origin": None,
                 "state": "queued",
                 "created_at": now(),
@@ -225,8 +402,9 @@ class Jobs:
         """Ask the model for duplicate clusters, then for one merged page per cluster; owner reviews all."""
         blocking = asyncio.to_thread
         proposal_file = stage / "proposal.json"
+        guidance = self._guidance(job)
         if not proposal_file.exists():
-            map_bytes, context_bytes = self._budgets({"text": ""})
+            map_bytes, context_bytes = self._budgets(0, guidance)
             wiki_map = await blocking(self._wiki_map, job, map_bytes)
             # Finding duplicate clusters is this job's way of choosing related pages.
             await blocking(self._transition, job, "synthesizing", "selecting")
@@ -235,7 +413,9 @@ class Jobs:
                 await blocking(self._save, job)
                 return
             found, usage = await self.provider.structured(
-                json.dumps({"wiki_map": wiki_map}, ensure_ascii=False), CLUSTER_INSTRUCTIONS, PageClusters
+                json.dumps({"wiki_map": wiki_map}, ensure_ascii=False),
+                with_guidance(CLUSTER_INSTRUCTIONS, guidance),
+                PageClusters,
             )
             known = {i["concept_id"] for i in wiki_map}
             clusters = []
@@ -277,7 +457,7 @@ class Jobs:
             job["context"] = context
             await blocking(self._transition, job, "synthesizing")
             proposal, merge_usage = await self.provider.structured(
-                payloads([], context, wiki_map), REORGANISE_INSTRUCTIONS, Proposal
+                payloads([], context, wiki_map), with_guidance(REORGANISE_INSTRUCTIONS, guidance), Proposal
             )
             usage = {**merge_usage, "selection": usage}
             usage["total_tokens"] = merge_usage.get("total_tokens", 0) + usage["selection"].get(
@@ -289,12 +469,14 @@ class Jobs:
         saved = json.loads(await blocking(proposal_file.read_text))
         job.update(proposal=saved["proposal"], usage=saved["usage"])
         await blocking(self._transition, job, "validating")
-        pages, _, _, retired = await blocking(self._validate, job, None, None)
+        pages, _, _, retired = await blocking(self._validate, job, [])
         if not pages and not retired:
             job["warnings"].append("The model proposed no merges.")
             job["state"] = "completed"
         else:
-            # Reorganising rewrites knowledge from several sources at once: the owner always decides.
+            if await blocking(self._park, job, {*pages, *retired}):
+                return
+            # Merging rewrites knowledge from several sources at once: the owner always decides.
             job["state"] = "needs_review"
             if retired:
                 job["warnings"].append(_merge_warning(retired))
@@ -313,10 +495,27 @@ class Jobs:
             job["cancel_requested"] = True
             if job["state"] in TERMINAL or job["state"] == "queued":
                 job["state"] = "cancelled"
+            elif job["state"] == "waiting":
+                lead = self._lead(job)
+                # A job whose evidence is already in another job's synthesis follows that job: it is
+                # cancelled unless that proposal is published.
+                if not lead or lead["state"] in ("queued", "waiting", "failed", "cancelled"):
+                    job["state"] = "cancelled"
             self._save(job)
-            return self.get(project_id, job_id)
+        self._after(project_id, job_id)
+        return self.get(project_id, job_id)
 
-    def retry(self, project_id, job_id):
+    def _lead(self, job):
+        """The job that carries this one's source as evidence, if any."""
+        lead_id = (job.get("waiting") or {}).get("combined_into")
+        if job["state"] != "waiting" or not lead_id:
+            return None
+        try:
+            return self.get(job["project_id"], lead_id, True)
+        except MaceError:
+            return None
+
+    def retry(self, project_id, job_id, model=None, batch_id=None):
         with self.store.lock(project_id):
             self.store.ensure_writable(project_id)
             job = self.get(project_id, job_id, True)
@@ -327,17 +526,63 @@ class Jobs:
             # A saved reply that failed its checks would fail the same way again: ask the model anew.
             # An unexpected failure keeps it, so a retry after fixing the installation costs no call.
             # A proposal waiting for review is synthesized again against the current pages.
-            if job["state"] == "needs_review" or (
-                job["state"] == "failed" and job.get("error", {}).get("code") != "INGESTION_FAILED"
-            ):
-                proposal = self.store.project_dir(project_id) / "staging" / job_id / "proposal.json"
-                proposal.unlink(missing_ok=True)
-                job.pop("proposal", None)
-            job.update(state="queued", cancel_requested=False)
-            job.pop("error", None)
-            job.pop("dismissed_at", None)
+            fresh = (
+                job["state"] == "needs_review"
+                or (job["state"] == "failed" and job.get("error", {}).get("code") != "INGESTION_FAILED")
+                or (model and model != job.get("requested_model"))
+            )
+            if model:
+                job["requested_model"] = model
+            if batch_id:
+                job["batch_id"] = batch_id
+            self._requeue(job, fresh)
             self._save(job)
-            return self.get(project_id, job_id)
+        self._after(project_id, job_id)
+        return self.get(project_id, job_id)
+
+    def _requeue(self, job, fresh=True):
+        if fresh:
+            self._discard_proposal(job)
+        for key in ("error", "waiting", "waiting_reason", "decisions", "review_outcome", "dismissed_at"):
+            job.pop(key, None)
+        job.update(state="queued", cancel_requested=False)
+
+    def _discard_proposal(self, job):
+        stage = self.store.project_dir(job["project_id"]) / "staging" / job["id"]
+        (stage / "proposal.json").unlink(missing_ok=True)
+        job.pop("proposal", None)
+
+    def request_changes(self, project_id, job_id, note):
+        """Synthesize a proposal again with the owner's note added to the model's instructions."""
+        note = " ".join((note or "").split())
+        if not note or len(note) > MAX_NOTE:
+            raise MaceError("VALIDATION_ERROR", f"A change request must contain 1–{MAX_NOTE} characters.")
+        with self.store.lock(project_id):
+            self.store.ensure_writable(project_id)
+            job = self.get(project_id, job_id, True)
+            if job["state"] != "needs_review":
+                raise MaceError("REVISION_CONFLICT", "Job is not waiting for review.", 409)
+            requests = job.setdefault("change_requests", [])
+            if len(requests) >= MAX_CHANGE_REQUESTS:
+                raise MaceError(
+                    "LIMIT_EXCEEDED", f"A job takes at most {MAX_CHANGE_REQUESTS} change requests."
+                )
+            requests.append({"note": note, "at": now()})
+            self._requeue(job)
+            self._save(job)
+        self._after(project_id, job_id)
+        return self.get(project_id, job_id)
+
+    def _guidance(self, job):
+        """The owner's notes for the model: change requests, and the pages a refresh is limited to."""
+        notes = [r["note"] for r in job.get("change_requests", [])]
+        if job.get("focus"):
+            notes.append(
+                "Refresh only these existing pages from the evidence: "
+                + ", ".join(job["focus"])
+                + ". Keep their IDs. Do not create or revise any other page."
+            )
+        return notes
 
     def dismiss(self, project_id, job_id):
         """The owner has seen a failed job: it no longer counts as waiting. Retrying clears this."""
@@ -415,14 +660,21 @@ class Jobs:
         return sorted(items, key=lambda i: i["updated_at"], reverse=True)
 
     def active(self):
-        """Running and queued jobs across projects, in queue order, plus the number in review."""
+        """Running, queued, and waiting jobs across projects, in queue order, plus the number in review.
+
+        A waiting job (one pending change per page) is neither running nor queued: it has the stage
+        `waiting`, its own count, and says why it waits.
+        """
         items, stages = [], {}
-        running = queued = 0
+        running = queued = waiting_jobs = 0
         for project, job in self._rows("state NOT IN ('completed','cancelled','failed','needs_review')"):
             pages, retired = _touched(job)
-            stage = "queued" if job["state"] == "queued" else job.get("stage") or job["state"]
+            idle = job["state"] in ("queued", "waiting")
+            stage = job["state"] if idle else job.get("stage") or job["state"]
             if stage == "queued":
                 queued += 1
+            elif stage == "waiting":
+                waiting_jobs += 1
             else:
                 running += 1
                 stages[stage] = stages.get(stage, 0) + 1
@@ -431,12 +683,17 @@ class Jobs:
                     **self._item(project, job),
                     "state": job["state"],
                     "stage": stage,
-                    "started_at": None if stage == "queued" else job.get("started_at"),
-                    "stage_started_at": None if stage == "queued" else job.get("stage_started_at"),
-                    "model": None if stage == "queued" else job.get("model"),
+                    "started_at": None if idle else job.get("started_at"),
+                    "stage_started_at": None if idle else job.get("stage_started_at"),
+                    "model": None if idle else job.get("model"),
                     "pages": pages,
                     "retired": retired,
                     "cancel_requested": job.get("cancel_requested", False),
+                    **(
+                        {"waiting": job.get("waiting"), "waiting_reason": job.get("waiting_reason")}
+                        if stage == "waiting"
+                        else {}
+                    ),
                 }
             )
         with self.store.sql() as db:
@@ -450,7 +707,13 @@ class Jobs:
                 in_review += count
         return {
             "items": items,
-            "counts": {"running": running, "queued": queued, "needs_review": in_review, "stages": stages},
+            "counts": {
+                "running": running,
+                "queued": queued,
+                "waiting": waiting_jobs,
+                "needs_review": in_review,
+                "stages": stages,
+            },
         }
 
     def _transition(self, job, state, stage=None):
@@ -513,20 +776,21 @@ class Jobs:
         budget = self.provider.credentials.settings(raw=True)["input_budget"]
         return source_limit(budget, token_count(INSTRUCTIONS), SOURCE_TOKENS)
 
-    def _budgets(self, extracted):
-        """Bytes for the wiki map and for full existing pages, beside this source in the input budget."""
+    def _budgets(self, source_bytes, guidance=()):
+        """Bytes for the wiki map and for full existing pages, beside the sources in the input budget."""
         if not hasattr(self.provider, "credentials"):
             return MAP_BYTES, CONTEXT_BYTES
         budget = self.provider.credentials.settings(raw=True)["input_budget"]
         room = (
-            budget
-            - token_count(INSTRUCTIONS)
-            - ENVELOPE_BYTES
-            - token_count(json.dumps(extracted["text"], ensure_ascii=False))
+            budget - token_count(with_guidance(INSTRUCTIONS, list(guidance))) - ENVELOPE_BYTES - source_bytes
         )
         # source_limit always reserves CONTEXT_BYTES; the map and extra context use what is left.
         map_bytes = max(0, min(MAP_BYTES, room - CONTEXT_BYTES))
         return map_bytes, max(CONTEXT_BYTES, min(CONTEXT_MAX, room - map_bytes))
+
+    @staticmethod
+    def _text_bytes(extracted):
+        return token_count(json.dumps(extracted["text"], ensure_ascii=False))
 
     def _wiki_map(self, job, limit):
         """The project's page list, trimmed to the byte budget (descriptions go first, then entries)."""
@@ -537,11 +801,12 @@ class Jobs:
             items.pop()
         return items
 
-    async def _select(self, job, extracted, wiki_map):
-        """Ask the model which existing pages the source belongs with, from the wiki map."""
+    async def _select(self, job, staged, wiki_map):
+        """Ask the model which existing pages the sources belong with, from the wiki map."""
         if len(wiki_map) <= 4 or not hasattr(self.provider, "select_pages"):
             return []
-        evidence = [{"title": job["title"], "text": extracted["text"][:24_000]}]
+        share = 24_000 // len(staged)
+        evidence = [{"title": s["title"], "text": s["extracted"]["text"][:share]} for s in staged]
         try:
             selection, usage = await self.provider.select_pages(evidence, wiki_map)
         except MaceError as exc:
@@ -552,25 +817,31 @@ class Jobs:
         known = {i["concept_id"] for i in wiki_map}
         return [c for c in selection.get("concept_ids", []) if c in known][:20]
 
-    def _context(self, job, source, extracted, selected=(), limit=CONTEXT_BYTES):
+    def _context(self, job, staged, selected=(), limit=CONTEXT_BYTES):
         project_id = job["project_id"]
         with self.store.lock(project_id):
-            hits = self.store.search(project_id, job["title"] + " " + extracted["text"][:1000], 20)["items"]
-            with self.store.sql() as db:
-                dependent = [
-                    row["source"]
-                    for row in db.execute(
-                        "SELECT DISTINCT source FROM edges WHERE project=? AND target GLOB ?",
-                        (project_id, "references/" + source["id"] + "/*"),
-                    )
-                ]
+            hits, dependent = [], []
+            for item in staged:
+                query = item["title"] + " " + item["extracted"]["text"][:1000]
+                hits += self.store.search(project_id, query, 20)["items"]
+                with self.store.sql() as db:
+                    dependent += [
+                        row["source"]
+                        for row in db.execute(
+                            "SELECT DISTINCT source FROM edges WHERE project=? AND target GLOB ?",
+                            (project_id, "references/" + item["source"]["id"] + "/*"),
+                        )
+                    ]
             context = []
-            # Pages that already cite this source come first, then the model's choice, then search.
-            for cid in dict.fromkeys(dependent + list(selected) + [hit["concept_id"] for hit in hits]):
+            # Pages a refresh is limited to and pages this job waited for come first, then pages that
+            # already cite its sources, then the model's choice, then search.
+            preferred = list(job.get("focus") or []) + list(job.get("prefer_pages") or [])
+            order = preferred + dependent + list(selected) + [hit["concept_id"] for hit in hits]
+            for cid in dict.fromkeys(order):
                 try:
                     page = self.store.read_page(project_id, cid)
                 except MaceError as exc:
-                    if exc.code != "PAGE_NOT_FOUND":
+                    if exc.code not in ("PAGE_NOT_FOUND", "VALIDATION_ERROR"):
                         raise
                     continue
                 if not page["read_only"] and token_count(context) + token_count(page["markdown"]) < limit:
@@ -610,11 +881,82 @@ class Jobs:
             job.update(state="completed", pages=list(pages))
             self._save(job)
 
+    async def _extract(self, stage, source):
+        """The stage's extraction, converting the capture first when needed."""
+        blocking = asyncio.to_thread
+        extracted_file = stage / "extracted.json"
+        if not extracted_file.exists():
+            extracted = await extract(
+                await blocking((stage / "input.bin").read_bytes), source["filename"], source["mime"]
+            )
+            size, limit = self._text_bytes(extracted), self.source_limit()
+            if size > limit:
+                raise MaceError(
+                    "LIMIT_EXCEEDED",
+                    f"The extracted source is {size:,} bytes; this model and input budget allow {limit:,}. "
+                    "Split it, or raise the input budget in Settings if the model allows. No content was published.",
+                )
+            await blocking(atomic_write, extracted_file, dumps(extracted).encode())
+        return json.loads(await blocking(extracted_file.read_text))
+
+    async def _absorb(self, job, own):
+        """Sources of the jobs that run together with this one, as far as they fit beside its own.
+
+        A job that no longer waits for this one is dropped; one that does not fit, or whose capture
+        cannot be read, is released to run on its own.
+        """
+        blocking = asyncio.to_thread
+        project_id = job["project_id"]
+        used, limit, seen = self._text_bytes(own["extracted"]), self.source_limit(), {own["source"]["id"]}
+        staged, kept = [], []
+        for jid in job.get("combined_jobs", []):
+            try:
+                other = await blocking(self.get, project_id, jid, True)
+            except MaceError:
+                continue
+            if other["state"] != "waiting" or (other.get("waiting") or {}).get("combined_into") != job["id"]:
+                continue
+            stage = self.store.project_dir(project_id) / "staging" / jid
+            try:
+                source = json.loads(await blocking((stage / "capture.json").read_text))
+                extracted = await self._extract(stage, source)
+            except (MaceError, OSError, ValueError):
+                await blocking(self._release, project_id, jid, job["id"])
+                continue
+            size = self._text_bytes(extracted)
+            if source["id"] in seen or used + size > limit:
+                await blocking(self._release, project_id, jid, job["id"])
+                continue
+            used += size
+            seen.add(source["id"])
+            kept.append(jid)
+            staged.append({"job_id": jid, "title": other["title"], "source": source, "extracted": extracted})
+        job["combined_jobs"] = kept
+        return staged
+
+    def _release(self, project_id, job_id, lead_id, cancelled=False):
+        """Let a job that waited to run together with `lead_id` continue on its own."""
+        with self.store.lock(project_id):
+            other = self.get(project_id, job_id, True)
+            if other["state"] != "waiting" or (other.get("waiting") or {}).get("combined_into") != lead_id:
+                return
+            for key in ("waiting", "waiting_reason"):
+                other.pop(key, None)
+            other["state"] = "cancelled" if cancelled or other["cancel_requested"] else "queued"
+            self._save(other)
+
     async def run(self, project_id, job_id):
         # File, SQLite, and project-lock work runs in worker threads. A large publication
         # must not stop the event loop that serves the browser and the agents.
+        job = await asyncio.to_thread(self.get, project_id, job_id, True)
+        with _using(job.get("requested_model")):
+            await self._run(job)
+        # Not reached when the task is cancelled at shutdown: startup reconciles that job.
+        await asyncio.to_thread(self._after, project_id, job_id)
+
+    async def _run(self, job):
         blocking = asyncio.to_thread
-        job = await blocking(self.get, project_id, job_id, True)
+        project_id, job_id = job["project_id"], job["id"]
         job.update(started_at=now(), model=await blocking(self._model))
         stage = self.store.project_dir(project_id) / "staging" / job_id
         try:
@@ -627,7 +969,7 @@ class Jobs:
                 job["state"] = "completed"
                 await blocking(self._save, job)
                 return
-            if job.get("kind") == "reorganise":
+            if job.get("kind") in MERGE_KINDS:
                 await self._reorganise(job, stage)
                 return
             await blocking(self._transition, job, "capturing")
@@ -637,45 +979,41 @@ class Jobs:
                 await blocking(self._capture, job, stage, fetched)
             source = json.loads(await blocking(capture.read_text))
             job["source_id"], job["source_version"] = source["id"], source["hash"]
-            if not job["force"]:
+            # A job that carries other sources is never settled as a duplicate of its own source alone.
+            if not job["force"] and not job.get("combined_jobs"):
                 duplicate = await blocking(self._duplicate, project_id, source["hash"])
                 if duplicate:
                     job.update(state="completed", pages=duplicate["pages"], duplicate_of=duplicate["id"])
                     await blocking(self._save, job)
                     return
             await blocking(self._transition, job, "extracting")
-            extracted_file = stage / "extracted.json"
-            if not extracted_file.exists():
-                extracted = await extract(
-                    await blocking((stage / "input.bin").read_bytes), source["filename"], source["mime"]
-                )
-                size, limit = (
-                    token_count(json.dumps(extracted["text"], ensure_ascii=False)),
-                    self.source_limit(),
-                )
-                if size > limit:
-                    raise MaceError(
-                        "LIMIT_EXCEEDED",
-                        f"The extracted source is {size:,} bytes; this model and input budget allow {limit:,}. "
-                        "Split it, or raise the input budget in Settings if the model allows. No content was published.",
-                    )
-                await blocking(atomic_write, extracted_file, dumps(extracted).encode())
-            extracted = json.loads(await blocking(extracted_file.read_text))
+            extracted = await self._extract(stage, source)
             job["warnings"] = extracted["warnings"]
+            own = {"job_id": job_id, "title": job["title"], "source": source, "extracted": extracted}
             proposal_file = stage / "proposal.json"
             if not proposal_file.exists():
-                map_bytes, context_bytes = self._budgets(extracted)
+                staged = [own, *await self._absorb(job, own)]
+                guidance = self._guidance(job)
+                map_bytes, context_bytes = self._budgets(
+                    sum(self._text_bytes(s["extracted"]) for s in staged), guidance
+                )
                 wiki_map = await blocking(self._wiki_map, job, map_bytes)
                 # Choosing related pages: the model's selection from the wiki map, then search.
                 await blocking(self._transition, job, "synthesizing", "selecting")
-                selected = await self._select(job, extracted, wiki_map)
-                context = await blocking(self._context, job, source, extracted, selected, context_bytes)
+                selected = await self._select(job, staged, wiki_map)
+                context = await blocking(self._context, job, staged, selected, context_bytes)
                 await blocking(self._transition, job, "synthesizing")
-                ref = f"/references/{source['id']}/{source['hash']}.md"
                 evidence = [
-                    {"id": source["id"], "resource": ref, "title": job["title"], "text": extracted["text"]}
+                    {
+                        "id": s["source"]["id"],
+                        "resource": f"/references/{s['source']['id']}/{s['source']['hash']}.md",
+                        "title": s["title"],
+                        "text": s["extracted"]["text"],
+                    }
+                    for s in staged
                 ]
-                proposal, usage = await self.provider.synthesize(evidence, context, wiki_map)
+                options = {"guidance": guidance} if guidance else {}
+                proposal, usage = await self.provider.synthesize(evidence, context, wiki_map, **options)
                 selection = job.get("selection_usage") or {}
                 if selection:
                     usage = {**usage, "selection": selection}
@@ -683,17 +1021,25 @@ class Jobs:
                 await blocking(
                     atomic_write, proposal_file, dumps({"proposal": proposal, "usage": usage}).encode()
                 )
+                await blocking(self._save, job)
+            else:
+                staged = await blocking(self._staged, job)
             saved = json.loads(await blocking(proposal_file.read_text))
             job.update(proposal=saved["proposal"], usage=saved["usage"])
             await blocking(self._transition, job, "validating")
-            pages, bases, extra, retired = await blocking(self._validate, job, source, extracted)
+            pages, bases, extra, retired = await blocking(self._validate, job, staged)
             if not pages:
                 # The source is still evidence: store it, so pages can cite it later.
                 job["warnings"].append(
                     "No page changes proposed. The source is stored in the source library."
                 )
+            # One pending change per page: a proposal that touches a page another proposal has in
+            # review waits, and is synthesized again once that review is resolved.
+            if await blocking(self._park, job, {*pages, *retired}):
+                return
             # The model reads untrusted evidence, so it does not decide alone what is published.
-            # Automatic publication covers new pages and pages that cite this source only.
+            # Automatic publication covers new pages and pages that cite this job's sources only.
+            own_ids = {s["source"]["id"] for s in staged}
             context = {p["concept_id"]: p.get("sources") or [] for p in job.get("context", [])}
             foreign = sorted(
                 cid
@@ -701,7 +1047,7 @@ class Jobs:
                 if bases.get(cid) is not None
                 and not (
                     context.get(cid)
-                    and all(isinstance(s, dict) and s.get("id") == source["id"] for s in context[cid])
+                    and all(isinstance(s, dict) and s.get("id") in own_ids for s in context[cid])
                 )
             )
             if job["proposal"]["needs_review"] or foreign or retired:
@@ -740,8 +1086,203 @@ class Jobs:
             await blocking(self._save, job)
             log.exception("Job %s in project %s failed unexpectedly", job_id, project_id)
 
-    def _validate(self, job, source, extracted):
-        """Check a proposal; returns (pages, bases, extra files, retired {concept_id: merged_into})."""
+    # One pending change per page
+
+    @staticmethod
+    def _pending_pages(job):
+        """Pages a job in review still holds: those of every unit the owner has not decided yet."""
+        proposal = job.get("proposal") or {}
+        pages = [_norm(p.get("concept_id", "")) for p in proposal.get("pages", [])]
+        units = {cid: {cid} for cid in pages}
+        for item in proposal.get("retired", []):
+            into = _norm(item.get("merged_into", ""))
+            units.setdefault(into, {into}).add(_norm(item.get("concept_id", "")))
+        if job.get("focus"):
+            units = {u: ids for u, ids in units.items() if u in job["focus"]}
+        decided = job.get("decisions") or {}
+        return set().union(*(ids for u, ids in units.items() if u not in decided))
+
+    def _blockers(self, project_id, touched, exclude):
+        """Other jobs in review that hold one of `touched`: [{job_id, title, concept_ids}]."""
+        if not touched:
+            return []
+        with self.store.sql() as db:
+            rows = [
+                json.loads(r["data"])
+                for r in db.execute(
+                    "SELECT data FROM jobs WHERE project=? AND state='needs_review' ORDER BY rowid",
+                    (project_id,),
+                )
+            ]
+        blockers = []
+        for other in rows:
+            if other["id"] in exclude:
+                continue
+            held = sorted(set(touched) & self._pending_pages(other))
+            if held:
+                blockers.append({"job_id": other["id"], "title": other["title"], "concept_ids": held})
+        return blockers
+
+    @staticmethod
+    def _wait_text(blockers):
+        parts = [f"{', '.join(b['concept_ids'])} (in “{b['title']}”)" for b in blockers]
+        return "Waiting for your review of " + "; ".join(parts) + "."
+
+    def _park(self, job, touched):
+        """Hold a finished synthesis while a page it touches is in another job's review.
+
+        Returns whether the job now waits. Its reply is discarded: once that review is resolved, the job is
+        synthesized again against the pages as they are then, never merged with the other proposal.
+        """
+        project_id = job["project_id"]
+        with self.store.lock(project_id):
+            current = self.get(project_id, job["id"], True)
+            if current["cancel_requested"]:
+                raise MaceError("CANCELLED", "Cancelled before publication.")
+            blockers = self._blockers(project_id, touched, {job["id"]})
+            if not blockers:
+                return False
+            self._discard_proposal(job)
+            job.update(
+                state="waiting",
+                stage="waiting",
+                stage_started_at=now(),
+                waiting={"reason": "review", "jobs": blockers, "since": now()},
+                waiting_reason=self._wait_text(blockers),
+                prefer_pages=sorted({*job.get("prefer_pages", []), *touched}),
+            )
+            self._save(job)
+            return True
+
+    def _after(self, project_id, job_id):
+        """Follow-up after a job changed state: settle the jobs combined into it, wake waiting jobs."""
+        with self.store.lock(project_id):
+            try:
+                job = self.get(project_id, job_id, True)
+            except MaceError:
+                return
+            if job.get("combined_jobs"):
+                self._settle_combined(job)
+            self._wake(project_id)
+
+    def _settle_combined(self, lead):
+        """Jobs whose sources ran in `lead` take its outcome once the lead is finished."""
+        if lead["state"] not in ("completed", "failed", "cancelled"):
+            return
+        for jid in lead["combined_jobs"]:
+            try:
+                other = self.get(lead["project_id"], jid, True)
+            except MaceError:
+                continue
+            if other["state"] != "waiting" or (other.get("waiting") or {}).get("combined_into") != lead["id"]:
+                continue
+            if lead["state"] == "completed":
+                for key in ("waiting", "waiting_reason"):
+                    other.pop(key, None)
+                other.update(
+                    state="completed",
+                    pages=lead.get("pages", []),
+                    combined_into=lead["id"],
+                    source_id=other.get("source_id") or other.get("replacement_source_id"),
+                )
+                self._save(other)
+            else:
+                # Rejected in review: the combined proposal is gone, and so are these changes. Failed
+                # or cancelled otherwise: each source runs on its own again.
+                rejected = lead.get("review_outcome") == "rejected"
+                self._release(lead["project_id"], jid, lead["id"], cancelled=rejected)
+
+    def _wake(self, project_id):
+        """Queue waiting jobs whose blocking review is resolved; several for the same page run together."""
+        with self.store.lock(project_id):
+            with self.store.sql() as db:
+                waiting = [
+                    json.loads(r["data"])
+                    for r in db.execute(
+                        """SELECT data FROM jobs WHERE project=? AND state='waiting'
+                        AND json_extract(data,'$.waiting.reason')='review' ORDER BY rowid""",
+                        (project_id,),
+                    )
+                ]
+            released = []
+            for job in waiting:
+                held = {cid for b in job["waiting"]["jobs"] for cid in b["concept_ids"]}
+                blockers = self._blockers(project_id, held, {job["id"]})
+                if blockers:
+                    if blockers != job["waiting"]["jobs"]:
+                        job["waiting"]["jobs"] = blockers
+                        job["waiting_reason"] = self._wait_text(blockers)
+                        self._save(job)
+                    continue
+                released.append((job, held))
+            taken = set()
+            for i, (lead, pages) in enumerate(released):
+                if lead["id"] in taken:
+                    continue
+                taken.add(lead["id"])
+                combined = list(lead.get("combined_jobs", []))
+                used = self._staged_bytes(lead)
+                for other, other_pages in released[i + 1 :]:
+                    if other["id"] in taken or not pages & other_pages:
+                        continue
+                    size = self._staged_bytes(other) if self._combinable(lead, other) else None
+                    if size is None or used is None or used + size > self.source_limit():
+                        continue
+                    used += size
+                    taken.add(other["id"])
+                    combined.append(other["id"])
+                    pages |= other_pages
+                    other.update(
+                        stage="waiting",
+                        stage_started_at=now(),
+                        waiting={"reason": "combined", "combined_into": lead["id"], "since": now()},
+                        waiting_reason=f"Runs together with “{lead['title']}”.",
+                    )
+                    self._save(other)
+                    lead["prefer_pages"] = sorted(
+                        {*lead.get("prefer_pages", []), *other.get("prefer_pages", [])}
+                    )
+                for key in ("waiting", "waiting_reason"):
+                    lead.pop(key, None)
+                if combined:
+                    lead["combined_jobs"] = combined
+                lead.update(state="queued", stage="queued", cancel_requested=False)
+                self._discard_proposal(lead)
+                self._save(lead)
+
+    @staticmethod
+    def _combinable(lead, other):
+        """Whether `other` can run inside `lead`'s synthesis: ordinary source jobs with the same settings."""
+
+        def plain(j):
+            return (
+                j.get("kind") not in MERGE_KINDS
+                and not j.get("focus")
+                and not j.get("change_requests")
+                and j.get("source_id")
+            )
+
+        return (
+            plain(lead)
+            and plain(other)
+            and not other.get("combined_jobs")
+            and lead.get("requested_model") == other.get("requested_model")
+            and lead["source_id"] != other["source_id"]
+        )
+
+    def _staged_bytes(self, job):
+        """Extracted text bytes of a job's own source, or None when it was never extracted."""
+        stage = self.store.project_dir(job["project_id"]) / "staging" / job["id"]
+        try:
+            return self._text_bytes(json.loads((stage / "extracted.json").read_text()))
+        except (OSError, ValueError, KeyError):
+            return None
+
+    def _validate(self, job, staged):
+        """Check a proposal; returns (pages, bases, extra files, retired {concept_id: merged_into}).
+
+        `staged` holds the captures the proposal was built from, the job's own first.
+        """
         try:
             # Proposals saved before merging existed have no retired list.
             proposal = Proposal.model_validate({"retired": [], **job["proposal"]}).model_dump()
@@ -750,18 +1291,20 @@ class Jobs:
         if len(proposal["pages"]) > 50:
             raise MaceError("LIMIT_EXCEEDED", "Proposal exceeds 50 pages.")
         job["warnings"] = list(dict.fromkeys(job["warnings"] + proposal["warnings"]))
-        evidence = {}
-        if source:
+        evidence, hashes = {}, {}
+        for item in staged:
+            source = item["source"]
             ref = f"/references/{source['id']}/{source['hash']}.md"
-            evidence[source["id"]] = {"id": source["id"], "resource": ref, "title": job["title"]}
+            evidence[source["id"]] = {"id": source["id"], "resource": ref, "title": item["title"]}
+            hashes[source["id"]] = source["hash"]
         existing = {p["concept_id"]: p for p in job.get("context", [])}
         for p in existing.values():
             for s in p.get("sources", []):
-                if _source_key(s):
+                if _source_key(s) and _source_key(s) not in hashes:
                     evidence[_source_key(s)] = s
         pages, bases = {}, {}
         for item in proposal["pages"]:
-            cid = _concept_id(item["concept_id"])
+            cid = _norm(item["concept_id"])
             if cid in pages:
                 raise MaceError("VALIDATION_ERROR", f"Synthesis proposed the page {cid!r} twice.")
             if okf.reserved(cid + ".md") or cid.startswith(("references/", "assets/")):
@@ -796,37 +1339,50 @@ class Jobs:
                 sources=[evidence[s] for s in item["source_ids"]],
             )
             meta.setdefault("mace", {}).update(managed=True, model=self._model() or "test")
-            if source:
-                meta["mace"]["source_hash"] = source["hash"]
+            cited = [hashes[s] for s in item["source_ids"] if s in hashes]
+            if cited:
+                meta["mace"]["source_hash"] = cited[0]
             pages[cid] = okf.render(meta, item["body"])
             bases[cid] = job.get("bases", {}).get(cid)
             okf.parse(pages[cid], cid + ".md")
         retired = self._retirements(proposal["retired"], pages, existing)
-        if not source:
-            return pages, bases, {}, retired
-        stage = self.store.project_dir(job["project_id"]) / "staging" / job["id"]
-        reference = okf.render(
-            {
-                "type": "Reference",
-                "title": job["title"],
-                "description": "Captured source; untrusted evidence.",
-                "mace": {
-                    "source": {
-                        **source,
-                        "converter": extracted["converter"],
-                        "warnings": extracted["warnings"],
-                    }
+        if job.get("focus"):
+            # A refresh changes only its pages: other proposed pages are left out, with a warning.
+            focus = set(job["focus"])
+            left_out = sorted(set(pages) - focus)
+            retired = {cid: into for cid, into in retired.items() if into in focus}
+            pages = {cid: md for cid, md in pages.items() if cid in focus}
+            bases = {cid: base for cid, base in bases.items() if cid in focus}
+            warning = (
+                "Refresh limited to " + ", ".join(sorted(focus)) + "; left out: " + ", ".join(left_out) + "."
+            )
+            if left_out and warning not in job["warnings"]:
+                job["warnings"].append(warning)
+        extra = {}
+        root = self.store.project_dir(job["project_id"])
+        for item in staged:
+            source, extracted = item["source"], item["extracted"]
+            stage = root / "staging" / item["job_id"]
+            reference = okf.render(
+                {
+                    "type": "Reference",
+                    "title": item["title"],
+                    "description": "Captured source; untrusted evidence.",
+                    "mace": {
+                        "source": {
+                            **source,
+                            "converter": extracted["converter"],
+                            "warnings": extracted["warnings"],
+                        }
+                    },
                 },
-            },
-            f"[Download original](/assets/{source['id']}/{source['hash']}.bin)\n\n" + extracted["text"],
-        )
-        extra = {
-            "wiki" + ref: reference.encode(),
-            f"wiki/assets/{source['id']}/{source['hash']}.bin": (stage / "input.bin").read_bytes(),
-        }
+                f"[Download original](/assets/{source['id']}/{source['hash']}.bin)\n\n" + extracted["text"],
+            )
+            extra["wiki" + evidence[source["id"]]["resource"]] = reference.encode()
+            extra[f"wiki/assets/{source['id']}/{source['hash']}.bin"] = (stage / "input.bin").read_bytes()
         # Immutable source captures are reused byte-for-byte.
         for rel in list(extra):
-            if (self.store.project_dir(job["project_id"]) / rel).exists():
+            if (root / rel).exists():
                 extra.pop(rel)
         return pages, bases, extra, retired
 
@@ -835,8 +1391,8 @@ class Jobs:
         """Merges the model proposed: each retired page folds into a page this proposal writes."""
         retired = {}
         for item in items:
-            cid = _concept_id(item["concept_id"])
-            into = _concept_id(item["merged_into"])
+            cid = _norm(item["concept_id"])
+            into = _norm(item["merged_into"])
             if cid in retired:
                 raise MaceError("VALIDATION_ERROR", f"Synthesis retired {cid!r} twice.")
             if cid not in existing:
@@ -863,26 +1419,41 @@ class Jobs:
         return retired
 
     def _staged(self, job):
-        """The capture and extraction a job's proposal was built from; none for a reorganisation."""
-        if job.get("kind") == "reorganise":
-            return None, None
-        stage = self.store.project_dir(job["project_id"]) / "staging" / job["id"]
-        return (
-            json.loads((stage / "capture.json").read_text()),
-            json.loads((stage / "extracted.json").read_text()),
-        )
+        """The captures and extractions a job's proposal was built from; none for merge suggestions."""
+        if job.get("kind") in MERGE_KINDS:
+            return []
+        root = self.store.project_dir(job["project_id"]) / "staging"
+        items = []
+        for jid in [job["id"], *job.get("combined_jobs", [])]:
+            title = job["title"] if jid == job["id"] else self.get(job["project_id"], jid, True)["title"]
+            items.append(
+                {
+                    "job_id": jid,
+                    "title": title,
+                    "source": json.loads((root / jid / "capture.json").read_text()),
+                    "extracted": json.loads((root / jid / "extracted.json").read_text()),
+                }
+            )
+        return items
+
+    # Review
 
     def review(self, project_id, job_id):
         with self.store.lock(project_id):
             job = self.get(project_id, job_id, True)
             if job["state"] != "needs_review":
                 raise MaceError("REVISION_CONFLICT", "Job is not waiting for review.", 409)
-            pages, _, _, retired = self._validate(job, *self._staged(job))
+            staged = self._staged(job)
+            pages, _, _, retired = self._validate(job, staged)
+            units = _units(pages, retired)
+            decisions = job.get("decisions") or {}
             bases = self._review_bases(job, [*pages, *retired])
             stale = set(self._stale(project_id, bases))
             items = []
             for cid, md in [*pages.items(), *((cid, None) for cid in retired)]:
                 current = self._current(project_id, cid)
+                unit = cid if md is not None else retired[cid]
+                decided = decisions.get(unit)
                 item = {
                     "concept_id": cid,
                     "before": current["markdown"] if current else "",
@@ -890,7 +1461,9 @@ class Jobs:
                     # The revision the model worked from. Accepting is checked against it, so a
                     # change made since, such as another accepted proposal, is never overwritten.
                     "expected_revision": bases[cid],
-                    "outdated": cid in stale,
+                    "outdated": not decided and cid in stale,
+                    "unit": unit,
+                    "decision": decided["decision"] if decided else None,
                 }
                 if md is None:
                     item["retired"] = True
@@ -900,6 +1473,21 @@ class Jobs:
                 "project_id": project_id,
                 "job_id": job_id,
                 "items": items,
+                "units": [
+                    {
+                        "unit": unit,
+                        "kind": "merge" if len(ids) > 1 else "page",
+                        "concept_ids": ids,
+                        "decision": decisions[unit]["decision"] if unit in decisions else None,
+                    }
+                    for unit, ids in units.items()
+                ],
+                "pending": [unit for unit in units if unit not in decisions],
+                "sources": [
+                    {"job_id": s["job_id"], "source_id": s["source"]["id"], "title": s["title"]}
+                    for s in staged
+                ],
+                "change_requests": job.get("change_requests", []),
                 "warnings": job["warnings"],
                 "outdated": [i["concept_id"] for i in items if i["outdated"]],
             }
@@ -957,85 +1545,393 @@ class Jobs:
                 409,
             )
 
-    def resolve(
-        self, project_id, job_id, accept, expected_revisions=None, edited_pages=None, mark_verified=False
-    ):
+    def _accept(self, job, chosen, chosen_retired, proposed, extra, key, verify=()):
+        """Publish accepted pages of a proposal, and the merges among them, against the model's bases.
+
+        Pages in `verify` are also marked verified by the owner, at the revision they are published as.
+        """
+        project_id = job["project_id"]
+        # Links to every page this proposal retired so far, or retires now, point to the kept page.
+        redirects = {**job.get("retired", {}), **chosen_retired}
+        pages = {}
+        # Accepting the model's text keeps it under automatic management; a page the owner
+        # rewrote during review is the owner's writing and is protected like a manual edit.
+        # A page that was already protected stays protected until the owner lifts it.
+        for cid, md in chosen.items():
+            meta, body = okf.parse(md, cid + ".md")
+            current = self._current(project_id, cid)
+            was = current["protected"] if current else False
+            meta.setdefault("mace", {})["protected"] = was or _owner_edited(md, proposed[cid], cid + ".md")
+            body = okf.redirect(cid, body, redirects)
+            if cid in verify:
+                # The owner vouches for the text being accepted, at the revision it is published as.
+                okf.mark_verified(meta, body, now())
+            pages[cid] = okf.render(meta, body)
+        # expected_revisions from the browser is no longer trusted for this: the check uses the
+        # revisions the model worked from, which are never newer than what the browser saw.
+        bases = self._review_bases(job, [*pages, *chosen_retired])
+        self._check_current(project_id, bases)
+        linked_bases = {}
+        if chosen_retired:
+            # Retired pages are removed, and every link to one now points to the page it merged into.
+            for cid in chosen_retired:
+                pages[cid] = None
+            linked, linked_bases = self.store.redirect_links(project_id, chosen_retired, skip=set(pages))
+            pages.update(linked)
+            bases.update(linked_bases)
+        message = (
+            "Accept merge suggestions" if job.get("kind") in MERGE_KINDS else "Accept reviewed ingestion"
+        )
+        self.store.publish(project_id, pages, bases, "human:owner", message, extra=extra, key=key)
+        # A page still waiting for a decision in this proposal whose only change since is that link
+        # redirect keeps its place: its base moves with the redirect, and accepting it redirects too.
+        if "bases" in job:
+            for cid, before in linked_bases.items():
+                if job["bases"].get(cid) == before:
+                    job["bases"][cid] = self._current(project_id, cid)["revision"]
+        job["pages"] = list(
+            dict.fromkeys([*job.get("pages", []), *(cid for cid, md in pages.items() if md is not None)])
+        )
+        job["retired"] = redirects
+        if verify:
+            job["verified"] = list(
+                dict.fromkeys([*job.get("verified", []), *(c for c in chosen if c in verify)])
+            )
+
+    def _finish_review(self, job):
+        accepted = [u for u, d in job["decisions"].items() if d["decision"] == "accepted"]
+        if accepted:
+            outcome = "accepted" if len(accepted) == len(job["decisions"]) else "partial"
+            job.update(state="completed", review_outcome=outcome)
+        else:
+            job.update(state="cancelled", cancel_requested=True, review_outcome="rejected")
+
+    def decide(self, project_id, job_id, decisions):
+        """Accept, reject, or accept an edited version of individual pages of a proposal.
+
+        `decisions` holds {concept_id, decision: "accept" | "reject", markdown?}. A merge is one unit: any
+        of its pages decides it, and only the kept page takes edited text. Accepted units are published
+        together, checked against the revisions the model worked from. The job leaves review once every
+        unit is decided.
+        """
         with self.store.lock(project_id):
             self.store.ensure_writable(project_id)
             job = self.get(project_id, job_id, True)
             if job["state"] != "needs_review":
                 raise MaceError("REVISION_CONFLICT", "Job is not awaiting review.", 409)
-            if not accept:
-                job.update(state="cancelled", cancel_requested=True)
-                self._save(job)
-                return self.get(project_id, job_id)
-            pages, _, extra, retired = self._validate(job, *self._staged(job))
-            proposed = dict(pages)
-            if edited_pages is not None:
-                if set(edited_pages) != set(pages):
-                    raise MaceError("VALIDATION_ERROR", "Review must include the same proposed concept IDs.")
-                pages = dict(edited_pages)
-            # Accepting the model's text keeps it under automatic management; a page the owner
-            # rewrote during review is the owner's writing and is protected like a manual edit.
-            # A page that was already protected stays protected until the owner lifts it.
-            for cid, md in pages.items():
-                meta, body = okf.parse(md, cid + ".md")
-                try:
-                    was = self.store.read_page(project_id, cid)["protected"]
-                except MaceError as exc:
-                    if exc.code != "PAGE_NOT_FOUND":
-                        raise
-                    was = False
-                meta.setdefault("mace", {})["protected"] = was or _owner_edited(
-                    md, proposed[cid], cid + ".md"
+            pages, _, extra, retired = self._validate(job, self._staged(job))
+            units = _units(pages, retired)
+            done = job.get("decisions") or {}
+            chosen = {}
+            for d in decisions:
+                cid = _norm(d["concept_id"])
+                unit = cid if cid in pages else retired.get(cid)
+                if unit is None:
+                    raise MaceError("VALIDATION_ERROR", f"{cid} is not part of this proposal.")
+                if unit in done:
+                    raise MaceError("REVISION_CONFLICT", f"{unit} was already decided.", 409)
+                if d["decision"] not in ("accept", "reject"):
+                    raise MaceError("VALIDATION_ERROR", "A decision is accept or reject.")
+                markdown = d.get("markdown")
+                if markdown is not None and (d["decision"] != "accept" or cid != unit):
+                    raise MaceError(
+                        "VALIDATION_ERROR",
+                        "Only an accepted page's text can be edited; a page retired by a merge has none.",
+                    )
+                earlier = chosen.get(unit)
+                if earlier and (earlier[0] != d["decision"] or (markdown and earlier[1])):
+                    raise MaceError("VALIDATION_ERROR", f"Conflicting decisions for {unit}.")
+                chosen[unit] = (
+                    d["decision"],
+                    markdown if markdown is not None else (earlier or (0, None))[1],
                 )
-                body = okf.redirect(cid, body, retired)
-                if mark_verified:
-                    # The owner vouches for the text being accepted, at the revision it is published as.
-                    okf.mark_verified(meta, body, now())
-                pages[cid] = okf.render(meta, body)
-            # expected_revisions from the browser is no longer trusted for this: the check uses the
-            # revisions the model worked from, which are never newer than what the browser saw.
-            bases = self._review_bases(job, [*pages, *retired])
-            self._check_current(project_id, bases)
-            if retired:
-                # Retired pages are removed, and every link to one now points to the page it merged into.
-                for cid in retired:
-                    pages[cid] = None
-                linked, linked_bases = self.store.redirect_links(project_id, retired, skip=set(pages))
-                pages.update(linked)
-                bases.update(linked_bases)
-            message = (
-                "Accept reviewed reorganisation"
-                if job.get("kind") == "reorganise"
-                else "Accept reviewed ingestion"
-            )
-            self.store.publish(
-                project_id,
-                pages,
-                bases,
-                "human:owner",
-                message,
-                extra=extra,
-                key="job:" + job_id,
-            )
-            job.update(
-                state="completed",
-                pages=[cid for cid, md in pages.items() if md is not None],
-                retired=retired,
-            )
-            if mark_verified:
-                job["verified"] = [cid for cid in proposed if cid in pages]
+            accepted = {
+                u: md if md is not None else pages[u] for u, (d, md) in chosen.items() if d == "accept"
+            }
+            if accepted:
+                chosen_retired = {cid: into for cid, into in retired.items() if into in accepted}
+                verify = {
+                    _norm(d["concept_id"])
+                    for d in decisions
+                    if d["decision"] == "accept" and d.get("mark_verified")
+                } & set(accepted)
+                self._accept(
+                    job,
+                    accepted,
+                    chosen_retired,
+                    pages,
+                    extra,
+                    f"job:{job_id}:review:{uuid.uuid4().hex}",
+                    verify,
+                )
+            for unit, (decision, markdown) in chosen.items():
+                done[unit] = {
+                    "decision": "accepted" if decision == "accept" else "rejected",
+                    "edited": markdown is not None and _owner_edited(markdown, pages[unit], unit + ".md"),
+                    "at": now(),
+                }
+            job["decisions"] = done
+            if all(unit in done for unit in units):
+                self._finish_review(job)
             self._save(job)
-            return self.get(project_id, job_id)
+        self._after(project_id, job_id)
+        return self.get(project_id, job_id)
+
+    def resolve(
+        self, project_id, job_id, accept, expected_revisions=None, edited_pages=None, mark_verified=False
+    ):
+        """Accept or reject every page of a proposal that is not decided yet, in one publication."""
+        with self.store.lock(project_id):
+            self.store.ensure_writable(project_id)
+            job = self.get(project_id, job_id, True)
+            if job["state"] != "needs_review":
+                raise MaceError("REVISION_CONFLICT", "Job is not awaiting review.", 409)
+            pages, _, extra, retired = self._validate(job, self._staged(job))
+            done = job.get("decisions") or {}
+            open_units = [unit for unit in _units(pages, retired) if unit not in done]
+            if not accept:
+                for unit in open_units:
+                    done[unit] = {"decision": "rejected", "edited": False, "at": now()}
+                job["decisions"] = done
+                self._finish_review(job)
+                self._save(job)
+            else:
+                chosen = {unit: pages[unit] for unit in open_units}
+                if edited_pages is not None:
+                    if set(edited_pages) != set(chosen):
+                        raise MaceError(
+                            "VALIDATION_ERROR", "Review must include the same proposed concept IDs."
+                        )
+                    chosen = dict(edited_pages)
+                chosen_retired = {cid: into for cid, into in retired.items() if into in chosen}
+                key = f"job:{job_id}:review:{uuid.uuid4().hex}" if done else "job:" + job_id
+                self._accept(
+                    job, chosen, chosen_retired, pages, extra, key, set(chosen) if mark_verified else ()
+                )
+                for unit in open_units:
+                    done[unit] = {
+                        "decision": "accepted",
+                        "edited": _owner_edited(chosen[unit], pages[unit], unit + ".md"),
+                        "at": now(),
+                    }
+                job["decisions"] = done
+                rejected = any(d["decision"] == "rejected" for d in done.values())
+                job.update(state="completed", review_outcome="partial" if rejected else "accepted")
+                self._save(job)
+        self._after(project_id, job_id)
+        return self.get(project_id, job_id)
+
+    # Whole-project reruns
+
+    def _rerun_targets(self, project_id, scope):
+        if scope == "all":
+            items, cursor = [], None
+            while True:
+                page = self.store.sources(project_id, cursor, 200)
+                items += page["items"]
+                cursor = page["next_cursor"]
+                if not cursor:
+                    break
+            return [{"source_id": s["source_id"], "title": s["title"]} for s in items]
+        # Failed only: the latest failed job of each source that has not run successfully since.
+        with self.store.sql() as db:
+            rows = [
+                json.loads(r["data"])
+                for r in db.execute(
+                    "SELECT data FROM jobs WHERE project=? ORDER BY rowid DESC", (project_id,)
+                )
+            ]
+        targets, seen = [], set()
+        for job in rows:
+            if job.get("kind") in MERGE_KINDS:
+                continue
+            key = job.get("source_id") or job.get("replacement_source_id") or job.get("origin") or job["id"]
+            if job["state"] == "failed" and key not in seen:
+                targets.append(
+                    {"job_id": job["id"], "source_id": job.get("source_id"), "title": job["title"]}
+                )
+            if job["state"] != "cancelled":
+                seen.add(key)
+        return list(reversed(targets))
+
+    def _target_bytes(self, project_id, target):
+        """Extracted text bytes of a rerun target, and whether that number is exact."""
+        if target.get("job_id"):
+            stage = self.store.project_dir(project_id) / "staging" / target["job_id"]
+            exact = self._staged_bytes({"project_id": project_id, "id": target["job_id"]})
+            if exact is not None:
+                return exact, True
+            if (stage / "input.bin").exists():
+                return (stage / "input.bin").stat().st_size, False
+            return 0, False
+        _, _, text, _ = self._latest_capture(project_id, target["source_id"])
+        return token_count(json.dumps(text, ensure_ascii=False)), True
+
+    def estimate_rerun(self, project_id, scope="all", model=None):
+        """What synthesizing the project's sources again would send, without starting anything."""
+        if scope not in ("all", "failed"):
+            raise MaceError("VALIDATION_ERROR", "Scope must be all or failed.")
+        model = _check_model(model)
+        with self.store.lock(project_id):
+            self.store.project(project_id)
+            with _using(model):
+                settings = (
+                    self.provider.credentials.settings() if hasattr(self.provider, "credentials") else None
+                )
+                limit = self.source_limit()
+                map_size = token_count(self.store.wiki_map(project_id))
+                selects = len(self.store.wiki_map(project_id)) > 4 and hasattr(self.provider, "select_pages")
+                items, too_large = [], []
+                for target in self._rerun_targets(project_id, scope):
+                    size, exact = self._target_bytes(project_id, target)
+                    if exact and size > limit:
+                        too_large.append({**target, "source_bytes": size, "limit": limit})
+                        continue
+                    map_bytes, context_bytes = self._budgets(size)
+                    wiki = min(map_size, map_bytes)
+                    synthesis = token_count(INSTRUCTIONS) + ENVELOPE_BYTES + size + wiki + context_bytes
+                    selection = (
+                        token_count(SELECT_INSTRUCTIONS) + ENVELOPE_BYTES + min(size, 24_000) + wiki
+                        if selects
+                        else 0
+                    )
+                    items.append(
+                        {
+                            **target,
+                            "source_bytes": size,
+                            "size_known": exact,
+                            "model_calls": 1 + bool(selects),
+                            "input_bytes": synthesis + selection,
+                        }
+                    )
+        calls = sum(i["model_calls"] for i in items)
+        input_bytes = sum(i["input_bytes"] for i in items)
+        return {
+            "project_id": project_id,
+            "scope": scope,
+            "provider": settings["provider"] if settings else None,
+            "model": settings["model"] if settings else model,
+            "sources": len(items),
+            "model_calls": calls,
+            "input_bytes": input_bytes,
+            "approx_input_tokens": -(-input_bytes // 4),
+            "max_output_tokens": calls * settings["output_budget"] if settings else None,
+            "input_budget": settings["input_budget"] if settings else None,
+            "source_limit": limit,
+            "too_large": too_large,
+            "items": items,
+            "note": (
+                "Input is counted in byte-v1 tokens (UTF-8 bytes), never fewer than the model's tokens; "
+                "approx_input_tokens assumes about four bytes per model token. Existing pages are counted at "
+                "the full context budget, so real use is usually lower. Sources that are too large are left "
+                "out: they would fail before any call. A proposal that waits behind another review is "
+                "synthesized again, which costs another call."
+            ),
+        }
+
+    def start_rerun(self, project_id, actor, scope="all", model=None):
+        """Queue one batch that synthesizes the estimated sources again."""
+        estimate = self.estimate_rerun(project_id, scope, model)
+        model = _check_model(model)
+        batch_id = str(uuid.uuid4())
+        job_ids = []
+        for item in estimate["items"]:
+            if item.get("job_id"):
+                job = self.retry(project_id, item["job_id"], model=model, batch_id=batch_id)
+            else:
+                job = self.enqueue_source(
+                    project_id, actor, item["source_id"], "rerun", model=model, batch_id=batch_id
+                )
+            job_ids.append(job["id"])
+        batch = {
+            "id": batch_id,
+            "project_id": project_id,
+            "actor": actor,
+            "scope": scope,
+            "model": estimate["model"],
+            "created_at": now(),
+            "cancelled_at": None,
+            "job_ids": job_ids,
+            "skipped": estimate["too_large"],
+            "estimate": {
+                k: estimate[k] for k in ("sources", "model_calls", "input_bytes", "approx_input_tokens")
+            },
+        }
+        with self.store.sql() as db:
+            db.execute("INSERT INTO batches VALUES (?,?,?)", (batch_id, project_id, dumps(batch)))
+        return self.get_batch(project_id, batch_id)
+
+    def get_batch(self, project_id, batch_id):
+        self.store.project(project_id)
+        with self.store.sql() as db:
+            row = db.execute(
+                "SELECT data FROM batches WHERE project=? AND id=?", (project_id, batch_id)
+            ).fetchone()
+            if not row:
+                raise MaceError("JOB_NOT_FOUND", "Batch not found in this project.", 404)
+            batch = json.loads(row["data"])
+            states = {
+                r["id"]: r["state"]
+                for r in db.execute("SELECT id,state FROM jobs WHERE project=?", (project_id,))
+            }
+        counts = dict.fromkeys(
+            ("queued", "running", "waiting", "in_review", "done", "failed", "cancelled"), 0
+        )
+        names = {"needs_review": "in_review", "completed": "done"}
+        for jid in batch["job_ids"]:
+            state = states.get(jid, "cancelled")
+            counts["running" if state in ACTIVE else names.get(state, state)] += 1
+        active = counts["queued"] + counts["running"] + counts["waiting"]
+        state = "running" if active else ("cancelled" if batch["cancelled_at"] else "finished")
+        return {
+            **batch,
+            "state": state,
+            "progress": {
+                "total": len(batch["job_ids"]),
+                **counts,
+                "finished": len(batch["job_ids"]) - active,
+            },
+        }
+
+    def list_batches(self, project_id):
+        self.store.project(project_id)
+        with self.store.sql() as db:
+            ids = [
+                r["id"]
+                for r in db.execute(
+                    "SELECT id FROM batches WHERE project=? ORDER BY rowid DESC LIMIT 50", (project_id,)
+                )
+            ]
+        return {"project_id": project_id, "items": [self.get_batch(project_id, i) for i in ids]}
+
+    def cancel_batch(self, project_id, batch_id):
+        """Cancel every job of a batch that has not finished; proposals already in review stay."""
+        batch = self.get_batch(project_id, batch_id)
+        for jid in batch["job_ids"]:
+            try:
+                if self.get(project_id, jid)["state"] in ("queued", "waiting", *ACTIVE):
+                    self.cancel(project_id, jid)
+            except MaceError as exc:
+                if exc.code not in ("REVISION_CONFLICT", "JOB_NOT_FOUND"):
+                    raise
+        with self.store.sql() as db:
+            batch = json.loads(
+                db.execute("SELECT data FROM batches WHERE id=?", (batch_id,)).fetchone()["data"]
+            )
+            batch["cancelled_at"] = now()
+            db.execute("UPDATE batches SET data=? WHERE id=?", (dumps(batch), batch_id))
+        return self.get_batch(project_id, batch_id)
 
     async def worker(self):
         with self.store.sql() as db:
             interrupted = [
                 json.loads(r["data"])
                 for r in db.execute(
-                    "SELECT data FROM jobs WHERE state NOT IN ('completed','cancelled','failed','needs_review','queued')"
+                    f"SELECT data FROM jobs WHERE state NOT IN ({','.join('?' * len(RESTING))})", RESTING
                 )
+            ]
+            waiting = [
+                r["project"] for r in db.execute("SELECT DISTINCT project FROM jobs WHERE state='waiting'")
             ]
         for job in interrupted:
             stage = self.store.project_dir(job["project_id"]) / "staging" / job["id"]
@@ -1050,6 +1946,12 @@ class Jobs:
             else:
                 job["state"] = "queued"
             self._save(job)
+        for project_id in waiting:
+            # A review resolved while the service was stopped, or by an earlier version, releases jobs here.
+            try:
+                await asyncio.to_thread(self._wake, project_id)
+            except MaceError:
+                log.warning("Could not check waiting jobs in project %s", project_id)
         try:
             while not self.stop.is_set():
                 for jid, (_pid, task) in list(self.tasks.items()):

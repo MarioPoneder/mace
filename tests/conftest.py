@@ -26,14 +26,20 @@ def project(store):
 
 
 @pytest.fixture
-def client(tmp_path):
+def paired(tmp_path):
+    """A paired browser client and its app, whose jobs the test runs itself."""
     app = create_app(tmp_path / "app", start_workers=False)
     with TestClient(app, base_url="http://127.0.0.1:7820") as c:
         c.headers["Origin"] = "http://127.0.0.1:7820"
         paired = c.post("/api/pair", json={"code": app.state.credentials.pairing_code})
         assert paired.status_code == 200, paired.text
         c.headers["X-Mace-CSRF"] = paired.json()["csrf"]
-        yield c
+        yield c, app
+
+
+@pytest.fixture
+def client(paired):
+    return paired[0]
 
 
 @pytest.fixture

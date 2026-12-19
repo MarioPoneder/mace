@@ -25,6 +25,8 @@ class Principal:
 
 
 principal_context = ContextVar("mace_principal", default=None)
+# A job or estimate that runs with another model of the selected provider than the saved one.
+model_override = ContextVar("mace_model_override", default=None)
 OWNER = Principal("owner", "human:owner", True, True)
 BROWSER_SESSION_SECONDS = 365 * 86400
 MAX_SCOPE_PROJECTS = 200
@@ -254,6 +256,8 @@ class Credentials:
 
     def settings(self, raw=False):
         values = self._stored()
+        if model_override.get():
+            values["model"] = model_override.get()
         limits = budgets.model_limits(values["provider"], values["model"])
         custom_output, custom_input = values["output_budget"], values["input_budget"]
         output = min(custom_output, limits.output_ceiling()) if custom_output else limits.automatic_output

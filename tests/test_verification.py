@@ -259,6 +259,19 @@ async def test_accept_and_mark_as_verified(client):
     assert rejected.json()["state"] == "cancelled"
     assert read(client, url, "concepts/deployment")["verification"] == "verified"
 
+    # Deciding page by page takes the flag per decision.
+    job, after = await held("d.txt", b"Run smoke tests.")
+    decided = client.post(
+        f"{url}/jobs/{job}/review/pages",
+        json={
+            "decisions": [{"concept_id": "concepts/deployment", "decision": "accept", "mark_verified": True}]
+        },
+    )
+    assert decided.status_code == 200, decided.text
+    assert decided.json()["verified"] == ["concepts/deployment"]
+    page = read(client, url, "concepts/deployment")
+    assert page["verification"] == "verified" and page["protected"] is False
+
 
 @pytest.fixture
 def mcp(client):
