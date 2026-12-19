@@ -33,6 +33,10 @@ import { PageHistory } from "./PageHistory";
 import { ProjectScope, scopeSummary } from "./ProjectScope";
 import { Vault } from "./Vault";
 import { VaultApproval } from "./VaultApproval";
+import { Combobox } from "./Combobox";
+import { applyTheme, saveTheme, savedTheme, type Theme } from "./theme";
+
+applyTheme();
 
 type Project = {
   id: string;
@@ -62,11 +66,17 @@ type View = "projects" | "wiki" | "ingest" | "sources" | "settings" | "vault";
 type Provider = "openai" | "anthropic" | "local";
 const providers: Record<
   Provider,
-  { label: string; privacy: string; models: { id: string; label: string }[] }
+  {
+    label: string;
+    summary: string;
+    privacy: string;
+    models: { id: string; label: string }[];
+  }
 > = {
   // Responses API + Structured Outputs support checked against OpenAI docs, 2026-10-23.
   openai: {
     label: "OpenAI",
+    summary: "Hosted · billed per token",
     privacy:
       "Source text and relevant project excerpts are sent to OpenAI during ingestion.",
     models: [
@@ -78,6 +88,7 @@ const providers: Record<
   // Structured outputs support checked against Claude API docs, 2026-12-19.
   anthropic: {
     label: "Anthropic (Claude)",
+    summary: "Hosted · billed per token",
     privacy:
       "Source text and relevant project excerpts are sent to Anthropic during ingestion.",
     models: [
@@ -89,6 +100,7 @@ const providers: Record<
   },
   local: {
     label: "Local server (LM Studio, Ollama, llama.cpp)",
+    summary: "Runs on your computer · no cost per token",
     privacy:
       "Source text and relevant project excerpts are sent to the server at the URL below. On this computer, nothing leaves it.",
     models: [],
@@ -125,6 +137,7 @@ function App() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [theme, setTheme] = useState<Theme>(savedTheme);
   const [query, setQuery] = useState("");
   const [filterType, setFilterType] = useState("");
   const [filterTag, setFilterTag] = useState("");
@@ -822,7 +835,14 @@ function App() {
           onClick={() => navigate("projects")}
         >
           <img
-            className="brand-logo"
+            className="brand-logo on-light"
+            src="/assets-ui/brand/mace-logo.svg"
+            alt=""
+            width="164"
+            height="41"
+          />
+          <img
+            className="brand-logo on-dark"
             src="/assets-ui/brand/mace-logo-light.svg"
             alt=""
             width="164"
@@ -839,27 +859,36 @@ function App() {
           <span className="nav-count">{projects.length}</span>
         </button>
         <div className="nav-heading">WORKSPACE</div>
-        <label className="sr-only" htmlFor="project-select">
-          Active project
-        </label>
-        <select
-          id="project-select"
+        <Combobox
+          className="project-switcher"
+          label="Active project"
           value={project?.id || ""}
-          onChange={(e) => {
-            const p = projects.find((p) => p.id === e.target.value);
+          placeholder="Select a project"
+          searchPlaceholder="Find a project…"
+          searchable={projects.length > 4}
+          disabled={busy}
+          options={projects.map((p) => ({
+            value: p.id,
+            label: p.name,
+            description: p.archived ? "Archived" : undefined,
+            leading: (
+              <span className="project-initial" aria-hidden="true">
+                {p.name.trim().charAt(0).toUpperCase() || "?"}
+              </span>
+            ),
+          }))}
+          onChange={(id) => {
+            const p = projects.find((p) => p.id === id);
             if (p) void run(() => selectProject(p));
           }}
-        >
-          <option value="" disabled>
-            Select a project
-          </option>
-          {projects.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-              {p.archived ? " (archived)" : ""}
-            </option>
-          ))}
-        </select>
+          actions={[
+            {
+              label: "All projects",
+              icon: <Folder size={15} strokeWidth={1.75} />,
+              run: () => navigate("projects"),
+            },
+          ]}
+        />
         {(["wiki", "ingest", "sources"] as View[]).map((v, i) => (
           <button
             key={v}
@@ -1872,6 +1901,23 @@ function App() {
                   project context.
                 </p>
               </div>
+              <div className="field theme-field">
+                <span className="field-label">Appearance</span>
+                <Combobox
+                  label="Appearance"
+                  value={theme}
+                  searchable={false}
+                  options={[
+                    { value: "system", label: "Match this computer" },
+                    { value: "light", label: "Light" },
+                    { value: "dark", label: "Dark" },
+                  ]}
+                  onChange={(value) => {
+                    setTheme(value as Theme);
+                    saveTheme(value as Theme);
+                  }}
+                />
+              </div>
             </div>
             {settings && (
               <form
@@ -1911,13 +1957,22 @@ function App() {
                         : "No key saved"}
                   </span>
                 </div>
-                <label>
-                  Provider
-                  <select
+                <div className="field">
+                  <span className="field-label">Provider</span>
+                  <Combobox
+                    label="Provider"
                     value={settings.provider}
                     disabled={busy}
-                    onChange={(e) => {
-                      const provider = e.target.value as Provider;
+                    searchable={false}
+                    options={(Object.keys(providers) as Provider[]).map(
+                      (id) => ({
+                        value: id,
+                        label: providers[id].label,
+                        description: providers[id].summary,
+                      }),
+                    )}
+                    onChange={(value) => {
+                      const provider = value as Provider;
                       void run(async () => {
                         // Keys and models belong to one provider: switch on the server so
                         // the key status and model list match the selection.
@@ -1933,14 +1988,8 @@ function App() {
                         );
                       });
                     }}
-                  >
-                    {(Object.keys(providers) as Provider[]).map((id) => (
-                      <option key={id} value={id}>
-                        {providers[id].label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                  />
+                </div>
                 <p>
                   {providers[settings.provider as Provider].privacy} Reading,
                   search, and manual editing work without a provider.
@@ -1991,11 +2040,14 @@ function App() {
                     computer.
                   </p>
                 )}
-                <label>
-                  Synthesis model
+                <div className="field">
+                  <span className="field-label" id="synthesis-model-label">
+                    Synthesis model
+                  </span>
                   {settings.provider === "local" ? (
                     <input
                       list="local-models"
+                      aria-labelledby="synthesis-model-label"
                       value={settings.model}
                       onChange={(e) =>
                         setSettings({ ...settings, model: e.target.value })
@@ -2004,32 +2056,37 @@ function App() {
                       aria-describedby="synthesis-model-help"
                     />
                   ) : (
-                    <select
+                    <Combobox
+                      label="Synthesis model"
                       value={settings.model}
-                      onChange={(e) =>
-                        setSettings({ ...settings, model: e.target.value })
-                      }
-                      aria-describedby="synthesis-model-help"
-                    >
-                      <option value="">Choose a synthesis model</option>
-                      {settings.model &&
+                      placeholder="Choose a synthesis model"
+                      searchPlaceholder="Find a model…"
+                      searchable
+                      options={[
+                        ...(settings.model &&
                         !providers[settings.provider as Provider].models.some(
                           (model) => model.id === settings.model,
-                        ) && (
-                          <option value={settings.model}>
-                            {settings.model} (saved model)
-                          </option>
-                        )}
-                      {providers[settings.provider as Provider].models.map(
-                        (model) => (
-                          <option key={model.id} value={model.id}>
-                            {model.label}
-                          </option>
+                        )
+                          ? [
+                              {
+                                value: settings.model,
+                                label: settings.model,
+                                description: "Saved model",
+                              },
+                            ]
+                          : []),
+                        ...providers[settings.provider as Provider].models.map(
+                          (model) => ({
+                            value: model.id,
+                            label: model.label,
+                            meta: model.id,
+                          }),
                         ),
-                      )}
-                    </select>
+                      ]}
+                      onChange={(model) => setSettings({ ...settings, model })}
+                    />
                   )}
-                </label>
+                </div>
                 {settings.provider === "local" && (
                   <>
                     <datalist id="local-models">
