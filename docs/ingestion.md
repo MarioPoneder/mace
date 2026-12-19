@@ -10,7 +10,7 @@ pipeline. Vault imports can optionally reuse PDF/OCR converters and the configur
 
 ## Choose a workflow
 
-| What you have | Browser workflow | MCP workflow | Uses MACE's OpenAI key? |
+| What you have | Browser workflow | MCP workflow | Uses MACE's synthesis provider? |
 | --- | --- | --- | --- |
 | Local documents or images | Project → Add knowledge → choose/drop files | No binary-file upload tool; upload in the UI or have your agent extract text and call `ingest_text` | Yes, for synthesis |
 | Public web page or downloadable document | Add knowledge → Capture public URLs | `ingest_url` | Yes, for synthesis |
@@ -19,7 +19,17 @@ pipeline. Vault imports can optionally reuse PDF/OCR converters and the configur
 | Confidential document | Vault → extract/review fields → encrypt/save, or manual import | `request_vault_import` with fields extracted by the calling agent; owner approval required | Optional for web field extraction; no extra MACE model call for agent imports |
 | Existing OKF or full MACE project ZIP | All projects → Import bundle | No project-import tool | No |
 
-The synthesis dropdown selects the model used by **MACE**, independently of the connected agent's model. Source ingestion requires MACE's OpenAI API key and model. In **Settings & agents**, choose a model, save settings, then use **Test saved connection**; the test makes a small billable call. The dropdown is a curated list, not a live account-access check. Existing saved model IDs remain selectable even if they are outside the list. See the official model pages for [GPT-5.6 Terra](https://developers.openai.com/api/docs/models/gpt-5.6-terra), [GPT-5.4 Mini](https://developers.openai.com/api/docs/models/gpt-5.4-mini), and [GPT-6 Astra](https://developers.openai.com/api/docs/models/gpt-6-astra).
+Synthesis uses the model chosen for **MACE**, independently of the connected agent's model. In **Settings & agents**, choose a provider and model, save settings, then use **Test saved connection**. With a hosted provider, the test makes a small billable call. Each provider keeps its own saved key, and switching provider clears the selected model, since model IDs belong to one provider.
+
+| Provider | Credentials | Models |
+| --- | --- | --- |
+| OpenAI | API key in Settings, or `OPENAI_API_KEY` | Curated list: [GPT-5.6 Terra](https://developers.openai.com/api/docs/models/gpt-5.6-terra), [GPT-5.4 Mini](https://developers.openai.com/api/docs/models/gpt-5.4-mini), [GPT-6 Astra](https://developers.openai.com/api/docs/models/gpt-6-astra) |
+| Anthropic (Claude) | API key in Settings, `ANTHROPIC_API_KEY`, or with neither, the sign-in from `ant auth login` on the computer that runs MACE | Curated list: Claude Opus 5.5 (recommended), Claude Sonnet 5.5, Claude Haiku 5.5, Claude Fable 5.2 |
+| Local server | Server URL (LM Studio `http://127.0.0.1:1234/v1`, Ollama `http://127.0.0.1:11434/v1`); key optional | Any model the server lists: **Load models from saved server** |
+
+The curated lists are not a live account-access check. Existing saved model IDs remain selectable even if they are outside the list. A local server must speak the OpenAI Chat Completions API with JSON-schema `response_format`, which LM Studio, Ollama, llama.cpp server, and vLLM do. Load a model whose context length fits the input budget: the default budget of 100,000 byte-v1 tokens is roughly 25,000–35,000 model tokens, so lower the budget for a model with a smaller context. Smaller local models follow the citation rules less reliably; review their proposals closely.
+
+For Claude models that support it, MACE turns on Anthropic's server-side refusal fallback, so a request one model declines for policy reasons is retried on another model in the same call.
 
 ## Ingest through the browser
 
@@ -62,15 +72,15 @@ Reuse the same idempotency key only when retrying the same submission. Reusing i
 
 MCP ingestion does not read a local file path from the caller's machine. For PDFs, Office files, or images, the UI preserves the original binary capture. If an agent extracts a file itself and submits `ingest_text`, MACE preserves that supplied text as the capture, not the original file. Include the original source name or URL in the submitted text when useful for provenance.
 
-## What runs locally and what goes to OpenAI
+## What runs locally and what goes to the provider
 
-MACE fetches public URLs and extracts documents locally. It then sends the extracted text and relevant existing project excerpts to OpenAI using the API key and model configured in MACE. MACE validates the response and either publishes it or requests review. Sources and generated concepts become available together after validation; rejected, failed, or cancelled work leaves published knowledge unchanged.
+MACE fetches public URLs and extracts documents locally. It then sends the extracted text and relevant existing project excerpts to the provider and model configured in MACE: OpenAI (with `store: false`), Anthropic (under Anthropic's API data-retention policy), or the local server URL. With a local server on the same computer, source text does not leave it. MACE validates the response and either publishes it or requests review. Sources and generated concepts become available together after validation; rejected, failed, or cancelled work leaves published knowledge unchanged.
 
 The calling agent may separately spend tokens reading or preparing a source. Its OAuth grant or manual MCP token grants access but does not pay for MACE's synthesis. Search, reading, context retrieval, direct page writes, and bundle imports do not invoke MACE's synthesis provider.
 
 ## Let the agent write finished pages
 
-An agent can synthesize knowledge using its own model, then call `create_page` or `update_page`. MACE stores and validates the supplied Markdown without a second OpenAI synthesis call. Agent-authored pages must include source provenance in OKF frontmatter, for example:
+An agent can synthesize knowledge using its own model, then call `create_page` or `update_page`. MACE stores and validates the supplied Markdown without a second synthesis call. Agent-authored pages must include source provenance in OKF frontmatter, for example:
 
 ```markdown
 ---

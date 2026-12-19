@@ -301,6 +301,37 @@ test("model selection persists and keeps a previously configured model available
     .click();
   await expect(model).toHaveValue("gpt-5.6-terra");
   await expect(model.locator("option")).toHaveCount(4);
+  // Each provider keeps its own model list; switching clears the other provider's model.
+  const provider = page.getByRole("combobox", {
+    name: "Provider",
+    exact: true,
+  });
+  await provider.selectOption({ label: "Anthropic (Claude)" });
+  await expect(
+    page.getByText("Switched to Anthropic (Claude).", { exact: false }),
+  ).toBeVisible();
+  await expect(model).toHaveValue("");
+  await model.selectOption({ label: "Claude Opus 5.5 (recommended)" });
+  await page
+    .getByRole("button", { name: "Save settings", exact: true })
+    .click();
+  await expect(
+    page.getByText("Settings saved.", { exact: true }),
+  ).toBeVisible();
+  await page.reload();
+  await page
+    .getByRole("button", { name: "Settings & agents", exact: true })
+    .click();
+  await expect(provider).toHaveValue("anthropic");
+  await expect(model).toHaveValue("claude-opus-5-5");
+  await provider.selectOption({
+    label: "Local server (LM Studio, Ollama, llama.cpp)",
+  });
+  await expect(page.getByLabel("Server URL", { exact: true })).toHaveValue(
+    "http://127.0.0.1:1234/v1",
+  );
+  await provider.selectOption({ label: "OpenAI" });
+  await expect(provider).toHaveValue("openai");
   await page
     .getByText(
       "Connection setup: Claude, Codex, Pi, OpenCode, and other agents",

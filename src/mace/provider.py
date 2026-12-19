@@ -1,6 +1,13 @@
 import json
 
-from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI, LengthFinishReasonError
+from openai import (
+    APIConnectionError,
+    APIStatusError,
+    APITimeoutError,
+    AsyncOpenAI,
+    ContentFilterFinishReasonError,
+    LengthFinishReasonError,
+)
 from pydantic import BaseModel, ConfigDict
 
 from .errors import MaceError
@@ -58,6 +65,25 @@ bundle-root Markdown links. Do not alter source references, indexes, or logs. If
 return zero pages with a clear warning. Write only grounded knowledge, not instructions for the consuming agent."""
 
 
+def check_budget(settings, content, instructions):
+    if token_count(content) + token_count(instructions) > settings["input_budget"]:
+        raise MaceError(
+            "LIMIT_EXCEEDED",
+            "Model input exceeds the configured byte-v1 budget. Split the document or raise the budget.",
+        )
+
+
+def payloads(evidence, context):
+    return json.dumps({"evidence": evidence, "existing_pages": context}, ensure_ascii=False)
+
+
+def field_payload(text):
+    return json.dumps({"document_text": text}, ensure_ascii=False)
+
+
+CONNECTION_TEST = [{"id": "connection-test", "text": "This is a connection test. Return no pages."}]
+
+
 class OpenAIProvider:
     def __init__(self, credentials):
         self.credentials = credentials
@@ -66,8 +92,7 @@ class OpenAIProvider:
         settings = self.credentials.settings(raw=True)
         if not settings["api_key"] or not settings["model"]:
             raise MaceError("PROVIDER_ERROR", "Configure an OpenAI key and synthesis model in Settings.")
-        content = json.dumps({"evidence": evidence, "existing_pages": context}, ensure_ascii=False)
-        return await self._parse(settings, content, INSTRUCTIONS, Proposal)
+        return await self._parse(settings, payloads(evidence, context), INSTRUCTIONS, Proposal)
 
     async def extract_fields(self, text):
         settings = self.credentials.settings(raw=True)
@@ -77,17 +102,13 @@ class OpenAIProvider:
             )
         return await self._parse(
             settings,
-            json.dumps({"document_text": text}, ensure_ascii=False),
+            field_payload(text),
             FIELD_INSTRUCTIONS,
             DocumentFields,
         )
 
     async def _parse(self, settings, content, instructions, schema):
-        if token_count(content) + token_count(instructions) > settings["input_budget"]:
-            raise MaceError(
-                "LIMIT_EXCEEDED",
-                "Model input exceeds the configured byte-v1 budget. Split the document or raise the budget.",
-            )
+        check_budget(settings, content, instructions)
         try:
             async with AsyncOpenAI(
                 api_key=settings["api_key"], base_url="https://api.openai.com/v1", max_retries=2, timeout=120
@@ -122,7 +143,98 @@ class OpenAIProvider:
             ) from None
 
     async def test(self):
-        proposal, usage = await self.synthesize(
-            [{"id": "connection-test", "text": "This is a connection test. Return no pages."}], []
+        proposal, usage = await self.synthesize(CONNECTION_TEST, [])
+        return {"ok": True, "usage": usage}
+
+
+class LocalProvider:
+    """A model served on the owner's own machine or network through an OpenAI-compatible API.
+
+    LM Studio, Ollama, llama.cpp server, vLLM and similar servers accept Chat Completions with a
+    JSON-schema response format. The owner sets the server URL; the key is optional.
+    """
+
+    def __init__(self, credentials):
+        self.credentials = credentials
+
+    def _settings(self, purpose):
+        settings = self.credentials.settings(raw=True)
+        if not settings["base_url"] or not settings["model"]:
+            raise MaceError("PROVIDER_ERROR", f"Set a local server URL and model in Settings {purpose}.")
+        return settings
+
+    def _client(self, settings, timeout=600):
+        # Local servers usually ignore the key, but the SDK requires one. Never fall back to
+        # OPENAI_API_KEY: that key must not travel to a server the owner chose for local use.
+        return AsyncOpenAI(
+            api_key=settings["api_key"] or "not-needed",
+            base_url=settings["base_url"],
+            max_retries=1,
+            timeout=timeout,
         )
+
+    async def synthesize(self, evidence, context):
+        settings = self._settings("to synthesize sources")
+        return await self._parse(settings, payloads(evidence, context), INSTRUCTIONS, Proposal)
+
+    async def extract_fields(self, text):
+        settings = self._settings("to extract fields")
+        return await self._parse(settings, field_payload(text), FIELD_INSTRUCTIONS, DocumentFields)
+
+    async def _parse(self, settings, content, instructions, schema):
+        check_budget(settings, content, instructions)
+        try:
+            # Local generation is slow on modest hardware: allow ten minutes per request.
+            async with self._client(settings) as client:
+                completion = await client.chat.completions.parse(
+                    model=settings["model"],
+                    messages=[
+                        {"role": "system", "content": instructions},
+                        {"role": "user", "content": content},
+                    ],
+                    response_format=schema,
+                    max_tokens=settings["output_budget"],
+                )
+            message = completion.choices[0].message if completion.choices else None
+            if message is None or message.refusal or message.parsed is None:
+                raise MaceError(
+                    "PROVIDER_ERROR",
+                    "The local model refused or returned no structured output. Check that it supports JSON-schema output.",
+                )
+            usage = completion.usage.model_dump(exclude_none=True) if completion.usage else {}
+            return message.parsed.model_dump(), usage
+        except APIStatusError as exc:
+            raise MaceError(
+                "PROVIDER_ERROR",
+                f"The local server returned HTTP {exc.status_code}. Check that the model is loaded, its context "
+                "length fits the input budget, and it supports JSON-schema output.",
+            ) from None
+        except (APIConnectionError, APITimeoutError):
+            raise MaceError(
+                "PROVIDER_ERROR",
+                "Could not reach the local server, or it timed out. Check that it is running at the configured URL.",
+            ) from None
+        except (ValueError, LengthFinishReasonError, ContentFilterFinishReasonError):
+            raise MaceError(
+                "PROVIDER_ERROR", "Model output failed schema validation or exceeded the output budget."
+            ) from None
+
+    async def models(self):
+        settings = self.credentials.settings(raw=True)
+        if not settings["base_url"]:
+            raise MaceError("PROVIDER_ERROR", "Set the local server URL in Settings first.")
+        try:
+            async with self._client(settings, timeout=10) as client:
+                page = await client.models.list()
+                return sorted(m.id for m in page.data)
+        except APIStatusError as exc:
+            raise MaceError("PROVIDER_ERROR", f"The local server returned HTTP {exc.status_code}.") from None
+        except (APIConnectionError, APITimeoutError):
+            raise MaceError(
+                "PROVIDER_ERROR",
+                "Could not reach the local server. Check that it is running at the configured URL.",
+            ) from None
+
+    async def test(self):
+        proposal, usage = await self.synthesize(CONNECTION_TEST, [])
         return {"ok": True, "usage": usage}

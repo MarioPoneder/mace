@@ -58,12 +58,41 @@ type Page = {
   protected: boolean;
 };
 type View = "projects" | "wiki" | "ingest" | "sources" | "settings" | "vault";
-// Responses API + Structured Outputs support checked against OpenAI docs, 2026-10-23.
-const synthesisModels = [
-  { id: "gpt-5.6-terra", label: "GPT-5.6 Terra (recommended)" },
-  { id: "gpt-5.4-mini", label: "GPT-5.4 Mini (lower cost)" },
-  { id: "gpt-6-astra", label: "GPT-6 Astra" },
-];
+type Provider = "openai" | "anthropic" | "local";
+const providers: Record<
+  Provider,
+  { label: string; privacy: string; models: { id: string; label: string }[] }
+> = {
+  // Responses API + Structured Outputs support checked against OpenAI docs, 2026-10-23.
+  openai: {
+    label: "OpenAI",
+    privacy:
+      "Source text and relevant project excerpts are sent to OpenAI during ingestion.",
+    models: [
+      { id: "gpt-5.6-terra", label: "GPT-5.6 Terra (recommended)" },
+      { id: "gpt-5.4-mini", label: "GPT-5.4 Mini (lower cost)" },
+      { id: "gpt-6-astra", label: "GPT-6 Astra" },
+    ],
+  },
+  // Structured outputs support checked against Claude API docs, 2026-12-19.
+  anthropic: {
+    label: "Anthropic (Claude)",
+    privacy:
+      "Source text and relevant project excerpts are sent to Anthropic during ingestion.",
+    models: [
+      { id: "claude-opus-5-5", label: "Claude Opus 5.5 (recommended)" },
+      { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5 (lower cost)" },
+      { id: "claude-haiku-5-5", label: "Claude Haiku 5.5 (lowest cost)" },
+      { id: "claude-fable-5-2", label: "Claude Fable 5.2 (most capable)" },
+    ],
+  },
+  local: {
+    label: "Local server (LM Studio, Ollama, llama.cpp)",
+    privacy:
+      "Source text and relevant project excerpts are sent to the server at the URL below. On this computer, nothing leaves it.",
+    models: [],
+  },
+};
 const fmtDate = (v: string) =>
   new Date(v).toLocaleString(undefined, {
     dateStyle: "medium",
@@ -114,6 +143,7 @@ function App() {
   const [diagnostics, setDiagnostics] = useState<any[]>([]);
   const [settings, setSettings] = useState<any | null>(null);
   const [apiKey, setApiKey] = useState("");
+  const [localModels, setLocalModels] = useState<string[]>([]);
   const [clients, setClients] = useState<any[]>([]);
   const [clientLabel, setClientLabel] = useState("");
   const [writable, setWritable] = useState(false);
@@ -970,8 +1000,8 @@ function App() {
                   <Plus size={16} /> Create your first project
                 </button>
                 <p className="small muted">
-                  Write and browse locally. Connect OpenAI when you're ready to
-                  synthesize sources.
+                  Write and browse locally. Connect OpenAI, Claude, or a local
+                  model when you're ready to synthesize sources.
                 </p>
               </div>
             ) : (
@@ -1384,8 +1414,8 @@ function App() {
               <ShieldCheck size={18} />
               <span>
                 Ingestion sends extracted source content and relevant project
-                excerpts to OpenAI using your configured key. Browsing and
-                manual editing stay local.
+                excerpts to the synthesis provider chosen in Settings. Browsing
+                and manual editing stay local.
               </span>
             </div>
             <details className="panel connection-guide">
@@ -1754,6 +1784,9 @@ function App() {
                     setSettings(
                       await api("/settings", "PUT", {
                         model: settings.model,
+                        ...(settings.provider === "local"
+                          ? { base_url: settings.base_url }
+                          : {}),
                         input_budget: Number(settings.input_budget),
                         output_budget: Number(settings.output_budget),
                         ...(apiKey ? { api_key: apiKey } : {}),
@@ -1766,26 +1799,81 @@ function App() {
               >
                 <div className="section-heading">
                   <h2>
-                    <Sparkles size={20} /> OpenAI synthesis
+                    <Sparkles size={20} /> Synthesis provider
                   </h2>
                   <span className="pill">
                     {settings.key_configured
                       ? "Key configured · …" + settings.key_suffix
-                      : "No key configured"}
+                      : settings.provider === "openai"
+                        ? "No key configured"
+                        : "No key saved"}
                   </span>
                 </div>
+                <label>
+                  Provider
+                  <select
+                    value={settings.provider}
+                    disabled={busy}
+                    onChange={(e) => {
+                      const provider = e.target.value as Provider;
+                      void run(async () => {
+                        // Keys and models belong to one provider: switch on the server so
+                        // the key status and model list match the selection.
+                        setSettings(
+                          await api("/settings", "PUT", { provider }),
+                        );
+                        setApiKey("");
+                        setLocalModels([]);
+                        setNotice(
+                          "Switched to " +
+                            providers[provider].label +
+                            ". Choose a model and save settings.",
+                        );
+                      });
+                    }}
+                  >
+                    {(Object.keys(providers) as Provider[]).map((id) => (
+                      <option key={id} value={id}>
+                        {providers[id].label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
                 <p>
-                  Source text and relevant project excerpts are sent to OpenAI
-                  during ingestion. Reading, search, and manual editing work
-                  without a key.
+                  {providers[settings.provider as Provider].privacy} Reading,
+                  search, and manual editing work without a provider.
                 </p>
                 {settings.environment_override && (
                   <p className="warning">
-                    OPENAI_API_KEY is overriding the saved key.
+                    {settings.environment_variable} is overriding the saved key.
+                  </p>
+                )}
+                {settings.provider === "local" && (
+                  <label>
+                    Server URL
+                    <input
+                      value={settings.base_url}
+                      onChange={(e) =>
+                        setSettings({ ...settings, base_url: e.target.value })
+                      }
+                      placeholder="http://127.0.0.1:1234/v1"
+                      aria-describedby="local-server-help"
+                    />
+                  </label>
+                )}
+                {settings.provider === "local" && (
+                  <p id="local-server-help" className="muted small">
+                    The OpenAI-compatible address of your model server: LM
+                    Studio uses http://127.0.0.1:1234/v1 and Ollama
+                    http://127.0.0.1:11434/v1. Load a model there that supports
+                    JSON-schema output, with a context length that fits the
+                    input budget below.
                   </p>
                 )}
                 <label>
-                  API key
+                  {settings.provider === "openai"
+                    ? "API key"
+                    : "API key (optional)"}
                   <input
                     type="password"
                     autoComplete="new-password"
@@ -1794,36 +1882,86 @@ function App() {
                     placeholder="Enter a key to set or replace it"
                   />
                 </label>
+                {settings.provider === "anthropic" && (
+                  <p className="muted small">
+                    Without a saved key, MACE uses ANTHROPIC_API_KEY or the
+                    sign-in from running <code>ant auth login</code> on this
+                    computer.
+                  </p>
+                )}
                 <label>
                   Synthesis model
-                  <select
-                    value={settings.model}
-                    onChange={(e) =>
-                      setSettings({ ...settings, model: e.target.value })
-                    }
-                    aria-describedby="synthesis-model-help"
-                  >
-                    <option value="">Choose a synthesis model</option>
-                    {settings.model &&
-                      !synthesisModels.some(
-                        (model) => model.id === settings.model,
-                      ) && (
-                        <option value={settings.model}>
-                          {settings.model} (saved model)
-                        </option>
+                  {settings.provider === "local" ? (
+                    <input
+                      list="local-models"
+                      value={settings.model}
+                      onChange={(e) =>
+                        setSettings({ ...settings, model: e.target.value })
+                      }
+                      placeholder="Model ID as the server lists it"
+                      aria-describedby="synthesis-model-help"
+                    />
+                  ) : (
+                    <select
+                      value={settings.model}
+                      onChange={(e) =>
+                        setSettings({ ...settings, model: e.target.value })
+                      }
+                      aria-describedby="synthesis-model-help"
+                    >
+                      <option value="">Choose a synthesis model</option>
+                      {settings.model &&
+                        !providers[settings.provider as Provider].models.some(
+                          (model) => model.id === settings.model,
+                        ) && (
+                          <option value={settings.model}>
+                            {settings.model} (saved model)
+                          </option>
+                        )}
+                      {providers[settings.provider as Provider].models.map(
+                        (model) => (
+                          <option key={model.id} value={model.id}>
+                            {model.label}
+                          </option>
+                        ),
                       )}
-                    {synthesisModels.map((model) => (
-                      <option key={model.id} value={model.id}>
-                        {model.label}
-                      </option>
-                    ))}
-                  </select>
+                    </select>
+                  )}
                 </label>
+                {settings.provider === "local" && (
+                  <>
+                    <datalist id="local-models">
+                      {localModels.map((id) => (
+                        <option key={id} value={id} />
+                      ))}
+                    </datalist>
+                    <div className="actions">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          void run(async () => {
+                            const d = await api("/settings/models");
+                            setLocalModels(d.items);
+                            setNotice(
+                              d.items.length
+                                ? d.items.length +
+                                    " models found. Pick one in the model field."
+                                : "The server lists no models. Load one there first.",
+                            );
+                          })
+                        }
+                      >
+                        Load models from saved server
+                      </button>
+                    </div>
+                  </>
+                )}
                 <p id="synthesis-model-help" className="muted small">
                   Choose a model, save settings, then test the saved connection
-                  to confirm your API key has access. This selects MACE’s model
-                  for synthesis and optional vault field extraction; connected
-                  agents choose their own models.
+                  to confirm access. This selects MACE’s model for synthesis and
+                  optional vault field extraction; connected agents choose their
+                  own models.
                 </p>
                 <div className="two-columns">
                   <label>
@@ -1864,7 +2002,10 @@ function App() {
                   <button
                     type="button"
                     disabled={
-                      busy || !settings.key_configured || !settings.model
+                      busy ||
+                      !settings.model ||
+                      (settings.provider === "openai" &&
+                        !settings.key_configured)
                     }
                     onClick={() =>
                       void run(async () => {
@@ -1896,9 +2037,9 @@ function App() {
                   </button>
                 </div>
                 <p className="muted small">
-                  The connection test makes a small API call. Keys are stored
-                  server-side in an owner-only file; they are excluded from
-                  exports.
+                  The connection test makes a small API call, billable with
+                  hosted providers. Keys are stored server-side in an owner-only
+                  file; they are excluded from exports.
                 </p>
               </form>
             )}

@@ -7,6 +7,7 @@ import threading
 import time
 from contextvars import ContextVar
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 from .errors import MaceError
 from .util import atomic_write, dumps, now
@@ -26,6 +27,34 @@ principal_context = ContextVar("mace_principal", default=None)
 OWNER = Principal("owner", "human:owner", True, True)
 BROWSER_SESSION_SECONDS = 365 * 86400
 MAX_SCOPE_PROJECTS = 200
+# Synthesis provider: (key name in secrets.json, environment variable that overrides it, if any).
+PROVIDERS = {
+    "openai": ("openai_key", "OPENAI_API_KEY"),
+    "anthropic": ("anthropic_key", "ANTHROPIC_API_KEY"),
+    "local": ("local_key", None),
+}
+LOCAL_DEFAULT_URL = "http://127.0.0.1:1234/v1"
+
+
+def server_url(value):
+    """Validate the owner's local model server URL: plain http(s), no credentials, query or fragment."""
+    value = value.strip().rstrip("/")
+    if not value:
+        return ""
+    parts = urlsplit(value)
+    if (
+        len(value) > 500
+        or parts.scheme not in ("http", "https")
+        or not parts.hostname
+        or parts.username
+        or parts.password
+        or parts.query
+        or parts.fragment
+    ):
+        raise MaceError(
+            "VALIDATION_ERROR", "Server URL must be an http(s) address such as http://127.0.0.1:1234/v1."
+        )
+    return value
 
 
 def project_scope(stored):
@@ -199,37 +228,45 @@ class Credentials:
             db.execute("UPDATE clients SET revoked=1 WHERE id=?", (client_id,))
         return {"id": client_id, "revoked": True}
 
+    def _secrets(self):
+        path = self.store.root / "secrets.json"
+        return json.loads(path.read_text()) if path.exists() else {}
+
     def settings(self, raw=False):
         root = self.store.root
         settings = (
             json.loads((root / "settings.json").read_text()) if (root / "settings.json").exists() else {}
         )
         values = {
+            "provider": "openai",
             "model": "",
+            "base_url": LOCAL_DEFAULT_URL,
             "input_budget": 100000,
             "output_budget": 12000,
             "open_vault_requests": True,
             **settings,
         }
-        saved = (
-            json.loads((root / "secrets.json").read_text()).get("openai_key", "")
-            if (root / "secrets.json").exists()
-            else ""
-        )
-        key = os.environ.get("OPENAI_API_KEY") or saved
+        if values["provider"] not in PROVIDERS:
+            values["provider"] = "openai"
+        secret_name, variable = PROVIDERS[values["provider"]]
+        override = os.environ.get(variable, "") if variable else ""
+        key = override or self._secrets().get(secret_name, "")
         if raw:
             return {**values, "api_key": key}
         return {
             **values,
             "key_configured": bool(key),
             "key_suffix": key[-4:] if key else "",
-            "environment_override": bool(os.environ.get("OPENAI_API_KEY")),
+            "environment_override": bool(override),
+            "environment_variable": variable,
             "version": "0.1.0",
         }
 
     def save_settings(
         self,
+        provider=None,
         model=None,
+        base_url=None,
         api_key=None,
         remove_key=False,
         input_budget=None,
@@ -239,10 +276,19 @@ class Credentials:
         with self.lock:
             values = self.settings(raw=True)
             values.pop("api_key")
+            if provider is not None:
+                if provider not in PROVIDERS:
+                    raise MaceError("VALIDATION_ERROR", "Provider must be openai, anthropic, or local.")
+                if provider != values["provider"] and model is None:
+                    # A model ID belongs to one provider. Never send it to the other one.
+                    values["model"] = ""
+                values["provider"] = provider
             if model is not None:
                 if len(model) > 150:
                     raise MaceError("VALIDATION_ERROR", "Model identifier is too long.")
                 values["model"] = model.strip()
+            if base_url is not None:
+                values["base_url"] = server_url(base_url)
             for field, value, maximum in [
                 ("input_budget", input_budget, 100000),
                 ("output_budget", output_budget, 64000),
@@ -256,9 +302,9 @@ class Credentials:
             if api_key is not None or remove_key:
                 if api_key and (len(api_key) > 512 or "\n" in api_key):
                     raise MaceError("VALIDATION_ERROR", "Invalid API key.")
-                atomic_write(
-                    self.store.root / "secrets.json",
-                    dumps({"openai_key": "" if remove_key else api_key.strip()}).encode(),
-                )
+                # Keys are per provider: setting or removing one leaves the other in place.
+                saved = self._secrets()
+                saved[PROVIDERS[values["provider"]][0]] = "" if remove_key else api_key.strip()
+                atomic_write(self.store.root / "secrets.json", dumps(saved).encode())
             atomic_write(self.store.root / "settings.json", dumps(values).encode())
             return self.settings()

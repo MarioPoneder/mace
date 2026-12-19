@@ -30,7 +30,7 @@ Read-only grants `mace:read`: projects, pages, search, context, and captured sou
 
 Approval requests expire after ten minutes and authorization codes after two minutes. Access tokens last fifteen minutes; clients that request refresh support receive rotating refresh tokens lasting thirty days. Normal refresh needs no browser interaction. A reused refresh token revokes the connection and requires a new approval. Grants and paired browsers survive MACE restarts. Pair each browser profile once; every new OAuth connection still requires explicit approval.
 
-The browser pairing code proves that you control the operating-system account that runs this MACE instance. Loopback access alone does not: an agent or another local process can also reach the port. The code is separate from your agent's provider login and from the OpenAI key used for synthesis and optional vault field extraction. OAuth does not expose that API key. Never give a pairing code to an agent.
+The browser pairing code proves that you control the operating-system account that runs this MACE instance. Loopback access alone does not: an agent or another local process can also reach the port. The code is separate from your agent's provider login and from the provider key used for synthesis and optional vault field extraction. OAuth does not expose that key. Never give a pairing code to an agent.
 
 MACE must run on the same machine as the MCP client process, unless you set up a private proxy as described under [Agents on other devices](#agents-on-other-devices). `127.0.0.1` inside SSH, a container, or a cloud agent refers to that environment. MACE remains loopback-only: hosted ChatGPT Work and Claude custom connectors cannot reach it directly. A Claude custom connector (**Settings → Connectors → Add custom connector**) connects from Anthropic's cloud, not from your computer, in every Claude client, including Claude Desktop and Cowork, and it needs a public HTTPS address on port 443. OAuth adds browser approval, not a public endpoint or relay. A Cowork session running locally on your Mac can use the servers in Claude Desktop's configuration below; a cloud Cowork session cannot.
 
@@ -200,6 +200,6 @@ Create a separate client token in **Settings & agents → Agent connections → 
 - **401 in the browser:** pair the browser again with `mace pair`.
 - **403:** check write permission, project state, and browser pairing. Unrecognized Host headers and cross-origin browser requests are rejected. Through a proxy, start MACE with `--public-origin` set to the proxy's exact address.
 - **Tools unused:** explicitly ask the agent to use MACE, approve tool access in that client, and start a fresh session after configuration changes.
-- **Synthesis provider error:** configure MACE's OpenAI settings separately; successful OAuth does not grant model API access.
+- **Synthesis provider error:** configure MACE's synthesis provider separately; successful OAuth does not grant model API access.
 
 Client recipes were checked against upstream documentation on 2026-10-30; the Claude Desktop and Claude Code recipes again on 2026-12-19. Automated tests exercise MACE's HTTP/MCP OAuth contract and real browser startup/approval/revocation; they do not establish that every external client has been run against this build.

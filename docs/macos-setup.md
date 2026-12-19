@@ -53,7 +53,7 @@ MACE runs as a local Python service with a browser interface on Intel and Apple 
    .venv/bin/mace serve
    ```
 
-   Open [http://127.0.0.1:7820](http://127.0.0.1:7820) and enter the pairing code printed in Terminal. Leave that terminal running; Ctrl-C stops MACE. Reading, manual editing, search, and export work without an API key. To synthesize imported sources, enter your OpenAI key and choose a model from the dropdown under **Settings & agents**. Save settings before testing the connection. The connection test makes a small billable request.
+   Open [http://127.0.0.1:7820](http://127.0.0.1:7820) and enter the pairing code printed in Terminal. Leave that terminal running; Ctrl-C stops MACE. Reading, manual editing, search, and export work without an API key. To synthesize imported sources, choose a provider under **Settings & agents** (OpenAI, Anthropic, or a local server such as LM Studio), enter its key or server URL, and choose a model. Save settings before testing the connection. With a hosted provider, the connection test makes a small billable request.
 
 ## Data and pairing
 

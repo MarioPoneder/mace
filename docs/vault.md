@@ -23,11 +23,13 @@ images use OCR. OCR requires Tesseract and English language data, as described i
 [the ingestion guide](ingestion.md).
 
 Extraction sends the document's extracted text through the local API to your
-configured OpenAI model, using the key, model, and budgets saved in **Settings &
-agents**. It makes a billable model request. The request uses structured output,
-`store=false`, no conversation, and no tools. This disables response storage; it
-does not promise that the provider has no other retention. The original file is
-not uploaded to OpenAI by this flow. Progress, errors, and the number of fields
+configured synthesis provider and model, using the key or server URL and the
+budgets saved in **Settings & agents**. With OpenAI or Anthropic it makes a
+billable model request; a local server keeps the text on the machine it runs on.
+The request uses structured output, no conversation, and no tools; OpenAI
+requests also set `store=false`, which disables response storage but does not
+promise that the provider has no other retention. The original file is
+not uploaded to the provider by this flow. Progress, errors, and the number of fields
 found appear beside the import controls. Review warnings and correct the suggested
 fields before clicking **Encrypt and save document**. Nothing is added to the vault
 until that final step. Model and OCR suggestions can be wrong.
