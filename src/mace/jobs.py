@@ -410,7 +410,7 @@ class Jobs:
                     f"Synthesis may not write {cid!r}: indexes, logs and sources are read-only.",
                 )
             # A revision keeps the ID of the existing page it was given; new pages go under concepts/.
-            if cid not in existing and not re.fullmatch(r"concepts/[A-Za-z0-9][A-Za-z0-9._/-]*", cid):
+            if cid not in existing and not okf.is_new_concept_id(cid):
                 raise MaceError(
                     "VALIDATION_ERROR",
                     f"Synthesis proposed {cid!r}, which is neither an existing page it was given nor a new ID under concepts/.",

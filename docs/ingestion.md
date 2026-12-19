@@ -98,7 +98,7 @@ Run staging checks before production.[^policy]
 [^policy]: Release policy, deployment section.
 ```
 
-Use real evidence and replace the example reference. `create_page` takes `project_id`, `concept_id` (for example `concepts/deployment-checks`, without `.md`), `markdown`, and `idempotency_key`. For `update_page`, first read the page and send its current `revision` as `expected_revision`; stale writes fail instead of overwriting intervening edits. Direct page creation does not capture or version the referenced original document as a source-library item. Browser manual edits protect pages from automatic replacement by default. Each edit is kept in the page's bounded history, which records who made it; the owner can restore an earlier version under **History**. The `revision` hash prevents stale writes.
+Use real evidence and replace the example reference. `create_page` takes `project_id`, `concept_id` (under `concepts/`, without `.md`, optionally in subfolders such as `concepts/companies/oak-security`; any other new ID is refused), `markdown`, and `idempotency_key`. For `update_page`, first read the page and send its current `revision` as `expected_revision`; stale writes fail instead of overwriting intervening edits. Direct page creation does not capture or version the referenced original document as a source-library item. Browser manual edits protect pages from automatic replacement by default. Each edit is kept in the page's bounded history, which records who made it; the owner can restore an earlier version under **History**. The `revision` hash prevents stale writes.
 
 ## Supported sources
 

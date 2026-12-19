@@ -2,6 +2,7 @@ import logging
 
 import pytest
 
+from mace.errors import MaceError
 from mace.jobs import Jobs
 from mace.service import url_title
 
@@ -52,7 +53,8 @@ async def test_no_page_changes_still_stores_the_source(store, project):
 
 async def test_revision_keeps_an_existing_page_id_outside_concepts(store, project):
     # Pages that agents create directly may use any ID; synthesis must be able to revise them.
-    store.write_page(project, "group-structure", PAGE, None, actor="agent:x", create=True)
+    (store.project_dir(project) / "wiki" / "group-structure.md").write_text(PAGE)
+    store.rescan(project)
     provider = Provider("group-structure")
     jobs, job = await ingest(store, project, provider)
     assert "group-structure" in provider.seen[0]
@@ -123,3 +125,29 @@ def test_url_titles_name_the_document():
     )
     assert url_title("https://example.com/") == "example.com"
     assert url_title("https://example.com/a%2Fb%20c/") == "a b c — example.com"
+
+
+@pytest.mark.parametrize(
+    "cid", ["group-structure", "entities/oak", "concepts/a b", "concepts/-x", "concepts"]
+)
+def test_new_pages_must_go_under_concepts(store, project, cid):
+    with pytest.raises(MaceError, match="New pages go under concepts/"):
+        store.write_page(project, cid, PAGE, None, actor="agent:x", create=True)
+
+
+@pytest.mark.parametrize(
+    "cid", ["concepts/group", "concepts/companies/oak-security", "concepts/società_2026.v2"]
+)
+def test_concept_ids_may_use_subfolders_and_letters_of_any_language(store, project, cid):
+    assert store.write_page(project, cid, PAGE, None, create=True)["concept_id"] == cid
+
+
+def test_existing_pages_outside_concepts_stay_editable_and_can_move_in(store, project):
+    (store.project_dir(project) / "wiki" / "group-structure.md").write_text(PAGE)
+    store.rescan(project)
+    page = store.read_page(project, "group-structure")
+    page = store.write_page(project, "group-structure", PAGE + "\nEdited.\n", page["revision"])
+    with pytest.raises(MaceError, match="New pages go under concepts/"):
+        store.move(project, "group-structure", "companies/group", page["revision"])
+    store.move(project, "group-structure", "concepts/companies/group", page["revision"])
+    assert "Edited." in store.read_page(project, "concepts/companies/group")["markdown"]

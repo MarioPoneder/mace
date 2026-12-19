@@ -55,7 +55,7 @@ Future work includes multi-user authentication, project roles, cloud/VPS hosting
 | Source version | Original bytes, normalized extracted content, extraction metadata, and a content hash. |
 | Ingestion job | Durable work item that captures, extracts, synthesizes, validates, and publishes a source version. |
 | Change set | Proposed page additions/updates tied to base revisions and a job or actor. |
-| Revision | A hash of the current page bytes, used only to reject stale writes; no saved page versions. |
+| Revision | A hash of the current page bytes, used to reject stale writes. Earlier versions are kept separately in the page's bounded history (§8). |
 | Context pack | Bounded retrieval result containing current concept passages and provenance for an agent. |
 | Principal/client | Local owner plus a distinct credential and attribution label for each connected agent. |
 | Vault | A named, owner-scoped encrypted collection with its own passphrase, recovery key, documents, and catalog outside project wikis. |
@@ -112,6 +112,7 @@ Application documentation, prompts, and temporary Markdown stay outside `wiki/`.
 - Generate focused concept pages organized by topic, rather than only one summary per uploaded file. Reuse relevant existing concepts and create meaningful links.
 - Use descriptive types such as `Concept`, `Reference`, `Decision`, and `Playbook`; these are MACE defaults, not an exhaustive OKF taxonomy.
 - Include `title`, `description`, `tags`, generation attribution, and source references on machine-authored concepts. Preserve source locations such as page, slide, section, or sheet where extraction can provide them.
+- Every new concept page, from synthesis, the browser, the API, or an agent, goes under `concepts/`, optionally in subfolders by area, such as `concepts/companies/oak-security`. Each path part starts with a letter or digit and holds letters, digits, `.`, `_`, or `-`. A move must also target `concepts/`, which is how a page that lives elsewhere joins it. Pages that already exist elsewhere, including those in imported bundles or added on disk, keep their IDs and stay editable, and synthesis revises them under those IDs.
 - Use ordinary Markdown links, preferably bundle-root paths such as `/concepts/deployment-process.md`. The UI resolves these inside the selected project. Obsidian-style `[[wikilinks]]` are not the canonical stored syntax.
 - Keep content-derived metadata in the Markdown itself. Optional `mace` extension metadata holds stable page/source IDs, the model used, source hashes, and whether a page is protected from automatic edits.
 - Generate index entries from page titles and descriptions. Keep the change log newest first, grouped under `YYYY-MM-DD` dates, with affected page links and actor attribution.
@@ -279,7 +280,7 @@ Names and JSON schemas are the application contract. Project collections are pag
 
 Knowledge file upload uses the browser/application API. Confidential vault imports also accept bounded base64 files through MCP. MCP does not accept arbitrary local filesystem paths. Clients cannot manage global secrets or tokens through these tools, and no tool reads, restores, or deletes page history: a version that the owner replaced must not return to an agent's context. Token identity supplies write attribution; a caller cannot claim another human's verification by passing a label. Imported `human:` metadata is displayed as an asserted provenance signal, not authenticated identity or authorization.
 
-**Open decision (2026-12-19): direct page writes by agents.** Today `create_page` and `update_page` publish at once, accept any non-reserved concept ID, and need no stored source, and `mace:write` grants them together with ingestion. In practice an agent wrote pages with unsupported statements and no stored sources while ingestion was unavailable, and later synthesis could only propose revisions to them. Proposed for v1, not yet decided: agent page writes go to review by default; new agent pages follow the synthesis ID rule (`concepts/`); and an ingest-only grant lets a connection add sources without writing pages. MACE also has no way to delete a page, in the browser or over MCP.
+**Open decision (2026-12-19): direct page writes by agents.** Today `create_page` and `update_page` publish at once and need no stored source, and `mace:write` grants them together with ingestion. In practice an agent wrote pages with unsupported statements and no stored sources while ingestion was unavailable, and later synthesis could only propose revisions to them. New pages from every writer now go under `concepts/` (§5.3). Proposed for v1, not yet decided: agent page writes go to review by default, and an ingest-only grant lets a connection add sources without writing pages. MACE also has no way to delete a page, in the browser or over MCP.
 
 Expose read-only resources such as `mace://projects/{project_id}/index` and `mace://projects/{project_id}/pages/{concept_id}` with appropriate MIME types. Resource and tool reads enforce identical project and credential checks.
 

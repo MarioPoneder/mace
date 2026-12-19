@@ -663,6 +663,8 @@ class Store:
             rel = page_path(concept_id)
             if okf.reserved(rel) or concept_id.startswith(("references/", "assets/")):
                 raise MaceError("FORBIDDEN", "Source versions and generated indexes/logs are read-only.", 403)
+            if create:
+                okf.check_new_concept_id(concept_id)
             if create and key:
                 receipt = self.receipt(project_id, key)
                 if receipt:
@@ -838,6 +840,8 @@ class Store:
                 or new_id.startswith(("references/", "assets/"))
             ):
                 raise MaceError("FORBIDDEN", "Only knowledge concepts can move.", 403)
+            # Moving is also how a page created elsewhere joins concepts/.
+            okf.check_new_concept_id(new_id)
             if safe_path(self.project_dir(project_id) / "wiki", page_path(new_id)).exists():
                 raise MaceError("REVISION_CONFLICT", "Destination exists.", 409)
             pages, bases = {concept_id: None}, {concept_id: expected_revision}
