@@ -180,10 +180,15 @@ def build_mcp(service, oauth=None):
         """Queue captured text for synthesis. Requires write capability."""
 
     @tool
+    def suggest_merges(project_id: str):
+        """Queue a "Merge suggestions" job: it finds pages covering the same topic and proposes
+        merging them, using two model calls. Requires write capability. Nothing changes until the
+        owner accepts the proposal in the browser's review. Poll get_job."""
+
+    @tool
     def reorganise_project(project_id: str):
-        """Queue a job that finds pages covering the same topic and proposes merging them.
-        Requires write capability. Nothing changes until the owner accepts the proposal in the
-        browser (Add knowledge, Ingestion activity, Review changes). Poll get_job."""
+        """Deprecated: use suggest_merges. This old name stays for one release and does the same:
+        it queues a "Merge suggestions" job that the owner reviews before anything changes."""
 
     @tool
     def get_job(project_id: str, job_id: str):

@@ -119,6 +119,7 @@ class Store:
             CREATE TABLE IF NOT EXISTS edges (project TEXT, source TEXT, target TEXT, PRIMARY KEY(project,source,target));
             CREATE INDEX IF NOT EXISTS edges_target ON edges(project,target);
             CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, project TEXT, state TEXT, data TEXT);
+            CREATE TABLE IF NOT EXISTS batches (id TEXT PRIMARY KEY, project TEXT, data TEXT);
             CREATE TABLE IF NOT EXISTS clients (id TEXT PRIMARY KEY, label TEXT, hash TEXT UNIQUE,
                 writable INTEGER, revoked INTEGER DEFAULT 0, created TEXT, projects TEXT);
             CREATE TABLE IF NOT EXISTS revisions (seq INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT,

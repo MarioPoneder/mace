@@ -148,7 +148,7 @@ def test_active_jobs_report_stage_model_and_pages(app):
     assert item["job_id"] == job["id"] and item["project_name"] == "Ops"
     assert item["state"] == item["stage"] == "queued"
     assert item["started_at"] is None and item["model"] is None and item["pages"] is None
-    assert active["counts"] == {"running": 0, "queued": 1, "needs_review": 0, "stages": {}}
+    assert active["counts"] == {"running": 0, "queued": 1, "waiting": 0, "needs_review": 0, "stages": {}}
     assert active["version"]
 
 
@@ -188,6 +188,7 @@ async def test_stages_are_recorded_while_a_job_runs(store, project):
     assert seen["synthesizing"]["counts"] == {
         "running": 1,
         "queued": 0,
+        "waiting": 0,
         "needs_review": 0,
         "stages": {"synthesizing": 1},
     }
@@ -217,7 +218,7 @@ async def test_merge_suggestions_wait_as_reorganise_reviews(store, project):
     await jobs.run(project, job["id"])
     assert seen == ["selecting", "synthesizing"]
     [review] = jobs.reviews()
-    assert review["kind"] == "reorganise" and review["job_id"] == job["id"]
+    assert review["kind"] == "suggest_merges" and review["job_id"] == job["id"]
     assert review["pages"] == ["concepts/alpha"] and review["retired"] == ["concepts/beta"]
 
 

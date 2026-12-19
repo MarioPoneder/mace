@@ -172,9 +172,14 @@ async def test_reorganise_without_duplicates_completes(store, wiki):
 
 def test_reorganise_endpoint_queues_a_job(client):
     project = client.post("/api/projects", json={"name": "Merge", "description": ""}).json()["id"]
-    response = client.post(f"/api/projects/{project}/reorganise", json={})
+    response = client.post(f"/api/projects/{project}/suggest_merges", json={})
     assert response.status_code == 200, response.text
-    assert response.json()["kind"] == "reorganise" and response.json()["state"] == "queued"
+    job = response.json()
+    assert job["kind"] == "suggest_merges" and job["state"] == "queued"
+    assert job["title"] == "Merge suggestions"
+    # The old name stays for one release and returns the same queued job.
+    alias = client.post(f"/api/projects/{project}/reorganise", json={})
+    assert alias.status_code == 200 and alias.json()["id"] == job["id"]
 
 
 async def test_hand_written_citations_count_as_sources(store, project):
