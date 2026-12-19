@@ -150,7 +150,13 @@ def fingerprint(meta, body):
     content = {k: v for k, v in meta.items() if k not in ("verified", "mace")}
     if isinstance(content.get("tags"), list):
         content["tags"] = normalize_tags(content["tags"])
-    data = json.dumps(content, sort_keys=True, default=str, ensure_ascii=False) + "\n" + body
+    # Fingerprint the metadata in the form that the index stores: JSON, where every mapping key
+    # is text. The indexer fingerprints the parsed YAML and readers fingerprint the stored copy,
+    # and both must give the same digest. Sorting the keys of the parsed YAML itself raises for
+    # a mapping that mixes key types ({1: a, b: c}), in the indexer and so after the commit
+    # point, and it orders number keys differently from the stored copy.
+    content = json.loads(json.dumps(content, default=str))
+    data = json.dumps(content, sort_keys=True, ensure_ascii=False) + "\n" + body
     return hashlib.sha256(data.encode()).hexdigest()
 
 
