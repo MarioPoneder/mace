@@ -47,7 +47,7 @@ On a machine without Tesseract, use `MACE_SKIP_OCR=1 ./scripts/check.sh`.
 
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0.0, a minor version may change behavior and a patch version only fixes.
 
-1. Open a pull request named "Release X.Y.Z" that sets `__version__` in `src/mace/__init__.py`. Merge it when **CI ok** passes.
+1. Open a pull request named "Release X.Y.Z" that sets `__version__` in `src/mace/__init__.py` and `VERSION=` in the README's install instructions. Merge it when **CI ok** passes.
 2. Tag the merge commit on `main` and push the tag:
 
    ```bash
@@ -57,9 +57,9 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0.0, a minor
    ```
 
 3. The **Release** workflow then:
-   1. checks that the tag matches `__version__` and points to a commit on `main`;
+   1. checks that the tag matches `__version__` and the README's `VERSION=`, and points to a commit on `main`;
    2. runs the full CI on that commit;
-   3. publishes a GitHub release with the wheel, the source archive, `SHA256SUMS`, generated release notes, and signed build provenance.
+   3. publishes a GitHub release with the wheel, the source archive, `requirements.lock`, `SHA256SUMS`, generated release notes, and signed build provenance.
 
 4. Anyone can verify a downloaded file:
 

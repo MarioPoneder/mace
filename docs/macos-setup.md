@@ -80,7 +80,7 @@ Use the same `--data-dir` on `serve`, `pair`, and the service installer if you c
 Keep the repository and `.venv` at a stable location. Stop the foreground server first, then run as your normal logged-in user, without `sudo`:
 
 ```bash
-.venv/bin/python scripts/install-user-service.py --start
+.venv/bin/mace install-service --start
 launchctl print "gui/$(id -u)/local.mace"
 ```
 
@@ -124,7 +124,7 @@ tailscale serve --bg --https=443 http://127.0.0.1:7820
 `tailscale serve status` shows the exact `https://…ts.net` address. For the background service, pass the same flag to the installer, which writes it into the LaunchAgent:
 
 ```bash
-.venv/bin/python scripts/install-user-service.py --start --public-origin https://<machine>.<tailnet>.ts.net
+.venv/bin/mace install-service --start --public-origin https://<machine>.<tailnet>.ts.net
 ```
 
 Then open `https://<machine>.<tailnet>.ts.net` on the other device and pair it with a code from `mace pair`, which still runs only on this Mac. That address is a separate browser site from `http://127.0.0.1:7820`, so each one is paired separately. Over HTTPS the session cookie is also marked `Secure`.

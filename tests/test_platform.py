@@ -1,6 +1,5 @@
 """Platform branches plus installer output; native isolation is tested in boundaries."""
 
-import importlib.util
 import os
 import plistlib
 import subprocess
@@ -64,12 +63,9 @@ def test_macos_limits_do_not_require_linux_memory_limit(monkeypatch):
 
 @pytest.fixture
 def installer():
-    spec = importlib.util.spec_from_file_location(
-        "mace_service_installer", Path(__file__).parents[1] / "scripts/install-user-service.py"
-    )
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    from mace import user_service
+
+    return user_service
 
 
 @pytest.mark.parametrize("loaded", [False, True])
@@ -179,8 +175,36 @@ def test_installers_pass_the_public_origin_through(installer, monkeypatch, tmp_p
     assert "--public-origin" not in config["ProgramArguments"]
 
 
-def test_installer_rejects_an_invalid_public_origin(installer, monkeypatch, capsys):
-    monkeypatch.setattr(sys, "argv", ["install", "--public-origin", "http://studio.example"])
+def test_installer_rejects_an_invalid_public_origin(monkeypatch, capsys):
+    from mace.cli import main
+
+    monkeypatch.setattr(sys, "argv", ["mace", "install-service", "--public-origin", "http://studio.example"])
     with pytest.raises(SystemExit):
-        installer.main()
+        main()
     assert "https" in capsys.readouterr().err
+
+
+def test_install_service_command_installs_for_this_environment(installer, monkeypatch, tmp_path, capsys):
+    from mace.cli import main
+
+    data = tmp_path / "data"
+    calls = []
+    monkeypatch.setattr(installer, "install_macos", lambda *a: calls.append(a))
+    monkeypatch.setattr(installer, "install_linux", lambda *a: calls.append(a))
+    monkeypatch.setattr(sys, "argv", ["mace", "install-service", "--data-dir", str(data), "--start"])
+    main()
+    executable, data_dir, start, origin = calls[0]
+    assert executable == Path(sys.executable).parent / "mace" and executable.is_file()
+    assert (data_dir, start, origin) == (data.resolve(), True, None)
+    assert data.stat().st_mode & 0o777 == 0o700
+    assert "pair --data-dir" in capsys.readouterr().out
+
+
+def test_old_installer_script_runs_the_command(monkeypatch):
+    import runpy
+
+    seen = []
+    monkeypatch.setattr("mace.cli.main", lambda: seen.append(list(sys.argv)))
+    monkeypatch.setattr(sys, "argv", ["install-user-service.py", "--start"])
+    runpy.run_path(str(Path(__file__).parents[1] / "scripts/install-user-service.py"), run_name="__main__")
+    assert [argv[1:] for argv in seen] == [["install-service", "--start"]]
