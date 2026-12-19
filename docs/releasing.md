@@ -11,8 +11,8 @@
 
 | Trigger | Workflow | Runs |
 | --- | --- | --- |
-| Pull request | `ci.yml` | Linux with Python 3.11 and 3.14, Apple Silicon macOS with Python 3.14 |
-| Push to `main` | `ci.yml` | The same, plus Intel macOS |
+| Pull request | `ci.yml` | Linux with Python 3.11 and 3.14; Apple Silicon and Intel macOS with Python 3.14 |
+| Push to `main` | `ci.yml` | The same |
 | Tag `vX.Y.Z` | `release.yml` | Tag checks, the full `ci.yml` on the tagged commit, then the GitHub release |
 
 Each CI job runs `scripts/check.sh`, the same script you run locally:
@@ -22,11 +22,11 @@ Each CI job runs `scripts/check.sh`, the same script you run locally:
 - The frontend build and the Playwright browser journeys.
 - The package build and `scripts/check-package.py`, which installs the wheel into a clean environment from `requirements.lock`, runs `pip check`, starts `mace serve`, and checks that it serves the browser UI and the right version.
 
-**CI ok** is the only required check. It passes when every job passed, or when the Intel job was skipped because the run belongs to a pull request. Its name stays the same when jobs change, so branch protection never needs editing.
+**CI ok** is the only required check. It passes only when every job passed. Its name stays the same when jobs change, so branch protection never needs editing.
 
 A new push to a pull request cancels that pull request's running checks. Runs on `main` and on tags always finish.
 
-Intel macOS runs everything except the OCR check. Homebrew no longer publishes Intel packages, so Tesseract builds from source for longer than any CI timeout. On an Intel Mac, OCR needs a Tesseract that you install yourself.
+Intel macOS runs everything except OCR: the OCR check and the OCR test are skipped with `MACE_SKIP_OCR=1`. Homebrew no longer publishes Intel packages, so Tesseract builds from source for longer than any CI timeout. On an Intel Mac, OCR needs a Tesseract that you install yourself. Without the flag, a missing Tesseract fails the checks, so a broken installation elsewhere cannot pass unnoticed.
 
 ## Before opening a pull request
 
@@ -58,7 +58,7 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0.0, a minor
 
 3. The **Release** workflow then:
    1. checks that the tag matches `__version__` and points to a commit on `main`;
-   2. runs the full CI on that commit, Intel macOS included;
+   2. runs the full CI on that commit;
    3. publishes a GitHub release with the wheel, the source archive, `SHA256SUMS`, generated release notes, and signed build provenance.
 
 4. Anyone can verify a downloaded file:
