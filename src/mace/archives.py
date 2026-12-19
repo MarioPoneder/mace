@@ -116,7 +116,13 @@ def import_project(store, payload, name="Imported knowledge"):
     # Create only after the complete input has passed validation. Imported IDs are always fresh.
     p = store.create_project(original.get("name", name), original.get("description", ""))
     with store.lock(p["id"]):
-        changes = {"wiki/" + path: data for path, data in wiki.items()}
+        # Imported pages get the same tag spelling as every other write.
+        changes = {
+            "wiki/" + path: okf.normalize_page(data.decode("utf-8"), path).encode()
+            if path.endswith(".md") and not okf.reserved(path)
+            else data
+            for path, data in wiki.items()
+        }
         p = {k: v for k, v in p.items() if k not in ("page_count", "source_count")}
         p.update(revision=str(uuid.uuid4()), updated_at=now())
         changes["project.json"] = dumps(p).encode()

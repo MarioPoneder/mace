@@ -33,6 +33,19 @@ import { PageHistory } from "./PageHistory";
 import { ProjectScope, scopeSummary } from "./ProjectScope";
 import { Vault } from "./Vault";
 import { VaultApproval } from "./VaultApproval";
+import { Combobox } from "./Combobox";
+import { PageList } from "./PageList";
+import {
+  ManageTags,
+  readTags,
+  TagField,
+  TagFilters,
+  writeTags,
+  type TagStats,
+} from "./TagTools";
+import { applyTheme, saveTheme, savedTheme, type Theme } from "./theme";
+
+applyTheme();
 
 type Project = {
   id: string;
@@ -62,11 +75,17 @@ type View = "projects" | "wiki" | "ingest" | "sources" | "settings" | "vault";
 type Provider = "openai" | "anthropic" | "local";
 const providers: Record<
   Provider,
-  { label: string; privacy: string; models: { id: string; label: string }[] }
+  {
+    label: string;
+    summary: string;
+    privacy: string;
+    models: { id: string; label: string }[];
+  }
 > = {
   // Responses API + Structured Outputs support checked against OpenAI docs, 2026-10-23.
   openai: {
     label: "OpenAI",
+    summary: "Hosted · billed per token",
     privacy:
       "Source text and relevant project excerpts are sent to OpenAI during ingestion.",
     models: [
@@ -78,6 +97,7 @@ const providers: Record<
   // Structured outputs support checked against Claude API docs, 2026-12-19.
   anthropic: {
     label: "Anthropic (Claude)",
+    summary: "Hosted · billed per token",
     privacy:
       "Source text and relevant project excerpts are sent to Anthropic during ingestion.",
     models: [
@@ -89,6 +109,7 @@ const providers: Record<
   },
   local: {
     label: "Local server (LM Studio, Ollama, llama.cpp)",
+    summary: "Runs on your computer · no cost per token",
     privacy:
       "Source text and relevant project excerpts are sent to the server at the URL below. On this computer, nothing leaves it.",
     models: [],
@@ -125,9 +146,13 @@ function App() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [theme, setTheme] = useState<Theme>(savedTheme);
   const [query, setQuery] = useState("");
+  const searchBox = useRef<HTMLInputElement>(null);
   const [filterType, setFilterType] = useState("");
-  const [filterTag, setFilterTag] = useState("");
+  const [filterTags, setFilterTags] = useState<string[]>([]);
+  const [tagStats, setTagStats] = useState<TagStats>({ tags: [], types: [] });
+  const [tagsOpen, setTagsOpen] = useState(false);
   const [results, setResults] = useState<any[] | null>(null);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -194,18 +219,43 @@ function App() {
   }
   async function refreshProject(id = project?.id) {
     if (!id) return;
-    const [p, list, diagnostic] = await Promise.all([
+    const [p, list, diagnostic, stats] = await Promise.all([
       api<Project>("/projects/" + id),
       allItems("/projects/" + id + "/pages"),
       api("/projects/" + id + "/diagnostics"),
+      api<TagStats>("/projects/" + id + "/tags"),
     ]);
     if (activeProject.current === id) {
       setProject(p);
       setPages(list);
       setDiagnostics(diagnostic.items);
+      setTagStats(stats);
     }
     await refreshProjects();
   }
+  const visiblePages = pages.filter(
+    (p) =>
+      (!filterType || p.type === filterType) &&
+      filterTags.every((t) => p.tags.includes(t)),
+  );
+  // "/" jumps to search from anywhere outside a text field.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement;
+      if (
+        e.key !== "/" ||
+        e.metaKey ||
+        e.ctrlKey ||
+        target.closest("input, textarea, select, [contenteditable=true]")
+      )
+        return;
+      if (!searchBox.current) return;
+      e.preventDefault();
+      searchBox.current.focus();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
   async function loadPage(id: string, pid = project?.id) {
     if (!pid) return;
     const request = ++pageRequest.current;
@@ -245,6 +295,9 @@ function App() {
     setSources([]);
     setQuery("");
     setResults(null);
+    setFilterType("");
+    setFilterTags([]);
+    setTagStats({ tags: [], types: [] });
     setEditing(false);
     setView("wiki");
     setReview(null);
@@ -460,8 +513,7 @@ function App() {
           encodeURIComponent(query) +
           "&type=" +
           encodeURIComponent(filterType) +
-          "&tag=" +
-          encodeURIComponent(filterTag),
+          filterTags.map((t) => "&tags=" + encodeURIComponent(t)).join(""),
       )
         .then((r) => {
           if (!cancelled) setResults(r);
@@ -474,7 +526,7 @@ function App() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [query, project?.id, filterType, filterTag]);
+  }, [query, project?.id, filterType, filterTags.join(",")]);
 
   function Reader({
     markdown,
@@ -822,7 +874,14 @@ function App() {
           onClick={() => navigate("projects")}
         >
           <img
-            className="brand-logo"
+            className="brand-logo on-light"
+            src="/assets-ui/brand/mace-logo.svg"
+            alt=""
+            width="164"
+            height="41"
+          />
+          <img
+            className="brand-logo on-dark"
             src="/assets-ui/brand/mace-logo-light.svg"
             alt=""
             width="164"
@@ -839,27 +898,36 @@ function App() {
           <span className="nav-count">{projects.length}</span>
         </button>
         <div className="nav-heading">WORKSPACE</div>
-        <label className="sr-only" htmlFor="project-select">
-          Active project
-        </label>
-        <select
-          id="project-select"
+        <Combobox
+          className="project-switcher"
+          label="Active project"
           value={project?.id || ""}
-          onChange={(e) => {
-            const p = projects.find((p) => p.id === e.target.value);
+          placeholder="Select a project"
+          searchPlaceholder="Find a project…"
+          searchable={projects.length > 4}
+          disabled={busy}
+          options={projects.map((p) => ({
+            value: p.id,
+            label: p.name,
+            description: p.archived ? "Archived" : undefined,
+            leading: (
+              <span className="project-initial" aria-hidden="true">
+                {p.name.trim().charAt(0).toUpperCase() || "?"}
+              </span>
+            ),
+          }))}
+          onChange={(id) => {
+            const p = projects.find((p) => p.id === id);
             if (p) void run(() => selectProject(p));
           }}
-        >
-          <option value="" disabled>
-            Select a project
-          </option>
-          {projects.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-              {p.archived ? " (archived)" : ""}
-            </option>
-          ))}
-        </select>
+          actions={[
+            {
+              label: "All projects",
+              icon: <Folder size={15} strokeWidth={1.75} />,
+              run: () => navigate("projects"),
+            },
+          ]}
+        />
         {(["wiki", "ingest", "sources"] as View[]).map((v, i) => (
           <button
             key={v}
@@ -1170,62 +1238,52 @@ function App() {
               <label className="search-field">
                 <Search size={16} />
                 <input
+                  ref={searchBox}
                   aria-label="Search knowledge"
+                  aria-keyshortcuts="/"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    const first = results?.[0];
+                    if (e.key === "Enter" && first && canLeave()) {
+                      e.preventDefault();
+                      void run(() => loadPage(first.concept_id));
+                    } else if (e.key === "ArrowDown") {
+                      e.preventDefault();
+                      document
+                        .querySelector<HTMLElement>(
+                          '.page-tree nav [data-index="0"]',
+                        )
+                        ?.focus();
+                    } else if (e.key === "Escape") {
+                      setQuery("");
+                    }
+                  }}
                   placeholder="Search this project…"
                 />
+                <kbd aria-hidden="true">/</kbd>
               </label>
-              <div className="filters">
-                <input
-                  aria-label="Filter by type"
-                  placeholder="Type"
-                  value={filterType}
-                  onChange={(e) => setFilterType(e.target.value)}
-                />
-                <input
-                  aria-label="Filter by tag"
-                  placeholder="Tag"
-                  value={filterTag}
-                  onChange={(e) => setFilterTag(e.target.value)}
-                />
-              </div>
+              <TagFilters
+                stats={tagStats}
+                type={filterType}
+                tags={filterTags}
+                onType={setFilterType}
+                onTags={setFilterTags}
+              />
               <p className="tree-label">
-                {query ? "SEARCH RESULTS" : "PAGES"}{" "}
-                <span>{(results || pages).length}</span>
+                {query.trim() ? "SEARCH RESULTS" : "PAGES"}{" "}
+                <span>{(results || visiblePages).length}</span>
               </p>
-              <nav>
-                {(results || pages)
-                  .filter(
-                    (p) =>
-                      (!filterType || p.type === filterType) &&
-                      (!filterTag || p.tags.includes(filterTag)),
-                  )
-                  .map((p) => (
-                    <button
-                      className={
-                        "page-link " +
-                        (page?.concept_id === p.concept_id && !creating
-                          ? "selected"
-                          : "")
-                      }
-                      key={p.concept_id}
-                      onClick={() => {
-                        if (canLeave()) void run(() => loadPage(p.concept_id));
-                      }}
-                    >
-                      <FileText size={15} />
-                      <span>
-                        {p.title}
-                        <small>{p.concept_id}</small>
-                      </span>
-                      {p.protected && <LockKeyhole size={12} />}
-                    </button>
-                  ))}
-                {results?.length === 0 && (
-                  <p className="muted small">No matching knowledge yet.</p>
-                )}
-              </nav>
+              <PageList
+                projectId={project.id}
+                pages={visiblePages}
+                results={results}
+                query={query}
+                selectedId={creating ? undefined : page?.concept_id}
+                onOpen={(cid) => {
+                  if (canLeave()) void run(() => loadPage(cid));
+                }}
+              />
               <div className="tree-footer">
                 <button
                   onClick={() =>
@@ -1238,6 +1296,7 @@ function App() {
                 >
                   Rescan files
                 </button>
+                <button onClick={() => setTagsOpen(true)}>Tags</button>
                 <button
                   onClick={() => {
                     setName(project.name);
@@ -1327,6 +1386,12 @@ function App() {
                       </button>
                     </div>
                   )}
+                  <TagField
+                    tags={readTags(draft)}
+                    known={tagStats.tags}
+                    disabled={project.archived}
+                    onChange={(tags) => setDraft(writeTags(draft, tags))}
+                  />
                   {preview ? (
                     <Reader
                       markdown={draft}
@@ -1409,9 +1474,20 @@ function App() {
                         </span>
                       )}
                       {page.tags.map((t) => (
-                        <span className="tag" key={t}>
+                        <button
+                          className="tag"
+                          key={t}
+                          title={"Show pages tagged " + t}
+                          onClick={() =>
+                            setFilterTags(
+                              filterTags.includes(t)
+                                ? filterTags
+                                : [...filterTags, t],
+                            )
+                          }
+                        >
                           #{t}
-                        </span>
+                        </button>
                       ))}
                     </div>
                     <Reader markdown={page.markdown} />
@@ -1872,6 +1948,23 @@ function App() {
                   project context.
                 </p>
               </div>
+              <div className="field theme-field">
+                <span className="field-label">Appearance</span>
+                <Combobox
+                  label="Appearance"
+                  value={theme}
+                  searchable={false}
+                  options={[
+                    { value: "system", label: "Match this computer" },
+                    { value: "light", label: "Light" },
+                    { value: "dark", label: "Dark" },
+                  ]}
+                  onChange={(value) => {
+                    setTheme(value as Theme);
+                    saveTheme(value as Theme);
+                  }}
+                />
+              </div>
             </div>
             {settings && (
               <form
@@ -1911,13 +2004,22 @@ function App() {
                         : "No key saved"}
                   </span>
                 </div>
-                <label>
-                  Provider
-                  <select
+                <div className="field">
+                  <span className="field-label">Provider</span>
+                  <Combobox
+                    label="Provider"
                     value={settings.provider}
                     disabled={busy}
-                    onChange={(e) => {
-                      const provider = e.target.value as Provider;
+                    searchable={false}
+                    options={(Object.keys(providers) as Provider[]).map(
+                      (id) => ({
+                        value: id,
+                        label: providers[id].label,
+                        description: providers[id].summary,
+                      }),
+                    )}
+                    onChange={(value) => {
+                      const provider = value as Provider;
                       void run(async () => {
                         // Keys and models belong to one provider: switch on the server so
                         // the key status and model list match the selection.
@@ -1933,14 +2035,8 @@ function App() {
                         );
                       });
                     }}
-                  >
-                    {(Object.keys(providers) as Provider[]).map((id) => (
-                      <option key={id} value={id}>
-                        {providers[id].label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                  />
+                </div>
                 <p>
                   {providers[settings.provider as Provider].privacy} Reading,
                   search, and manual editing work without a provider.
@@ -1991,11 +2087,14 @@ function App() {
                     computer.
                   </p>
                 )}
-                <label>
-                  Synthesis model
+                <div className="field">
+                  <span className="field-label" id="synthesis-model-label">
+                    Synthesis model
+                  </span>
                   {settings.provider === "local" ? (
                     <input
                       list="local-models"
+                      aria-labelledby="synthesis-model-label"
                       value={settings.model}
                       onChange={(e) =>
                         setSettings({ ...settings, model: e.target.value })
@@ -2004,32 +2103,37 @@ function App() {
                       aria-describedby="synthesis-model-help"
                     />
                   ) : (
-                    <select
+                    <Combobox
+                      label="Synthesis model"
                       value={settings.model}
-                      onChange={(e) =>
-                        setSettings({ ...settings, model: e.target.value })
-                      }
-                      aria-describedby="synthesis-model-help"
-                    >
-                      <option value="">Choose a synthesis model</option>
-                      {settings.model &&
+                      placeholder="Choose a synthesis model"
+                      searchPlaceholder="Find a model…"
+                      searchable
+                      options={[
+                        ...(settings.model &&
                         !providers[settings.provider as Provider].models.some(
                           (model) => model.id === settings.model,
-                        ) && (
-                          <option value={settings.model}>
-                            {settings.model} (saved model)
-                          </option>
-                        )}
-                      {providers[settings.provider as Provider].models.map(
-                        (model) => (
-                          <option key={model.id} value={model.id}>
-                            {model.label}
-                          </option>
+                        )
+                          ? [
+                              {
+                                value: settings.model,
+                                label: settings.model,
+                                description: "Saved model",
+                              },
+                            ]
+                          : []),
+                        ...providers[settings.provider as Provider].models.map(
+                          (model) => ({
+                            value: model.id,
+                            label: model.label,
+                            meta: model.id,
+                          }),
                         ),
-                      )}
-                    </select>
+                      ]}
+                      onChange={(model) => setSettings({ ...settings, model })}
+                    />
                   )}
-                </label>
+                </div>
                 {settings.provider === "local" && (
                   <>
                     <datalist id="local-models">
@@ -2504,6 +2608,22 @@ function App() {
             )}
           </section>
         </div>
+      )}
+      {tagsOpen && project && (
+        <ManageTags
+          prefix={prefix}
+          readOnly={project.archived}
+          onClose={() => setTagsOpen(false)}
+          onChanged={async (message) => {
+            setNotice(message);
+            await refreshProject();
+            if (page) await loadPage(page.concept_id);
+          }}
+          onFilter={(tag) => {
+            setFilterTags([tag]);
+            setTagsOpen(false);
+          }}
+        />
       )}
       {historyOpen && page && project && (
         <PageHistory

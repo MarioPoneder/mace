@@ -114,6 +114,8 @@ Application documentation, prompts, and temporary Markdown stay outside `wiki/`.
 - Include `title`, `description`, `tags`, generation attribution, and source references on machine-authored concepts. Preserve source locations such as page, slide, section, or sheet where extraction can provide them.
 - Every new concept page, from synthesis, the browser, the API, or an agent, goes under `concepts/`, optionally in subfolders by area, such as `concepts/companies/oak-security`. Each path part starts with a letter or digit and holds letters, digits, `.`, `_`, or `-`. A move must also target `concepts/`, which is how a page that lives elsewhere joins it. Pages that already exist elsewhere, including those in imported bundles or added on disk, keep their IDs and stay editable, and synthesis revises them under those IDs.
 - Use ordinary Markdown links, preferably bundle-root paths such as `/concepts/deployment-process.md`. The UI resolves these inside the selected project. Obsidian-style `[[wikilinks]]` are not the canonical stored syntax.
+- Tags have one spelling. Every write normalizes them, whoever writes the page (browser edit, agent `create_page`/`update_page`, synthesis, accepted review, move, tag merge, or bundle import): lowercase, trimmed, spaces and underscores become hyphens, repeated hyphens collapse, leading and trailing hyphens and a leading `#` are dropped, empty tags are removed, and duplicates are removed keeping the first. `Release Notes`, `release_notes`, and `#release-notes` are all stored as `release-notes`. Tag filters are normalized the same way. Pages written before this rule, or edited on disk before it, are normalized once per project at startup as one change by `mace:system` in the log (an archived project when it is unarchived). That change keeps each page's protection as it is; it is recorded in page history but is not the owner's writing. Later edits made on disk are observed as they are and normalized the next time MACE writes the page.
+- The owner can merge one tag into another across a project, as one logged owner change that keeps each page's protection. MACE suggests tags that look like one tag spelled differently: singular and plural (`release`/`releases`), with or without hyphens (`follow-up`/`followup`), and small spelling differences in longer tags; tags that differ in their numbers (`2024-q1`/`2024-q2`) are never suggested.
 - Keep content-derived metadata in the Markdown itself. Optional `mace` extension metadata holds stable page/source IDs, the model used, source hashes, and whether a page is protected from automatic edits.
 - Generate index entries from page titles and descriptions. Keep the change log newest first, grouped under `YYYY-MM-DD` dates, with affected page links and actor attribution.
 - Declare `okf_version: "0.2"` in the root index's frontmatter. Nested indexes and logs have no frontmatter; ordinary reference and concept pages have a non-empty string `type`. Read a single `verified` mapping as a one-element list, as required by the pinned format.
@@ -227,6 +229,7 @@ Use the official OpenAI endpoint in the MVP. Provider-neutral application interf
 | Project workspace | Persistent project indicator, tree/navigation, search, page reader, source links, and recent activity. |
 | Ingestion | File drop/select, URL batch entry, limits, queue progress, retry/cancel, and resulting-page links. |
 | Page reader | Headings, lists, tables, code blocks, footnotes, internal links, backlinks, metadata, trust/freshness indicators, and source access. |
+| Tags | Tags and types with page counts; several tags combine (AND) as a filter; suggested near-duplicate tags and merging one tag into another. |
 | Page editor | Raw Markdown and frontmatter, preview, validation feedback, explicit Save/Cancel, unsaved-change warning, and stale-write conflict handling. |
 | Page history | Changes to one concept page, newest first, with actor, time, message, and a diff against the version before; restore a version as a new protected owner edit; delete earlier versions. |
 | Review | Conflicting change sets with before/after/source views; accept, edit, or reject. |
@@ -264,9 +267,10 @@ Names and JSON schemas are the application contract. Project collections are pag
 | --- | --- | --- |
 | `list_projects` | cursor, limit | Project IDs, names, descriptions, and archive state for the projects in the connection's scope. |
 | `get_project` | project_id | Metadata, index summary, counts, current project revision. |
-| `list_pages` | project_id, path/type/tag filters, cursor | Page summaries and revisions. |
+| `list_pages` | project_id, path/type/tag filters, tags (all must match), cursor | Page summaries and revisions. |
+| `list_tags` | project_id | The project's tags and page types, each with its page count, most used first. Read-only. |
 | `read_page` | project_id, concept_id | Exact Markdown, metadata, revision, backlinks, and provenance. |
-| `search` | project_id, query, filters, limit | Ranked full-text matches with excerpts and source/page references. |
+| `search` | project_id, query, filters (type, tag, tags: all must match), limit | Ranked full-text matches with excerpts and source/page references. |
 | `get_context` | project_id, query, max_tokens, optional seed pages | Bounded context pack from one coherent project revision. |
 | `list_sources` | project_id, cursor | Source IDs, versions, origin, ingestion state. |
 | `read_source` | project_id, source_id, version, optional section | Bounded normalized source content and capture metadata. |

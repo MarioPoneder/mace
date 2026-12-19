@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, File, Request, UploadFile
+from fastapi import FastAPI, File, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -119,6 +119,11 @@ class TextInput(StrictModel):
 
 class URLInput(StrictModel):
     urls: list[str] = Field(min_length=1, max_length=BATCH_ITEMS)
+
+
+class TagMerge(StrictModel):
+    source: str = Field(min_length=1, max_length=200)
+    target: str = Field(min_length=1, max_length=200)
 
 
 class Resolution(StrictModel):
@@ -564,8 +569,21 @@ def create_app(
         path: str = "",
         type: str | None = None,
         tag: str | None = None,
+        tags: list[str] | None = Query(None),
     ):
-        return store.pages(project_id, cursor, limit, path, type, tag)
+        return store.pages(project_id, cursor, limit, path, type, tag, tags)
+
+    @app.get("/api/projects/{project_id}/tags")
+    def tags(project_id: str):
+        return store.tags(project_id)
+
+    @app.get("/api/projects/{project_id}/tags/similar")
+    def similar_tags(project_id: str):
+        return store.similar_tags(project_id)
+
+    @app.post("/api/projects/{project_id}/tags/merge")
+    def merge_tags(project_id: str, data: TagMerge):
+        return store.merge_tags(project_id, **data.model_dump())
 
     @app.get("/api/projects/{project_id}/page")
     def page(project_id: str, concept_id: str):
@@ -657,10 +675,11 @@ def create_app(
         query: str,
         type: str | None = None,
         tag: str | None = None,
+        tags: list[str] | None = Query(None),
         limit: int = 20,
         cursor: str | None = None,
     ):
-        return store.search(project_id, query, limit, type, tag, cursor=cursor)
+        return store.search(project_id, query, limit, type, tag, cursor=cursor, tags=tags)
 
     @app.get("/api/projects/{project_id}/sources")
     def sources(project_id: str, cursor: str | None = None, limit: int = 100):
