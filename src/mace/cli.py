@@ -4,6 +4,7 @@ import socket
 import sys
 from pathlib import Path
 
+from . import __version__
 from .errors import MaceError
 from .origins import public_origin
 
@@ -18,6 +19,7 @@ def default_data_dir():
 
 def main():
     parser = argparse.ArgumentParser(prog="mace", description="Local knowledge for people and agents")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
     serve = commands.add_parser("serve", help="Run the localhost service")
     serve.add_argument("--host", default="127.0.0.1", choices=["127.0.0.1", "::1"])

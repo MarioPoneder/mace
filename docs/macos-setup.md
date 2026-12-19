@@ -1,6 +1,8 @@
 # macOS setup
 
-MACE runs as a local Python service with a browser interface on Intel and Apple Silicon Macs. Use a current macOS release with Python 3.11+ and Node.js 22+; the CI configuration targets macOS 15 on both architectures with Python 3.14. The named-vault backend, OCR size fix, synthetic PNG/PDF check, browser journeys, and packaging passed on both Mac architectures in [GitHub Actions](https://github.com/mhl42/mace/actions/runs/41806873568). Login-time LaunchAgent behavior still needs verification on a desktop.
+MACE runs as a local Python service with a browser interface on Intel and Apple Silicon Macs. Use a current macOS release with Python 3.11+ and Node.js 22+. CI runs every check on Apple Silicon (macOS 15) and everything except OCR on Intel (macOS 15); see [testing, pull requests, and releases](releasing.md). Login-time LaunchAgent behavior still needs verification on a desktop.
+
+**Intel Macs:** Homebrew no longer publishes prebuilt packages for Intel, so `brew install` builds Python, Node.js, and Tesseract from source, which can take an hour or more. The installers from [python.org](https://www.python.org/downloads/macos/) and [nodejs.org](https://nodejs.org/en/download) are faster; Tesseract still has to be built or installed another way. Without Tesseract, MACE works but cannot read scanned PDFs and images.
 
 ## Install and run
 

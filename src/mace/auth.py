@@ -9,7 +9,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-from . import budgets
+from . import __version__, budgets
 from .errors import MaceError
 from .util import atomic_write, dumps, now
 
@@ -281,7 +281,7 @@ class Credentials:
             "key_suffix": key[-4:] if key else "",
             "environment_override": bool(override),
             "environment_variable": variable,
-            "version": "0.1.0",
+            "version": __version__,
         }
 
     def save_settings(

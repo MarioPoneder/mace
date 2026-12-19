@@ -9,7 +9,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import okf
+from . import __version__, okf
 from .budgets import CONTEXT_BYTES, source_limit
 from .errors import MaceError
 from .extract import extract
@@ -435,7 +435,7 @@ class Jobs:
                 title=item["title"],
                 description=item["description"],
                 tags=item["tags"],
-                generated={"by": "mace/0.1.0", "at": now()},
+                generated={"by": f"mace/{__version__}", "at": now()},
                 sources=[evidence[s] for s in item["source_ids"]],
             )
             meta.setdefault("mace", {}).update(
