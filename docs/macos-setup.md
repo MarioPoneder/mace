@@ -6,6 +6,10 @@ MACE runs as a local Python service with a browser interface on Intel and Apple 
 
 ## Install and run
 
+**Just want to run MACE?** The quickest way is the release wheel: see [Install](../README.md#install) in the README. It needs only Python 3.11+ and Tesseract (`brew install python@3.14 tesseract`), no Node.js or checkout, and installs `mace` at `~/.local/share/mace-app/bin/mace`. The steps below build MACE from a source checkout instead.
+
+The commands in this guide use `.venv/bin/mace`, the source checkout's executable, run from the repository directory. With a release install, use `~/.local/share/mace-app/bin/mace` instead, from any directory.
+
 1. Install Apple's Command Line Tools if you do not already have them:
 
    ```bash
@@ -59,7 +63,7 @@ MACE runs as a local Python service with a browser interface on Intel and Apple 
 
 ## Data and pairing
 
-Pair each browser profile once, using the same site address (for example `http://127.0.0.1:7820`). MACE remembers that browser across service restarts and renews its one-year session when the workspace opens. **Disconnect this browser** in Settings forgets it; cleared cookies or a year without use require a new pairing. For a new pairing code, run this in a second terminal from the repository directory:
+Pair each browser profile once, using the same site address (for example `http://127.0.0.1:7820`). MACE remembers that browser across service restarts and renews its one-year session when the workspace opens. **Disconnect this browser** in Settings forgets it; cleared cookies or a year without use require a new pairing. For a new pairing code, run this in a second terminal (from the repository directory, or with your release install's `mace`):
 
 ```bash
 .venv/bin/mace pair
@@ -77,14 +81,14 @@ Use the same `--data-dir` on `serve`, `pair`, and the service installer if you c
 
 ## Background service (optional)
 
-Keep the repository and `.venv` at a stable location. Stop the foreground server first, then run as your normal logged-in user, without `sudo`:
+Keep the repository and `.venv` (or the release install's environment) at a stable location. Stop the foreground server first, then run as your normal logged-in user, without `sudo`:
 
 ```bash
 .venv/bin/mace install-service --start
 launchctl print "gui/$(id -u)/local.mace"
 ```
 
-The installer creates `~/Library/LaunchAgents/local.mace.plist`. MACE starts at login, restarts after failure, and stops at logout. This follows Apple's [per-user LaunchAgent model](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html). Both standard Homebrew binary directories are included in the service PATH so OCR also works outside your interactive shell. Moving the checkout or virtual environment requires rerunning the installer.
+The installer creates `~/Library/LaunchAgents/local.mace.plist`. MACE starts at login, restarts after failure, and stops at logout. This follows Apple's [per-user LaunchAgent model](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html). Both standard Homebrew binary directories are included in the service PATH so OCR also works outside your interactive shell. Moving the checkout or virtual environment requires rerunning the installer. The service runs the `mace` that installed it: `.venv/bin/mace` installs the checkout, `~/.local/share/mace-app/bin/mace` the release install.
 
 Logs are `service.stdout.log` and `service.stderr.log` inside the selected data directory. They are local files and are not automatically rotated. For the default location:
 

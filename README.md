@@ -107,7 +107,7 @@ Pass `--data-dir` and `--public-origin` here as you would to `mace serve`. After
 
 On macOS, the installer writes `~/Library/LaunchAgents/local.mace.plist` and starts MACE at login. Check it with `launchctl print "gui/$(id -u)/local.mace"`. The service stops at logout; see the [macOS guide](docs/macos-setup.md#background-service-optional) for logs, restart, and uninstall commands.
 
-On Linux, the installer writes a user systemd unit with restart-on-failure, owner-only file creation, and a writable data directory. It does not require an open terminal. User services normally stop after logout; enable user lingering through your system administrator if the service must survive logout or start before login. For a custom data location, pass the same `--data-dir` to the service installer and foreground server. Check status with `systemctl --user status mace`; stop with `systemctl --user stop mace`.
+On Linux, the installer writes a user systemd unit with restart-on-failure, owner-only file creation, and a writable data directory. With `--start` it also enables the unit, so it starts at login, and starts it now. Without `--start` it only writes the unit: run `systemctl --user enable --now mace` yourself to start it now and at every login. The service does not require an open terminal. User services normally stop after logout; enable user lingering through your system administrator if the service must survive logout or start before login. For a custom data location, pass the same `--data-dir` to the service installer and foreground server. Check status with `systemctl --user status mace`; stop with `systemctl --user stop mace`.
 
 ## Connect agents
 
@@ -135,7 +135,7 @@ Sources publish with their concepts after validation. Conflicts and protected pa
 
 Context uses **byte-v1**, an offline deterministic tokenizer with one token per UTF-8 byte. The complete compact JSON result, including provenance and token-count fields, is measured. Budgets are intentionally conservative and do not represent an LLM's tokenizer. Context defaults to 8,000 tokens, caps at 32,000, and reports truncation. Normalized source and configured input budgets also use byte-v1; output usage uses provider tokens.
 
-Limits for knowledge ingestion can be overridden before startup with `MACE_MAX_INPUT_MIB`, `MACE_BATCH_ITEMS`, `MACE_PDF_PAGES`, `MACE_FETCH_SECONDS`, `MACE_REDIRECTS`, `MACE_EXTRACT_SECONDS`, and `MACE_SOURCE_TOKENS`. Defaults are 50, 20, 200, 60, 5, 300, and 1000000 respectively. `MACE_SOURCE_TOKENS` is a hard cap; the synthesis budgets of the selected model usually allow less (see [adding sources](docs/ingestion.md#limits-updates-and-imports)). Values are bounded and validated at startup. Browser upload hints and server checks use the configured values. For persistent configuration, use a systemd user-unit environment override on Linux or the LaunchAgent’s `EnvironmentVariables` dictionary on macOS, then restart the service.
+Limits for knowledge ingestion can be overridden before startup with `MACE_MAX_INPUT_MIB`, `MACE_BATCH_ITEMS`, `MACE_PDF_PAGES`, `MACE_FETCH_SECONDS`, `MACE_REDIRECTS`, `MACE_EXTRACT_SECONDS`, and `MACE_SOURCE_TOKENS`. Defaults are 50, 20, 200, 60, 5, 300, and 1000000 respectively. Page history keeps at most `MACE_PAGE_REVISIONS` versions per page (default 50, 2–500) within `MACE_REVISION_MIB` MiB per page (default 16, 4–256). `MACE_SOURCE_TOKENS` is a hard cap; the synthesis budgets of the selected model usually allow less (see [adding sources](docs/ingestion.md#limits-updates-and-imports)). Values are bounded and validated at startup; `mace serve` refuses to start with a message naming an invalid value. Browser upload hints and server checks use the configured values. For persistent configuration, use a systemd user-unit environment override on Linux or the LaunchAgent’s `EnvironmentVariables` dictionary on macOS, then restart the service.
 
 ## Confidential document vaults
 
@@ -192,18 +192,13 @@ For an operational backup, stop MACE and copy the **entire data directory**, inc
 
 ## Development and checks
 
+Run every check, in the order CI runs them, before opening a pull request:
+
 ```bash
-.venv/bin/pytest -q
-.venv/bin/ruff check src tests scripts
-.venv/bin/ruff format --check src tests scripts
-cd frontend
-npm run build
-npx playwright install chromium
-npm run test:e2e
-cd ..
-.venv/bin/python scripts/benchmark.py
-.venv/bin/python -m build --no-isolation
+./scripts/check.sh                  # MACE_SKIP_OCR=1 ./scripts/check.sh without Tesseract
 ```
+
+It runs ruff, the Python tests, the OCR check, Prettier, the frontend build, the Playwright browser journeys, and the wheel build with a clean-install check. Run `npx playwright install chromium` in `frontend/` once on a new machine. Performance is measured separately with `.venv/bin/python scripts/benchmark.py`. See [testing, pull requests, and releases](docs/releasing.md) for CI, dependency updates, and the release process.
 
 The wheel includes the built browser assets; installed usage needs only Python, the declared dependencies, and OCR system packages. Rebuild the frontend before building the wheel. CI runs storage, API, MCP, ingestion, converter, and browser tests with a deterministic mock synthesis provider. No live-model call is part of the default checks.
 

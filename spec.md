@@ -1,6 +1,6 @@
 # MACE — Multi-Agent Context Engine
 
-**MVP specification · Implementation baseline · updated 2026-11-04**
+**MVP specification · Implementation baseline · updated 2026-12-19**
 
 **Implementation authorization:** The owner requested implementation on 2026-10-23. The application is now implemented in this repository. See [implementation notes](docs/architecture.md) for concrete dependency versions, conservative byte-v1 budgets, native converter choices, and initial limits, and [validation](docs/validation.md) for tested coverage and remaining release checks. This specification remains the target behavior; implementation does not imply every release acceptance criterion has been independently certified.
 
@@ -21,8 +21,8 @@ The knowledge lives in ordinary Markdown files using the Open Knowledge Format (
 | Projects | Create, name, rename, archive, export, and restore separate knowledge bases. |
 | Knowledge storage | One portable OKF v0.2 bundle per project; Markdown remains authoritative. |
 | Confidential documents | Named owner-scoped encrypted vaults with independent passphrases, optional PDF/OCR/model field extraction, encrypted backups, and approved agent imports/disclosures. |
-| Ingestion | File uploads and public HTTP(S) URLs; extraction followed by OpenAI-assisted wiki synthesis. |
-| OpenAI setup | API key and model configured in UI Settings. The key stays server-side. This reflects the clarified requirement: UI, not URL. |
+| Ingestion | File uploads and public HTTP(S) URLs; extraction followed by model-assisted wiki synthesis through the provider selected in Settings. |
+| Synthesis provider | OpenAI, Anthropic (Claude), or a local OpenAI-compatible server (for example LM Studio or Ollama), with its API key or server URL and the model configured in UI Settings. Keys stay server-side. |
 | Reading and editing | Search, project tree, Markdown reader, citations, backlinks, raw Markdown editor, preview, and conflict handling. Each concept page keeps a bounded local history with the actor of each change; the owner can inspect, restore, or delete earlier versions. |
 | Agent interface | Streamable HTTP MCP, including read/search/context tools and controlled page/source writes. |
 | Search | Local full-text search and link traversal. Embeddings are deferred. |
@@ -34,7 +34,7 @@ Future work includes multi-user authentication, project roles, cloud/VPS hosting
 
 ## 3. Main user journeys
 
-1. **Set up:** Start MACE, pair the browser with the local service, enter an OpenAI key in Settings, select a synthesis model, and test the connection. Reading and manual editing work without a key.
+1. **Set up:** Start MACE, pair the browser with the local service, choose a synthesis provider in Settings (OpenAI, Anthropic, or a local OpenAI-compatible server), enter its API key or server URL, select a model, and test the connection. Reading and manual editing work without a key.
 2. **Create a project:** Enter a name and optional description. MACE assigns an immutable project ID and creates an empty wiki with an index and change log.
 3. **Build knowledge:** Select a project, drop files or paste URLs, and submit. See extraction and synthesis progress, warnings, token usage, and links to the resulting pages.
 4. **Explore:** Browse the wiki tree, search by text/type/tag, follow related concepts and backlinks, and inspect each page's sources.
@@ -89,13 +89,14 @@ Runtime data lives outside the source checkout. This layout illustrates project 
   projects/<project-id>/
     project.json                   # Name, ID, archive state, timestamps
     wiki/                          # The OKF bundle boundary
-      index.md
-      log.md
+      index.md                     # Generated root index (with okf_version)
+      log.md                       # Generated change log
       concepts/
-        index.md
         deployment-process.md
+        <topic>/
+          index.md                 # Generated for each topic folder
+          <page>.md
       references/
-        index.md
         <source-id>/<version-hash>.md
       assets/
         <source-id>/<version-hash>.bin
@@ -131,7 +132,7 @@ title: Deployment process
 description: How this project prepares and releases changes.
 tags: [operations, deployment]
 generated:
-  by: mace/0.1.0
+  by: mace/0.2.0
   at: '2026-10-23T10:00:00Z'
 status: stable
 sources:
@@ -162,14 +163,14 @@ Offer two exports: an OKF bundle containing `wiki/`, and a full project archive 
 
 ### 5.5 Verifying pages
 
-Verification is the owner's statement that a page's content is correct. Only the owner verifies, with **Mark as verified** in the browser (`POST /api/projects/{id}/verification` with the page's `concept_id` and the `expected_revision` the browser shows), or by accepting a review proposal with **Accept and mark as verified**. No MCP tool verifies, and an agent cannot carry a verification in the text it writes.
+Verification is the owner's statement that a page's content is correct. Only the owner verifies, with **Mark as verified** in the browser (`POST /api/projects/{id}/verification` with the page's `concept_id` and the `expected_revision` the browser shows), or by accepting a review proposal with **Also mark accepted pages as verified** ticked (`mark_verified: true`). No MCP tool verifies, and an agent cannot carry a verification in the text it writes.
 
 - **Record.** Verifying appends `{by: mace/owner, at: <time>, content: <fingerprint>}` to the page's `verified` list, replacing any earlier MACE-issued record, and removes `mace.verification_stale`. The fingerprint is a SHA-256 digest of the frontmatter without `verified` and `mace`, with tags in their normalized spelling, plus the body: what the page says, not its protection, its tag spelling, or other MACE bookkeeping. The record lives in the Markdown, so it travels with exports and imports; in an imported archive it is the exporting owner's statement, which the importing owner accepts by importing it. Verifying changes only metadata; it is a new page revision with the history message "Mark as verified". A stale browser revision returns the usual conflict, so the owner cannot verify a version they have not seen.
 - **Status.** Every page has one status, shown in page reads, listings, and search results, and usable as a filter (`verification=verified|stale|unverified`, combinable with the `tags` filters):
   - `verified`: a MACE-issued record whose fingerprint matches the current content; or, for pages written before this feature or imported, a hand-written `verified` entry with no stale flag (shown as an asserted verification, not authenticated identity).
   - `stale`: the page was verified, but its content changed since. This includes a page whose MACE-issued record no longer matches (for example an edit on disk) and a page flagged `mace.verification_stale`.
   - `unverified`: neither.
-- **What makes a page stale.** Any write to a verified page: the owner's own edit or restore, an agent's `create_page` or `update_page`, and an ingestion or accepted proposal (unless accepted with **Accept and mark as verified**). Each removes MACE-issued records and sets `mace.verification_stale`, even when the writer copied the record into its text or left `verified` out. An outside edit to the file is stale because the fingerprint no longer matches. Moving a page and the link rewrites that a move or merge makes in other pages change only links, and merging one tag into another only relabels pages, so they keep a current verification. Tag normalization on write never affects the fingerprint.
+- **What makes a page stale.** Any write to a verified page: the owner's own edit or restore, an agent's `create_page` or `update_page`, and an ingestion or accepted proposal (unless accepted with **Also mark accepted pages as verified**). Each removes MACE-issued records and sets `mace.verification_stale`, even when the writer copied the record into its text or left `verified` out. An outside edit to the file is stale because the fingerprint no longer matches. Moving a page and the link rewrites that a move or merge makes in other pages change only links, and merging one tag into another only relabels pages, so they keep a current verification. Tag normalization on write never affects the fingerprint.
 - **Renewal.** Verifying a stale page again replaces the old record and clears the stale flag; imported or hand-written entries stay in the list. Renewal is always an explicit owner act; nothing renews automatically.
 - **Protection.** Verification does not change protection. A verified automatic page stays under automatic management: a later ingestion may still update it, which makes it stale, and the owner re-verifies or protects it. A protected page stays protected. Protecting, unprotecting, or verifying a page does not make it stale. Verifying is a judgement about content, not the owner's writing, and only the owner's writing protects a page (§6.3).
 
@@ -220,19 +221,15 @@ A manual edit by the owner sets the page to protected from automatic replacement
 
 If two sources disagree, keep their attributions and describe the disagreement or queue a review item. Do not silently choose a winner. Source refreshes mark dependent concepts for re-synthesis; they do not erase previous source captures. Automatically generated pages may update without per-page approval when validation succeeds and their base revisions still match. Review decides per page: the owner accepts, rejects, or edits and accepts each page, and a merge is accepted or rejected as a unit; the job leaves review when every page has a decision. Requesting changes sends a note that is added to the model's instructions as owner guidance, separate from the untrusted source text, and synthesizes the proposal again. A reviewed proposal is accepted against the same base revisions, the ones the model worked from, never the revisions current when the review opens; a proposal whose bases are stale is synthesized again instead of applied, so accepting one proposal can never undo another.
 
-## 7. OpenAI configuration and data handling
+## 7. Synthesis provider configuration and data handling
 
-Settings provides an API-key field, synthesis-model field, connection test, replace/remove controls, and input/output budget controls. The key is submitted once to the local backend, then displayed only as configured/unconfigured with a masked suffix. `OPENAI_API_KEY` may supply a deployment override; the UI clearly shows when this override is active. No key is stored in URLs, frontend bundles, browser local storage, wiki files, MCP responses, or logs.
+Settings offers three synthesis providers: OpenAI and Anthropic (Claude), each at its official endpoint, and a local OpenAI-compatible server at an owner-configured URL (for example LM Studio or Ollama). Settings provides a provider choice, an API-key field (optional for a local server), a server-URL field for a local server, a synthesis-model field, a connection test, replace/remove controls, and input/output budget controls; see [adding sources and knowledge](docs/ingestion.md). Each provider keeps its own saved key. A key is submitted once to the local backend, then displayed only as configured/unconfigured with a masked suffix. `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` may supply deployment overrides; the UI clearly shows when an override is active. With no Anthropic key, MACE can use the `ant auth login` sign-in of the computer that runs it. A local server never receives `OPENAI_API_KEY`. No key is stored in URLs, frontend bundles, browser local storage, wiki files, MCP responses, or logs.
 
 For the MVP, server-side secrets use an owner-only file (directory mode `0700`, secret file mode `0600` on Linux). This relies on the local OS account boundary and is not a claim of encrypted storage. Export and repository operations exclude that file. Client bearer tokens are stored as hashes and are revocable.
 
-Use the OpenAI Responses API with schema-constrained synthesis results, with explicit handling for refusal, incomplete output, and validation failure. [Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs?api-mode=responses) supports schema-shaped responses; application validation and evidence checks are still required. The selected model must support the needed features and pass the connection test; no model identifier is hard-coded in this draft.
+Every provider returns schema-constrained synthesis results, with explicit handling for refusal, incomplete output, and validation failure; application validation and evidence checks are still required. OpenAI uses the Responses API with [Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs?api-mode=responses). Anthropic uses the Messages API with a JSON-schema output format, and MACE checks the stop reason before parsing. A local server uses Chat Completions with a JSON-schema `response_format`. The selected model must support the needed features and pass the connection test. Synthesis budgets follow the selected model by default (§6.2); Settings shows the values in use and lets the owner set custom ones.
 
-Make requests with `store: false` and avoid creating persistent conversation objects. OpenAI documents that this [disables storage of Response objects](https://developers.openai.com/api/docs/guides/conversation-state); it is not a claim that every provider retention policy is disabled. The UI explains that ingestion sends extracted source content and relevant project excerpts to OpenAI. Ordinary browsing, full-text retrieval, and manual edits remain local and do not call an LLM.
-
-Use the official OpenAI endpoint in the MVP. Provider-neutral application interfaces allow later alternate endpoints/providers, but configuring arbitrary base URLs is outside the first release.
-
-**Update:** Settings now also offers Anthropic's Claude (official endpoint) and a local OpenAI-compatible server at an owner-configured URL; see [adding sources and knowledge](docs/ingestion.md). Synthesis budgets follow the selected model by default (§6.2); Settings shows the values in use and lets the owner set custom ones.
+OpenAI requests use `store: false` and create no persistent conversation objects. OpenAI documents that this [disables storage of Response objects](https://developers.openai.com/api/docs/guides/conversation-state); it is not a claim that every provider retention policy is disabled. Anthropic requests fall under Anthropic's API data-retention policy. With a local server on the same computer, source text does not leave it. The UI explains that ingestion sends extracted source content and relevant project excerpts to the selected provider. Ordinary browsing, full-text retrieval, and manual edits remain local and do not call an LLM.
 
 ## 8. Browser UI
 
@@ -245,13 +242,13 @@ Use the official OpenAI endpoint in the MVP. Provider-neutral application interf
 | Tags | Tags and types with page counts; several tags combine (AND) as a filter; suggested near-duplicate tags and merging one tag into another. |
 | Page editor | Raw Markdown and frontmatter, preview, validation feedback, explicit Save/Cancel, unsaved-change warning, and stale-write conflict handling. |
 | Page history | Changes to one concept page, newest first, with actor, time, message, and a diff against the version before; restore a version as a new protected owner edit; delete earlier versions. |
-| Review | Conflicting change sets with before/after/source views; accept, accept and mark as verified, edit, or reject. |
+| Review | Change sets that need review, with a **Notes and sources** tab and a **Pages changed** tab of before/after diffs, previews, and an editor per page. Accept, edit and accept, or reject each page; **Accept reviewed changes** / **Reject change set** decide the whole proposal, and **Accept the rest** / **Reject the rest** the pages not yet decided. **Also mark accepted pages as verified** verifies the accepted pages. **Request changes** sends a note and synthesizes the proposal again. A proposal based on outdated pages can only be synthesized again. |
 | Notifications and activity | A header status of MACE's running and queued jobs with their stage, and a count of everything that waits for the owner across projects: reviews (including merge suggestions), vault requests with their expiry, failed jobs not yet dismissed, and agent connections awaiting approval. Both poll owner-only endpoints (`GET /api/jobs/active`, `GET /api/waiting`) that read job state from SQLite and requests from memory, never page files. |
-| Settings | OpenAI key/model/budgets, connection status, service information, MCP client-token creation/revocation, and the project selection of each connection. |
+| Settings | Synthesis provider, its key or local server URL, model and budgets, connection status, service information, MCP client-token creation/revocation, and the project selection of each connection. |
 | Vault | Named-vault creation/selection with independent passphrase/recovery unlocking; optional field extraction and review; progress/errors beside import controls; early size warnings; encrypted document/catalog storage; agent approvals; rename/delete; per-vault backup/restore. |
 | Vault approval page | Opened by the service or reached from the workspace's pending-request list, never from a link supplied to an agent. Named-vault selection, local unlocking, document/field review, and explicit import/disclosure approval or denial. Shows an unknown requested vault name to the owner. Clear local secrets after a decision. |
 
-Permit manual page creation and editing even when OpenAI is unavailable. Rename/move changes the path-based concept ID and must update internal links and source references transactionally. Prefer deprecation over destructive page deletion in the MVP.
+Permit manual page creation and editing even when no synthesis provider is configured or reachable. Rename/move changes the path-based concept ID and must update internal links and source references transactionally. Prefer deprecation over destructive page deletion in the MVP.
 
 The editor changes knowledge concepts. Captured source-version pages are immutable evidence, and generated indexes/logs are managed by MACE; show them read-only with a clear explanation. Correct extracted source content by creating an attributed replacement version, preserving the original capture.
 
@@ -265,7 +262,7 @@ Desktop browsers are the primary target, with usable narrow-screen layouts. Prov
 
 Expose `http://127.0.0.1:7820/mcp` using Streamable HTTP. Use the official Python MCP SDK and pin a tested dependency version at implementation time. Target the published [2026-07-28 transport revision](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http), with SDK-supported 2025-11-25 compatibility tested for older local clients. Do not assume all clients support the same protocol era. If the chosen SDK cannot provide both, resolve and document the supported compatibility matrix before release.
 
-MCP clients authenticate with a local bearer token, separate from the OpenAI key. Each client has an audit label, a read-only or read/write capability, and a project scope: all projects (which includes later ones) or 1–200 projects that the owner selects. The owner can change the scope of a connection at any time, and the next request uses it. A project outside the scope gives the same `PROJECT_NOT_FOUND` result as an unknown ID for each operation, and `list_projects` omits it. These are local integration credentials for one owner, not a multi-user roles system. Agent writes are an explicit capability selected when creating the token; read-only is the default. Long-running ingestion returns a job ID promptly and uses polling for status.
+MCP clients authenticate with a local bearer token, separate from any synthesis provider key. Each client has an audit label, a read-only or read/write capability, and a project scope: all projects (which includes later ones) or 1–200 projects that the owner selects. The owner can change the scope of a connection at any time, and the next request uses it. A project outside the scope gives the same `PROJECT_NOT_FOUND` result as an unknown ID for each operation, and `list_projects` omits it. These are local integration credentials for one owner, not a multi-user roles system. Agent writes are an explicit capability selected when creating the token; read-only is the default. Long-running ingestion returns a job ID promptly and uses polling for status.
 
 OAuth connections use authorization code with S256 PKCE and the paired browser as the owner login for explicit consent. No external identity account is required. MCP discovery advertises local protected-resource and authorization-server metadata, dynamic client registration, token refresh, and revocation. The owner explicitly approves each connection as read-only (`mace:read`) or, when requested by the client, read/write (`mace:read mace:write`), and selects all projects or specific projects. The project scope belongs to the grant, not to an OAuth scope string, so a refresh cannot change it. Agents never gain browser administration access. Existing manually configured client tokens continue to work.
 
@@ -324,9 +321,9 @@ URLs, agent arguments, or model context. Existing single vaults appear as Person
 without re-encryption. Selecting another vault drops the prior unlocked state.
 
 Web imports default to optional field extraction: read PDF text or use local OCR,
-then send extracted text through the local API to the configured OpenAI model.
-Use bounded isolated converters, existing model/budget settings, structured output,
-`store=false`, and no tools. Display the transmission behavior before extraction;
+then send extracted text through the local API to the configured synthesis provider
+and model. Use bounded isolated converters, existing model/budget settings, structured
+output (with `store=false` for OpenAI), and no tools. Display the transmission behavior before extraction;
 require review/editing before browser encryption and final storage. Suggested fields
 include passport_number, full_name, date_of_birth, nationality, issue_date,
 expiry_date, and certificate_number; never invent missing values. Up to 20 string
@@ -385,7 +382,7 @@ Multiple agents may read concurrently. All service-mediated writes use one per-p
 
 Publication stages files, records a durable journal and before-images, applies atomic per-file replacements, then advances the project revision and indexes. Multiple file renames are not assumed to be one filesystem transaction. API/MCP readers wait during the short publication window; recovery completes or rolls back an interrupted transaction before serving that project. Content that the index cannot store is refused before the commit point, and a journal that recovery cannot replay is set aside with a diagnostic, so it cannot stop later startups. Completed publications keep no page snapshots. A compact SQLite receipt records idempotency keys and affected paths so interrupted ingestion is not repeated. A second service process using the same data directory must refuse to start.
 
-Filesystem watching plus a startup/rescan pass detects external Markdown edits. Valid changes update the index without retaining previous contents; invalid files remain on disk with diagnostics and are omitted from normal retrieval until repaired. Never replace an invalid external file with the last indexed copy automatically. External editors do not participate in the service lock: coherent publication and conflict guarantees apply to UI/API/MCP writes; simultaneous direct filesystem writes require detection, preserved copies, and user resolution.
+A startup scan plus a polling scan every five seconds detects external Markdown edits. Valid changes update the index without retaining previous contents; invalid files remain on disk with diagnostics and are omitted from normal retrieval until repaired. Never replace an invalid external file with the last indexed copy automatically. External editors do not participate in the service lock: coherent publication and conflict guarantees apply to UI/API/MCP writes; simultaneous direct filesystem writes require detection, preserved copies, and user resolution.
 
 Acknowledged saves survive restart. Persist queue transitions and recovery markers. On restart, queued work resumes; interrupted work is reconciled from stored stages. Source deduplication and idempotency keys prevent duplicate publications, without claiming exactly-once billing for external API calls.
 
@@ -400,7 +397,7 @@ flowchart LR
   A --> D[SQLite jobs and search index]
   A --> J[Ingestion worker]
   J --> E[Document extractors]
-  J --> O[OpenAI API]
+  J --> O[Synthesis provider: OpenAI, Anthropic, or local server]
   J --> A
 ```
 
@@ -408,7 +405,7 @@ Use a modular monolith: one service process with a bounded durable job worker an
 
 Separate modules by responsibility: project registry, OKF store/validator, source capture/extraction, synthesis provider, change-set publication, search/context retrieval, credentials/policy, and transport adapters. UI and MCP must call the same application services, not maintain separate write paths. No Redis, hosted vector database, or distributed workflow engine is required for the MVP.
 
-Proposed installed interface: `mace serve --host 127.0.0.1 --port 7820 --data-dir <path>`. This command is implemented; installation steps are in README.md. Provide a Linux user-level systemd service and a documented foreground mode. The service must run without an open terminal after installation, recover after process restart, and retain its configured data location. A packaged container can follow after the native service works; cloud deployment is not part of this phase.
+Proposed installed interface: `mace serve --host 127.0.0.1 --port 7820 --data-dir <path>`. This command is implemented; installation steps are in README.md. Provide a Linux user-level systemd service, a macOS LaunchAgent (`mace install-service`), and a documented foreground mode. The service must run without an open terminal after installation, recover after process restart, and retain its configured data location. A packaged container can follow after the native service works; cloud deployment is not part of this phase.
 
 ## 12. Security and future access control
 
@@ -430,9 +427,9 @@ Moving to a VPS requires authenticated remote sessions, TLS, remote MCP authoriz
 
 The MVP is complete when the following observable outcomes pass:
 
-1. A clean supported Linux installation starts one persistent localhost service with a working UI, API, and MCP endpoint.
+1. A clean supported Linux or macOS installation starts one persistent localhost service with a working UI, API, and MCP endpoint.
 2. Two named projects retain their identity after rename/restart, and their search, source, job, and context results remain isolated.
-3. The UI can set/test/replace/remove an OpenAI key; the saved key never appears in browser storage, generated files, responses, exports, or logs.
+3. The UI can set/test/replace/remove a provider API key (OpenAI or Anthropic) and a local server URL; the saved key never appears in browser storage, generated files, responses, exports, or logs.
 4. A representative fixture from every committed format in section 6 extracts useful content, including scanned PDF and document-image OCR; unsupported, oversized, corrupt, and encrypted inputs fail clearly.
 5. A public page and a downloadable document URL produce captured source versions, cited concept pages, working internal links, and refreshed index/log files.
 6. Two overlapping sources enrich shared concepts; a contradictory source preserves both attributions or produces an explicit review item.
@@ -448,7 +445,7 @@ The MVP is complete when the following observable outcomes pass:
 16. A bundle export passes the pinned OKF structural checks, retains source provenance, and is readable without MACE. Full-project export/import carries current project metadata and omits page history.
 17. Unknown OKF metadata/types and valid v0.1 content survive import/edit/export; broken links appear as warnings.
 18. Malicious Markdown, source prompt injection, traversal uploads, archive escapes, and private-network URL/redirect targets fail their relevant controls.
-19. Missing keys, OpenAI errors, rate limits, network interruption, and low-quality extraction show actionable status without corrupting published knowledge.
+19. Missing keys, provider errors, rate limits, network interruption, and low-quality extraction show actionable status without corrupting published knowledge.
 20. On a documented 4-core/8-GiB SSD reference machine with 10,000 pages and up to 100 MiB of normalized text in one project, warm page reads target p95 under 200 ms and ordinary searches under 500 ms. Record measured results; LLM latency is excluded.
 
 21. Vault files and confidential metadata remain encrypted in durable storage; vault names are visible plaintext. Model extraction and agent imports use transient plaintext, while owner downloads and approved disclosures leave vault protection. Unlock passphrases and recovery keys never enter backend requests or URLs.
@@ -464,7 +461,7 @@ Use unit tests for storage/format rules and retrieval budgeting, integration tes
 
 1. **Foundation:** Project registry, OKF read/write/validation, local credentials, revision-safe persistence, and service lifecycle.
 2. **Browse/edit:** Project UI, Markdown reader/editor, search and portable import/export.
-3. **Ingestion:** File/URL capture, supported converters/OCR, durable jobs, OpenAI Settings, synthesis, citations, and change-set review.
+3. **Ingestion:** File/URL capture, supported converters/OCR, durable jobs, synthesis-provider Settings, synthesis, citations, and change-set review.
 4. **Agent access:** MCP adapters, context packs, client capabilities, and multi-client concurrency verification.
 5. **Release readiness:** Failure recovery, security/format fixtures, performance measurement, packaging, and operational documentation.
 

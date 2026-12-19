@@ -208,3 +208,73 @@ def test_old_installer_script_runs_the_command(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["install-user-service.py", "--start"])
     runpy.run_path(str(Path(__file__).parents[1] / "scripts/install-user-service.py"), run_name="__main__")
     assert [argv[1:] for argv in seen] == [["install-service", "--start"]]
+
+
+def test_linux_unit_gives_the_service_a_private_runtime_directory(installer, monkeypatch, tmp_path):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(installer.subprocess, "run", Mock())
+    installer.install_linux(tmp_path / "bin/mace", tmp_path / "data", False)
+    unit = (tmp_path / ".config/systemd/user/mace.service").read_text()
+    # PrivateTmp hides /tmp from `mace pair`; the runtime directory stays visible and writable.
+    assert "RuntimeDirectory=mace\n" in unit and "RuntimeDirectoryMode=0700\n" in unit
+
+
+def test_control_socket_fallback_prefers_runtime_directories(monkeypatch, tmp_path):
+    from mace import api
+
+    unit_dir, user_dir = tmp_path / "unit", tmp_path / "user"
+    unit_dir.mkdir()
+    user_dir.mkdir()
+    monkeypatch.setenv("RUNTIME_DIRECTORY", str(unit_dir))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(user_dir))
+    assert Path(api._control_dir()).parent == unit_dir
+    monkeypatch.delenv("RUNTIME_DIRECTORY")
+    assert Path(api._control_dir()).parent == user_dir
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "missing"))
+    monkeypatch.setattr(api.os, "getuid", lambda: -1)  # no /run/user/-1
+    fallback = Path(api._control_dir())
+    assert fallback.parent == Path(api.tempfile.gettempdir())
+    fallback.rmdir()
+
+
+def test_pair_reaches_a_service_whose_data_path_is_too_long_for_a_socket(monkeypatch, tmp_path, capsys):
+    import tempfile
+
+    from fastapi.testclient import TestClient
+
+    from mace import api
+    from mace.cli import main
+
+    runtime = Path(tempfile.mkdtemp(prefix="rt-"))
+    monkeypatch.delenv("RUNTIME_DIRECTORY", raising=False)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
+    data = tmp_path / ("d" * 120)
+    try:
+        with TestClient(api.create_app(data, start_workers=False)):
+            pointer = (data / "control.path").read_text()
+            assert Path(pointer).parent.parent == runtime
+            monkeypatch.setattr(sys, "argv", ["mace", "pair", "--data-dir", str(data)])
+            main()
+            assert capsys.readouterr().out.strip()
+        assert not (data / "control.path").exists() and list(runtime.iterdir()) == []
+    finally:
+        runtime.rmdir()
+
+
+def test_serve_reports_an_invalid_limit_as_a_usage_error(monkeypatch, tmp_path, capsys):
+    import types
+
+    from mace.cli import main
+
+    broken = types.ModuleType("mace.api")
+
+    def refuse(name):
+        raise ValueError("MACE_PAGE_REVISIONS must be between 2 and 500.")
+
+    broken.__getattr__ = refuse
+    monkeypatch.setitem(sys.modules, "mace.api", broken)
+    monkeypatch.setattr(sys, "argv", ["mace", "serve", "--data-dir", str(tmp_path / "data")])
+    with pytest.raises(SystemExit) as exit_info:
+        main()
+    assert exit_info.value.code == 2
+    assert "MACE_PAGE_REVISIONS must be between 2 and 500." in capsys.readouterr().err

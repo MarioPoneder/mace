@@ -267,6 +267,24 @@ class Boundary:
                 principal_context.reset(token_context)
 
 
+def _control_dir():
+    """A new private directory with a short path for the control socket.
+
+    Prefer the systemd runtime directory and then the owner's runtime directory, which
+    `mace pair` can reach; a unit with PrivateTmp=yes has a /tmp that no other process sees.
+    """
+    candidates = [os.environ.get("RUNTIME_DIRECTORY", "").split(":")[0], os.environ.get("XDG_RUNTIME_DIR")]
+    if hasattr(os, "getuid"):
+        candidates.append(f"/run/user/{os.getuid()}")
+    for candidate in candidates:
+        if candidate and os.path.isdir(candidate):
+            try:
+                return tempfile.mkdtemp(prefix="mace-", dir=candidate)
+            except OSError:
+                continue
+    return tempfile.mkdtemp(prefix="mace-")
+
+
 def create_app(
     data_dir,
     port=7820,
@@ -357,8 +375,9 @@ def create_app(
             server = await asyncio.start_unix_server(local_pair, path=socket_path, limit=128)
         except OSError:
             # Socket paths hold about 100 bytes. For a long data directory, use a short
-            # private directory and record its location for `mace pair`.
-            socket_path = Path(tempfile.mkdtemp(prefix="mace-")) / "control.sock"
+            # private directory and record its location for `mace pair`. It must be one the
+            # owner's other processes can see: the systemd unit has a private /tmp.
+            socket_path = Path(_control_dir()) / "control.sock"
             server = await asyncio.start_unix_server(local_pair, path=socket_path, limit=128)
             atomic_write(pointer, str(socket_path).encode())
         os.chmod(socket_path, 0o600)

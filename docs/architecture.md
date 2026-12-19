@@ -10,7 +10,10 @@ MACE is one FastAPI process with a React/TypeScript UI and the official MCP Pyth
   secrets.json               optional saved provider keys: OpenAI, Anthropic, local (0600)
   state.sqlite               jobs, retry receipts, OAuth grants/credentials, browser sessions, clients and their project scopes, page history, derived pages/FTS/links
   control.sock               owner-only (0600) local pairing control
-  control.path               pointer to a short temporary socket path, only when the data path is too long
+  control.path               pointer to a short socket path, only when the data path is too long: in the
+                             runtime directory ($RUNTIME_DIRECTORY, $XDG_RUNTIME_DIR, /run/user/<uid>)
+                             if there is one, which `mace pair` can reach under the systemd unit's
+                             private /tmp; otherwise in the temporary directory
   vault/<opaque-id>.json     plaintext name plus browser-encrypted envelope
   vault/encrypted.json       legacy vault, automatically shown as Personal
   projects/<uuid>/
@@ -128,7 +131,7 @@ Two owner-only browser endpoints feed the header status and the notification cou
 }
 ```
 
-- `reviews` are jobs in `needs_review`, newest first. `kind` is `source` for an ingested source and `reorganise` for merge suggestions. `pages` are the pages the proposal writes and `retired` the pages a merge removes. `outdated` is true when one of those pages changed since the model saw it (`outdated_pages`), by the same check as the review screen; accepting such a proposal is refused until it is synthesized again. `model` is absent for jobs that ran before MACE recorded it.
+- `reviews` are jobs in `needs_review`, newest first. `kind` is `source` for an ingested source and `suggest_merges` for merge suggestions (`reorganise` for merge-suggestion jobs created before the rename). `pages` are the pages the proposal writes and `retired` the pages a merge removes. `outdated` is true when one of those pages changed since the model saw it (`outdated_pages`), by the same check as the review screen; accepting such a proposal is refused until it is synthesized again. `model` is absent for jobs that ran before MACE recorded it.
 - `vault_requests` are pending vault disclosures and imports, soonest to expire first. `id` opens the approval page as `/?vault_request=<id>`.
 - `failed_jobs` are jobs that failed in the last seven days and that the owner has not dismissed, newest first. `POST /api/projects/{project_id}/jobs/{job_id}/dismiss` dismisses one (it returns the job with `dismissed_at`; only failed jobs can be dismissed, otherwise 409). Retrying a job clears its dismissal.
 - `agent_approvals` are OAuth connections waiting for consent. MACE stores approval request IDs only as hashes, so this list cannot open an approval: the agent's login flow opened the approval page itself, and an abandoned one disappears when it expires after ten minutes.
