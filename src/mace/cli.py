@@ -33,8 +33,29 @@ def main():
     )
     pair = commands.add_parser("pair", help="Print a fresh short-lived browser pairing code")
     pair.add_argument("--data-dir", type=Path, default=default_data_dir())
+    service = commands.add_parser(
+        "install-service", help="Start MACE at login: a systemd user service or a macOS LaunchAgent"
+    )
+    service.add_argument("--data-dir", type=Path, default=default_data_dir())
+    service.add_argument("--start", action="store_true", help="Enable and start the service now")
+    service.add_argument(
+        "--public-origin",
+        metavar="URL",
+        help="Pass --public-origin to the service: the https:// origin of a trusted private proxy",
+    )
     args = parser.parse_args()
     data_dir = args.data_dir.expanduser().resolve()
+    if args.command == "install-service":
+        from .user_service import install
+
+        origin = None
+        try:
+            if args.public_origin is not None:
+                origin = public_origin(args.public_origin)[0]
+            install(data_dir, args.start, origin)
+        except ValueError as exc:
+            parser.error(str(exc))
+        return
     if args.command == "pair":
         try:
             with socket.socket(socket.AF_UNIX) as sock:
