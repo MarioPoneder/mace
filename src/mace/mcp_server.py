@@ -123,8 +123,17 @@ def build_mcp(service, oauth=None):
         tag: str | None = None,
         cursor: str | None = None,
         limit: int = 100,
+        tags: list[str] | None = None,
     ):
-        """List pages with optional path, type, and tag filters."""
+        """List pages with optional path, type, and tag filters. A page matches only if it has
+        every tag in tags (and tag). Tags are compared in normalized form (see list_tags)."""
+
+    @tool
+    def list_tags(project_id: str):
+        """List the project's tags and page types with their page counts, most used first.
+
+        Reuse these names in pages you write. MACE normalizes every tag on write: lowercase,
+        hyphens for spaces and underscores, no leading '#', no duplicates."""
 
     @tool
     def read_page(project_id: str, concept_id: str):
@@ -139,8 +148,10 @@ def build_mcp(service, oauth=None):
         limit: int = 20,
         cursor: str | None = None,
         include_inactive: bool = False,
+        tags: list[str] | None = None,
     ):
-        """Search local full text, excluding draft/deprecated pages by default."""
+        """Search local full text, excluding draft/deprecated pages by default.
+        Results must have every tag in tags (and tag)."""
 
     @tool
     def get_context(
