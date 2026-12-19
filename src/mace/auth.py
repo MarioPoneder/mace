@@ -82,7 +82,7 @@ class Credentials:
     def __init__(self, store):
         self.store = store
         self.lock = threading.RLock()
-        self.failures = []
+        self.failures = 0
         self.pairing_code = None
         self.pairing_deadline = 0
         with self.store.sql() as db:
@@ -93,6 +93,7 @@ class Credentials:
         with self.lock:
             self.pairing_code = secrets.token_urlsafe(18)
             self.pairing_deadline = time.monotonic() + 600
+            self.failures = 0
             return self.pairing_code
 
     def pair(self, code):
@@ -103,15 +104,18 @@ class Credentials:
         that only the operating-system account can read.
         """
         with self.lock:
-            self.failures = [t for t in self.failures if time.monotonic() - t < 60]
-            if len(self.failures) >= 5:
-                raise MaceError("LIMIT_EXCEEDED", "Too many pairing attempts. Wait one minute.", 429)
+            # Wrong guesses count against the code they guess, not against pairing as a whole:
+            # after five, that code is spent and the owner runs mace pair for a new one. A
+            # global counter would let any local process keep pairing locked out for good.
             if (
                 not self.pairing_code
                 or time.monotonic() > self.pairing_deadline
                 or not hmac.compare_digest(code.encode(), self.pairing_code.encode())
             ):
-                self.failures.append(time.monotonic())
+                if self.pairing_code:
+                    self.failures += 1
+                    if self.failures >= 5:
+                        self.pairing_code = None
                 raise MaceError(
                     "AUTH_REQUIRED", "Invalid or expired pairing code. Run mace pair locally.", 401
                 )

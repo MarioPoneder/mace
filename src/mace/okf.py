@@ -13,8 +13,18 @@ MAX_PAGE_BYTES = 2 * 1024 * 1024
 LINK = re.compile(r"(?<!!)\[[^\]]*\]\(([^\s)]+)(?:\s+[^)]*)?\)")
 
 
+# Folders only MACE writes: captured source versions and their assets.
+SYSTEM_AREAS = ("references", "assets")
+
+
 def reserved(path):
-    return PurePosixPath(path).name in {"index.md", "log.md"}
+    # Case-insensitive: on APFS or NTFS concepts/x/INDEX.md is the same file as the generated index.
+    return PurePosixPath(path).name.casefold() in {"index.md", "log.md"}
+
+
+def system_area(concept_id):
+    """Whether an ID lies in a folder only MACE writes, in any spelling of its case."""
+    return "/" in concept_id and concept_id.split("/", 1)[0].casefold() in SYSTEM_AREAS
 
 
 # Every new page, from any writer, lives under concepts/, optionally in subfolders by area.
@@ -233,15 +243,35 @@ def redirect(concept_id, body, redirects):
     return LINK.sub(replace, body)
 
 
-def normalize_tag(tag):
-    """One spelling per tag: lowercase, hyphens for spaces and underscores, no leading '#'."""
+MAX_TAGS, MAX_TAG_LENGTH = 64, 64
+
+
+def _spell(tag):
     tag = re.sub(r"[\s_]+", "-", tag.strip().lstrip("#").strip().lower())
     return re.sub(r"-{2,}", "-", tag).strip("-")
 
 
+def normalize_tag(tag):
+    """One spelling per tag: lowercase, hyphens for spaces and underscores, no leading '#'.
+
+    Longer tags are cut to MAX_TAG_LENGTH characters: writers are refused them (check_tags), and
+    imported or hand-edited pages are bounded this way.
+    """
+    return _spell(tag)[:MAX_TAG_LENGTH].strip("-")
+
+
 def normalize_tags(tags):
-    """Normalized tags in their first order, without empty tags or duplicates."""
-    return list(dict.fromkeys(t for t in (normalize_tag(tag) for tag in tags) if t))
+    """Normalized tags in their first order, without empty tags or duplicates, at most MAX_TAGS."""
+    return list(dict.fromkeys(t for t in (normalize_tag(tag) for tag in tags) if t))[:MAX_TAGS]
+
+
+def check_tags(meta):
+    """Refuse a write with more tags, or longer tags, than a page keeps."""
+    spelled = list(dict.fromkeys(t for t in (_spell(tag) for tag in meta.get("tags") or []) if t))
+    if len(spelled) > MAX_TAGS:
+        raise MaceError("VALIDATION_ERROR", f"A page may carry at most {MAX_TAGS} tags.")
+    if any(len(t) > MAX_TAG_LENGTH for t in spelled):
+        raise MaceError("VALIDATION_ERROR", f"A tag may be at most {MAX_TAG_LENGTH} characters long.")
 
 
 def normalize_page(markdown, path):

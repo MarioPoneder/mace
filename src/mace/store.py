@@ -16,13 +16,49 @@ from pathlib import Path
 from . import indexes, okf
 from .errors import MaceError
 from .limits import PAGE_REVISIONS, REVISION_BYTES
-from .util import atomic_write, digest, dumps, fsync_dir, now, page_path, paginate, safe_path, token_count
+from .util import (
+    atomic_write,
+    digest,
+    dumps,
+    exact_case,
+    fsync_dir,
+    now,
+    page_path,
+    paginate,
+    safe_path,
+    token_count,
+)
 
 LOG_ENTRIES = 1000
 LOG_TRIMMED = "## Older entries\n\n- Earlier entries were removed to keep this log bounded.\n"
 # Changes MACE makes on its own, such as tag normalization. Never the owner's writing.
 SYSTEM = "mace:system"
 MAX_FILTER_TAGS = 20
+# Spelling suggestions compare tag pairs; only the most used tags take part, to bound the work.
+MAX_SPELLING_TAGS = 1000
+# Frontmatter only MACE writes: which capture a page is, and that MACE generated it, from what.
+SYSTEM_MACE_KEYS = ("source", "managed", "model", "source_hash")
+
+
+def keep_system_metadata(meta, current):
+    """No writer sets MACE's own provenance: it keeps the current page's values, or has none."""
+    current = current or {}
+    if "generated" in current:
+        meta["generated"] = current["generated"]
+    else:
+        meta.pop("generated", None)
+    was = current.get("mace") if isinstance(current.get("mace"), dict) else {}
+    mace = meta.get("mace")
+    if not isinstance(mace, dict):
+        mace = meta["mace"] = {}
+    for key in SYSTEM_MACE_KEYS:
+        if key in was:
+            mace[key] = was[key]
+        else:
+            mace.pop(key, None)
+    if not mace:
+        meta.pop("mace")
+    return meta
 
 
 def edit_distance(a, b, limit):
@@ -375,6 +411,7 @@ class Store:
         before = {}
         for rel in changes:
             path = safe_path(root, rel)
+            exact_case(root, rel)
             before[rel] = base64.b64encode(path.read_bytes()).decode() if path.exists() else None
         record = {
             "id": txid,
@@ -693,15 +730,34 @@ class Store:
                 name = parent[name]
             return name
 
-        for i, a in enumerate(names):
-            for b in names[i + 1 :]:
-                reason = similar(a, b)
-                if reason:
-                    parent[root(a)] = root(b)
-                    reasons.setdefault((a, b), reason)
-        groups = {}
+        def join(a, b):
+            a, b = min(a, b), max(a, b)
+            reason = similar(a, b)
+            if reason:
+                parent[root(a)] = root(b)
+                reasons.setdefault((a, b), reason)
+
+        # Same letters with other hyphens, or the same singular: one pass over buckets, not all pairs.
+        for key in (lambda n: n.replace("-", ""), lambda n: singular(n.replace("-", ""))):
+            buckets = {}
+            for name in names:
+                buckets.setdefault(key(name), []).append(name)
+            for members in buckets.values():
+                for other in members[1:]:
+                    join(members[0], other)
+        # Misspellings are at most two edits apart, so only tags of nearly equal length can match.
+        common = sorted(names, key=lambda n: (-counts[n], n))[:MAX_SPELLING_TAGS]
+        common.sort(key=len)
+        for i, a in enumerate(common):
+            for b in common[i + 1 :]:
+                if len(b) - len(a) > 2:
+                    break
+                join(a, b)
+        groups, group_reasons = {}, {}
         for name in names:
             groups.setdefault(root(name), []).append(name)
+        for (a, _), reason in reasons.items():
+            group_reasons.setdefault(root(a), set()).add(reason)
         items = []
         for members in groups.values():
             if len(members) < 2:
@@ -712,7 +768,7 @@ class Store:
                 {
                     "suggested": members[0],
                     "tags": [{"name": n, "count": counts[n]} for n in members],
-                    "reasons": sorted({r for (a, b), r in reasons.items() if a in members}),
+                    "reasons": sorted(group_reasons.get(root(members[0]), ())),
                 }
             )
         items.sort(key=lambda g: (-sum(t["count"] for t in g["tags"]), g["suggested"]))
@@ -932,7 +988,7 @@ class Store:
     ):
         with self.lock(project_id):
             rel = page_path(concept_id)
-            if okf.reserved(rel) or concept_id.startswith(("references/", "assets/")):
+            if okf.reserved(rel) or okf.system_area(concept_id):
                 raise MaceError("FORBIDDEN", "Source versions and generated indexes/logs are read-only.", 403)
             if create:
                 okf.check_new_concept_id(concept_id)
@@ -945,11 +1001,14 @@ class Store:
                         raise MaceError("REVISION_CONFLICT", "Idempotency key already used.", 409)
                     return self.read_page(project_id, concept_id)
             meta, body = okf.parse(markdown, rel)
+            okf.check_tags(meta)
             current = None
             if not create:
                 current_path = safe_path(self.project_dir(project_id) / "wiki", rel)
                 if current_path.exists():
                     current = okf.parse(current_path.read_text(), rel)[0]
+            # A writer cannot claim a page is a source capture or that MACE generated it.
+            keep_system_metadata(meta, current)
             # Every write, by anyone, ends a verification: only the owner's explicit act renews it,
             # and no writer can carry a MACE-issued verification in its text.
             okf.expire_verification(meta, current)
@@ -1088,6 +1147,7 @@ class Store:
         page_path(concept_id)
         with self.lock(project_id):
             self.project(project_id)
+            self.ensure_writable(project_id)
             with self.sql() as db:
                 db.execute(
                     """DELETE FROM revisions WHERE project=?1 AND id=?2 AND seq<
@@ -1159,11 +1219,7 @@ class Store:
     def move(self, project_id, concept_id, new_id, expected_revision):
         with self.lock(project_id):
             old = self.read_page(project_id, concept_id)
-            if (
-                old["read_only"]
-                or okf.reserved(page_path(new_id))
-                or new_id.startswith(("references/", "assets/"))
-            ):
+            if old["read_only"] or okf.reserved(page_path(new_id)) or okf.system_area(new_id):
                 raise MaceError("FORBIDDEN", "Only knowledge concepts can move.", 403)
             # Moving is also how a page created elsewhere joins concepts/.
             okf.check_new_concept_id(new_id)
@@ -1378,8 +1434,13 @@ class Store:
                     "SELECT id FROM pages WHERE project=? AND json_extract(metadata,'$.mace.source.id')=? AND diagnostic IS NULL ORDER BY json_extract(metadata,'$.mace.source.captured_at') DESC,id DESC",
                     (project_id, source_id),
                 ).fetchall()
+            # Only captures under references/<source>/ are versions of it: any other page can
+            # carry a mace.source mapping in its frontmatter.
+            prefix = f"references/{source_id}/"
             candidates = [
-                safe_path(self.project_dir(project_id) / "wiki", row["id"] + ".md") for row in versions
+                safe_path(self.project_dir(project_id) / "wiki", row["id"] + ".md")
+                for row in versions
+                if row["id"].startswith(prefix) and "/" not in row["id"][len(prefix) :]
             ]
             if version:
                 candidates = [safe_path(root, version + ".md")]
