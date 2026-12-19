@@ -32,7 +32,7 @@ Approval requests expire after ten minutes and authorization codes after two min
 
 The browser pairing code proves that you control the operating-system account that runs this MACE instance. Loopback access alone does not: an agent or another local process can also reach the port. The code is separate from your agent's provider login and from the OpenAI key used for synthesis and optional vault field extraction. OAuth does not expose that API key. Never give a pairing code to an agent.
 
-MACE must run on the same machine as the MCP client process. `127.0.0.1` inside SSH, a container, or a cloud agent refers to that environment. MACE remains loopback-only: hosted ChatGPT Work and Claude web connectors cannot reach it directly. OAuth adds browser approval, not a public endpoint or relay. Claude Cowork's plugin setup is also separate from the legacy Claude Desktop configuration below.
+MACE must run on the same machine as the MCP client process, unless you set up a private proxy as described under [Agents on other devices](#agents-on-other-devices). `127.0.0.1` inside SSH, a container, or a cloud agent refers to that environment. MACE remains loopback-only: hosted ChatGPT Work and Claude web connectors cannot reach it directly. OAuth adds browser approval, not a public endpoint or relay. Claude Cowork's plugin setup is also separate from the legacy Claude Desktop configuration below.
 
 ## ChatGPT app: local MCP connection
 
@@ -164,6 +164,22 @@ MACE advertises discovery at `/.well-known/oauth-protected-resource/mcp` and `/.
 
 After connecting, use `list_projects`, select the intended `project_id`, then call `search`, `read_page`, or `get_context`. The browser's current project does not select the agent's project. `get_context` retrieves current concepts without automatically including captured source text; use `read_source` or explicit `seed_pages` for evidence. Read a page before updating it to obtain its current conflict-check hash. Page history is not stored. Pagination uses `next_cursor`.
 
+## Agents on other devices
+
+If MACE runs behind a private HTTPS proxy with `--public-origin` (see [Reaching MACE from other devices](macos-setup.md#reaching-mace-from-other-devices)), use the public `/mcp` URL in every client recipe above, on any device in your tailnet:
+
+```bash
+claude mcp add --transport http --scope user mace https://<machine>.<tailnet>.ts.net/mcp
+claude mcp login mace
+```
+
+```toml
+[mcp_servers.mace]
+url = "https://<machine>.<tailnet>.ts.net/mcp"
+```
+
+With the flag set, the public URL is MACE's only OAuth resource, so OAuth clients on the Mac itself should use it too. A client that keeps `http://127.0.0.1:7820/mcp` is sent to the public origin's metadata and may refuse the mismatch; switch it to the public URL or give it a manual bearer token, which works on both. Approving an OAuth connection opens MACE's approval page at the public address, so pair that browser there first. Hosted connectors that run outside your tailnet still cannot reach MACE.
+
 ## Manual bearer token alternative
 
 Create a separate client token in **Settings & agents → Agent connections → Manual client token**, choose its capability, and copy it immediately. If the agent has a dedicated **Bearer token** field, paste the token itself there; if it takes HTTP headers instead, set `Authorization: Bearer YOUR_MACE_CLIENT_TOKEN`. The token is shown once and stored as a hash. It requires no OAuth sign-in and remains valid until revoked. Existing tokens continue to work and can be revoked alongside OAuth connections. For OpenCode's fixed-header mode, set `oauth: false`. Keep credentials in private user configuration or environment variables, outside Git.
@@ -178,7 +194,7 @@ Create a separate client token in **Settings & agents → Agent connections → 
 - **401 / refresh rejected:** reconnect after owner revocation, expiry, or refresh-token reuse. In manual-token mode, verify the Bearer prefix and token value instead.
 - **Invalid target:** use the exact endpoint from MACE Settings as the MCP URL and OAuth resource. Don't switch between localhost aliases mid-authorization.
 - **401 in the browser:** pair the browser again with `mace pair`.
-- **403:** check write permission, project state, and browser pairing. Unrecognized Host headers and cross-origin browser requests are rejected.
+- **403:** check write permission, project state, and browser pairing. Unrecognized Host headers and cross-origin browser requests are rejected. Through a proxy, start MACE with `--public-origin` set to the proxy's exact address.
 - **Tools unused:** explicitly ask the agent to use MACE, approve tool access in that client, and start a fresh session after configuration changes.
 - **Synthesis provider error:** configure MACE's OpenAI settings separately; successful OAuth does not grant model API access.
 

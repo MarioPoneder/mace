@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 from .errors import MaceError
+from .origins import public_origin
 
 
 def default_data_dir():
@@ -22,6 +23,12 @@ def main():
     serve.add_argument("--host", default="127.0.0.1", choices=["127.0.0.1", "::1"])
     serve.add_argument("--port", type=int, default=7820)
     serve.add_argument("--data-dir", type=Path, default=default_data_dir())
+    serve.add_argument(
+        "--public-origin",
+        metavar="URL",
+        help="Also accept this exact https:// origin of a trusted private reverse proxy "
+        "(for example tailscale serve). Never use a public tunnel such as Tailscale Funnel.",
+    )
     pair = commands.add_parser("pair", help="Print a fresh short-lived browser pairing code")
     pair.add_argument("--data-dir", type=Path, default=default_data_dir())
     args = parser.parse_args()
@@ -42,12 +49,18 @@ def main():
         parser.error("Port must be 1–65535.")
     if any((p / ".git").exists() for p in [data_dir, *data_dir.parents]):
         parser.error("Keep runtime data outside a source repository.")
+    origin = None
+    if args.public_origin is not None:
+        try:
+            origin = public_origin(args.public_origin)[0]
+        except ValueError as exc:
+            parser.error(str(exc))
     import uvicorn
 
     from .api import create_app
 
     try:
-        app = create_app(data_dir, args.port, announce=True, host=args.host)
+        app = create_app(data_dir, args.port, announce=True, host=args.host, public_origin=origin)
         uvicorn.run(app, host=args.host, port=args.port, access_log=False, proxy_headers=False)
     except MaceError as exc:
         parser.error(exc.message)

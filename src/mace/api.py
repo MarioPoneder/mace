@@ -10,6 +10,7 @@ from fastapi import FastAPI, File, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.datastructures import Headers
 
@@ -22,6 +23,8 @@ from .jobs import Jobs
 from .limits import BATCH_ITEMS, PDF_PAGES, SOURCE_TOKENS
 from .mcp_server import build_mcp
 from .oauth import OAuth
+from .origins import allowed_origins
+from .origins import public_origin as parse_public_origin
 from .provider import OpenAIProvider
 from .service import Service
 from .store import Store
@@ -121,11 +124,10 @@ class Resolution(StrictModel):
 
 
 class Boundary:
-    def __init__(self, app, credentials, port, oauth):
-        self.app, self.credentials, self.oauth = app, credentials, oauth
-        self.hosts = {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}
-        if port == 80:
-            self.hosts |= {"127.0.0.1", "localhost", "[::1]"}
+    def __init__(self, app, credentials, origins, oauth):
+        # Host -> the one Origin a browser may pair with it. Loopback hosts pair with http://,
+        # a configured public host with its https:// origin. Any other Host is refused.
+        self.app, self.credentials, self.oauth, self.origins = app, credentials, oauth, origins
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
@@ -150,13 +152,14 @@ class Boundary:
             await send(message)
 
         try:
-            if headers.get("host") not in self.hosts:
+            expected = self.origins.get(headers.get("host"))
+            if expected is None:
                 raise MaceError("FORBIDDEN", "Unrecognized local Host.", 403)
             origin = headers.get("origin")
-            if origin and origin != "http://" + headers["host"]:
+            if origin and origin != expected:
                 raise MaceError("FORBIDDEN", "Cross-origin requests are forbidden.", 403)
             if path.startswith("/api") and headers.get("sec-fetch-site") in ("cross-site", "same-site"):
-                raise MaceError("FORBIDDEN", "Open the workspace directly on this computer.", 403)
+                raise MaceError("FORBIDDEN", "Open the workspace directly, not from another site.", 403)
             if method not in ("GET", "HEAD", "OPTIONS") and path.startswith("/api") and not origin:
                 raise MaceError("FORBIDDEN", "Browser mutations require the same-origin Origin header.", 403)
             principal = None
@@ -218,15 +221,33 @@ class Boundary:
                 principal_context.reset(token_context)
 
 
-def create_app(data_dir, port=7820, start_workers=True, provider=None, announce=False, host="127.0.0.1"):
+def create_app(
+    data_dir,
+    port=7820,
+    start_workers=True,
+    provider=None,
+    announce=False,
+    host="127.0.0.1",
+    public_origin=None,
+):
     store = Store(Path(data_dir))
     # Document converters must not read the service's own records.
     extract.PRIVATE_PATHS.add(str(store.root))
     credentials = Credentials(store)
     origin = f"http://{'[::1]' if host == '::1' else host}:{port}"
-    oauth = OAuth(store, credentials, origin)
+    public_host = None
+    if public_origin:
+        try:
+            public_origin, public_host = parse_public_origin(public_origin)
+        except ValueError as exc:
+            raise MaceError("VALIDATION_ERROR", str(exc), 400) from None
+    origins = allowed_origins(port, public_origin, public_host)
+    # One canonical OAuth issuer and resource. With a public origin, OAuth clients use it;
+    # grants stay bound to the resource they were issued for.
+    oauth = OAuth(store, credentials, public_origin or origin)
     provider = provider or OpenAIProvider(credentials)
     jobs = Jobs(store, provider)
+    # Vault requests open on this computer's own desktop, so their links stay on loopback.
     service = Service(store, jobs, origin)
     vault = service.vault
     if announce:
@@ -234,7 +255,16 @@ def create_app(data_dir, port=7820, start_workers=True, provider=None, announce=
         vault.opener = lambda url: credentials.settings()["open_vault_requests"] and desktop.open_page(url)
     mcp = build_mcp(service, oauth)
     mcp_app = mcp.streamable_http_app(
-        stateless_http=True, json_response=True, host=host, max_request_body_size=MAX_DISCLOSURE + 128 * 1024
+        stateless_http=True,
+        json_response=True,
+        host=host,
+        max_request_body_size=MAX_DISCLOSURE + 128 * 1024,
+        # The SDK's loopback default would refuse the public host. Allow exactly MACE's set.
+        transport_security=TransportSecuritySettings(
+            enable_dns_rebinding_protection=True,
+            allowed_hosts=sorted(origins),
+            allowed_origins=sorted(set(origins.values())),
+        ),
     )
     field_extractor = FieldExtractor(provider)
 
@@ -288,8 +318,9 @@ def create_app(data_dir, port=7820, start_workers=True, provider=None, announce=
         os.chmod(socket_path, 0o600)
         if announce:
             print(
-                f"Open http://{'[::1]' if host == '::1' else host}:{port}\n"
-                f"New browser pairing code (10 minutes): {credentials.pairing_code}",
+                f"Open {origin}\n"
+                + (f"Public origin (trusted proxy): {public_origin}\n" if public_origin else "")
+                + f"New browser pairing code (10 minutes): {credentials.pairing_code}",
                 flush=True,
             )
         try:
@@ -322,7 +353,7 @@ def create_app(data_dir, port=7820, start_workers=True, provider=None, announce=
     )
     app.state.mcp = mcp
     app.state.oauth = oauth
-    app.add_middleware(Boundary, credentials=credentials, port=port, oauth=oauth)
+    app.add_middleware(Boundary, credentials=credentials, origins=origins, oauth=oauth)
     app.router.routes.extend(oauth.routes())
 
     @app.exception_handler(MaceError)
@@ -347,16 +378,25 @@ def create_app(data_dir, port=7820, start_workers=True, provider=None, announce=
     def health():
         return {"ok": True, "version": "0.1.0"}
 
-    def browser_response(token, csrf):
+    def secure(request):
+        # Only the public origin is HTTPS; loopback http:// browsers would drop a Secure cookie.
+        return public_host is not None and request.headers.get("host") == public_host
+
+    def browser_response(request, token, csrf):
         response = JSONResponse({"csrf": csrf})
         response.set_cookie(
-            "mace_session", token, httponly=True, samesite="strict", max_age=BROWSER_SESSION_SECONDS
+            "mace_session",
+            token,
+            httponly=True,
+            samesite="strict",
+            secure=secure(request),
+            max_age=BROWSER_SESSION_SECONDS,
         )
         return response
 
     @app.post("/api/pair")
-    def pair(data: Pair):
-        return browser_response(*credentials.pair(data.code))
+    def pair(data: Pair, request: Request):
+        return browser_response(request, *credentials.pair(data.code))
 
     @app.get("/api/session")
     def session(request: Request):
@@ -364,14 +404,14 @@ def create_app(data_dir, port=7820, start_workers=True, provider=None, announce=
         csrf = credentials.session(token, remember=True)
         if not csrf:
             raise MaceError("AUTH_REQUIRED", "Pair this browser with the local service.", 401)
-        return browser_response(token, csrf)
+        return browser_response(request, token, csrf)
 
     @app.post("/api/logout")
     def logout(request: Request):
         credentials.logout(request.cookies.get("mace_session", ""))
         vault.clear_disclosures()
         response = JSONResponse({"ok": True})
-        response.delete_cookie("mace_session")
+        response.delete_cookie("mace_session", httponly=True, samesite="strict", secure=secure(request))
         return response
 
     @app.get("/api/vault")

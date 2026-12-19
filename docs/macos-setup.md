@@ -110,12 +110,35 @@ launchctl bootout "gui/$(id -u)/local.mace"
 rm "$HOME/Library/LaunchAgents/local.mace.plist"
 ```
 
+## Reaching MACE from other devices
+
+MACE listens on loopback only. To use it from a second computer, a phone, or an iPad, put a private HTTPS reverse proxy in front of it and tell MACE that proxy's exact origin. With [Tailscale](https://tailscale.com/kb/1312/serve), on the Mac that runs MACE:
+
+```bash
+tailscale serve --bg --https=443 http://127.0.0.1:7820
+.venv/bin/mace serve --public-origin https://<machine>.<tailnet>.ts.net
+```
+
+`tailscale serve status` shows the exact `https://…ts.net` address. For the background service, pass the same flag to the installer, which writes it into the LaunchAgent:
+
+```bash
+.venv/bin/python scripts/install-user-service.py --start --public-origin https://<machine>.<tailnet>.ts.net
+```
+
+Then open `https://<machine>.<tailnet>.ts.net` on the other device and pair it with a code from `mace pair`, which still runs only on this Mac. That address is a separate browser site from `http://127.0.0.1:7820`, so each one is paired separately. Over HTTPS the session cookie is also marked `Secure`.
+
+- **Never use Tailscale Funnel**, port forwarding, or any other public tunnel. MACE cannot tell whether the proxy is private. Anyone who can reach the address sees the pairing page; the pairing code and agent tokens are the only remaining barrier.
+- The value must be one exact `https://` DNS name, optionally with a port. MACE refuses `http://`, IP addresses, wildcards, paths, queries, and credentials at startup. MACE still binds to loopback, accepts only that one extra Host, and does not read `X-Forwarded-*` headers.
+- With the flag, OAuth uses the public origin as its issuer and resource (`https://<machine>.<tailnet>.ts.net/mcp`), including for agents on this Mac. OAuth connections approved for `http://127.0.0.1:7820/mcp` must be approved again, as after any move to a different endpoint. Manual client tokens work on both addresses. See [agents on other devices](agent-connections.md#agents-on-other-devices).
+- Vault approval pages still open on this Mac's own desktop at the loopback address.
+
 ## Troubleshooting and checks
 
 - **Blank/missing interface:** run `npm ci` and `npm run build` inside `frontend`, then restart MACE.
 - **Port 7820 or data directory already in use:** stop the previous foreground process or unload the LaunchAgent before starting another copy. Foreground use supports `--port 7822`.
 - **OCR unavailable:** check `command -v tesseract` and `tesseract --list-langs`; `eng` must be present. If using a nonstandard installation, add its binary directory to the LaunchAgent PATH and reload it.
 - **No approval page opens for a vault request:** check **Settings & agents → Vault requests**. MACE opens at most one page each 10 seconds; find other requests under **Vault**.
+- **403 `Unrecognized local Host.` through a proxy:** start MACE with `--public-origin` set to the exact address shown by `tailscale serve status`.
 - **Pairing code refused:** codes work once and expire after ten minutes; run `.venv/bin/mace pair` (with your `--data-dir`, if custom) for a new one. Five incorrect codes in one minute cause a one-minute wait. `mace pair` needs the service to be running.
 - **Extraction isolation unavailable:** macOS extraction requires `/usr/bin/sandbox-exec`. It denies network access to converters and their children, lets them write only to a temporary work directory, and denies reads of `/Users`, `/Volumes`, and the MACE data directory. If the OS removes it or disallows its use, extraction fails rather than running without isolation. Other workspace features remain available.
 - **Large document failures:** split documents before importing. CPU, elapsed-time, output, page, and input-size limits apply on both platforms. Unlike Linux, macOS does not have an enforced 1.5-GiB address-space limit here.
