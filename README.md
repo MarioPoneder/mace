@@ -17,9 +17,28 @@ This follows [Andrej Karpathy's LLM Wiki idea](https://gist.github.com/karpathy/
 
 The implementation includes projects, protected manual edits, full-text search, bounded context packs, durable ingestion and review, a choice of synthesis provider (OpenAI, Anthropic's Claude, or a local OpenAI-compatible server such as LM Studio or Ollama), revocable client tokens, portable import/export, and named encrypted document vaults with reviewed field extraction and browser approval for agent access and imports. Agent connections can be limited to selected projects. Each concept page keeps a bounded local history that records who made each change, and the owner can restore an earlier version. Source captures remain available as citation evidence. Agent context includes relevant current concepts by default, with source text available on request. Runtime knowledge, vault files, and credentials live outside this repository.
 
-## Run locally
+## Install
 
-Linux or macOS, Python 3.11+, and Node.js 22+ are required to build from source. CI tests Python 3.11 and 3.14; see [testing, pull requests, and releases](docs/releasing.md). OCR requires Tesseract with English language data. Linux converters require `libseccomp2`; macOS uses the built-in `/usr/bin/sandbox-exec`. See the [macOS setup guide](docs/macos-setup.md) for Apple Silicon and Intel installation, background startup, and troubleshooting.
+Linux or macOS with Python 3.11+. OCR of scanned PDFs and images needs Tesseract with English language data; Linux converters need `libseccomp2`. Node.js is not needed: each release contains the built browser UI.
+
+```bash
+# macOS:          brew install python@3.14 tesseract   (then use python3.14 below)
+# Ubuntu/Debian:  sudo apt-get install python3-venv tesseract-ocr tesseract-ocr-eng libseccomp2
+VERSION=0.1.1
+URL=https://github.com/mhl42/mace/releases/download/v$VERSION
+python3 -m venv ~/.local/share/mace-app
+~/.local/share/mace-app/bin/pip install --require-hashes -r "$URL/requirements.lock"
+~/.local/share/mace-app/bin/pip install --no-deps "$URL/mace_local-$VERSION-py3-none-any.whl"
+~/.local/share/mace-app/bin/mace serve
+```
+
+The first `pip install` takes the exact dependency versions that the release was tested with, checked against their hashes. Releases are listed on the [releases page](https://github.com/mhl42/mace/releases). To check a downloaded file, compare it with the release's `SHA256SUMS`, or run `gh attestation verify <file> --repo mhl42/mace`.
+
+**Update:** run the two `pip install` lines again with the new `VERSION`, then restart MACE. **Start at login:** see [persistent background service](#persistent-background-service). Intel Macs: Homebrew builds Python and Tesseract from source there; see the [macOS guide](docs/macos-setup.md).
+
+## Build from source
+
+For development, or to run unreleased changes. Linux or macOS, Python 3.11+, and Node.js 22+ are required. CI tests Python 3.11 and 3.14; see [testing, pull requests, and releases](docs/releasing.md). OCR requires Tesseract with English language data. Linux converters require `libseccomp2`; macOS uses the built-in `/usr/bin/sandbox-exec`. See the [macOS setup guide](docs/macos-setup.md) for Apple Silicon and Intel installation, background startup, and troubleshooting.
 
 ### macOS prerequisites
 
@@ -77,11 +96,14 @@ Pairing codes expire after ten minutes and work once. The code travels through a
 
 ## Persistent background service
 
-After building and installing into a persistent virtual environment, stop any foreground MACE process with Ctrl-C. Run the installer as your normal user (without `sudo`):
+Stop any foreground MACE process with Ctrl-C. Then run, as your normal user (without `sudo`), the `mace` of the environment where MACE is installed:
 
 ```bash
-.venv/bin/python scripts/install-user-service.py --start
+~/.local/share/mace-app/bin/mace install-service --start   # release install
+.venv/bin/mace install-service --start                     # source checkout
 ```
+
+Pass `--data-dir` and `--public-origin` here as you would to `mace serve`. After an update, restart the service so it runs the new version.
 
 On macOS, the installer writes `~/Library/LaunchAgents/local.mace.plist` and starts MACE at login. Check it with `launchctl print "gui/$(id -u)/local.mace"`. The service stops at logout; see the [macOS guide](docs/macos-setup.md#background-service-optional) for logs, restart, and uninstall commands.
 
