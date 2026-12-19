@@ -3,6 +3,15 @@ import { createHash } from "node:crypto";
 import { pairContext, pairingCode } from "./pairing";
 
 // The first journey and the OAuth journey pair through the screen. The others start paired.
+// Custom dropdowns: the trigger button carries the chosen value in data-value.
+async function choose(page: any, label: string, option: string) {
+  await page.getByRole("button", { name: label, exact: true }).click();
+  await page
+    .getByRole("listbox", { name: label })
+    .getByRole("option", { name: option })
+    .click();
+}
+
 async function openWorkspace(page: any, throughScreen = false) {
   if (!throughScreen) await pairContext(page.context());
   await page.goto("/");
@@ -24,7 +33,7 @@ async function openWorkspace(page: any, throughScreen = false) {
   await expect
     .poll(() =>
       page
-        .locator(".brand-logo")
+        .locator(".brand-logo:visible")
         .evaluate(
           (image: HTMLImageElement) => image.complete && image.naturalWidth > 0,
         ),
@@ -190,7 +199,9 @@ test("stale browser draft stays intact and protected ingestion opens review", as
   await page
     .getByLabel("Markdown editor")
     .fill(markdown + "\nMy unsaved draft.");
-  const pid = await page.locator("#project-select").inputValue();
+  const pid = await page
+    .getByRole("button", { name: "Active project", exact: true })
+    .getAttribute("data-value");
   const session = await (await page.request.get("/api/session")).json();
   const current = await (
     await page.request.get(
@@ -297,14 +308,16 @@ test("model selection persists and keeps a previously configured model available
   await page
     .getByRole("button", { name: "Settings & agents", exact: true })
     .click();
-  const model = page.getByRole("combobox", {
+  const model = page.getByRole("button", {
     name: "Synthesis model",
     exact: true,
   });
-  await expect(model).toHaveValue("existing-model-snapshot");
-  await expect(model.locator("option:checked")).toHaveText(
-    "existing-model-snapshot (saved model)",
-  );
+  await expect(model).toHaveAttribute("data-value", "existing-model-snapshot");
+  await model.click();
+  await expect(
+    page.getByRole("option", { name: /existing-model-snapshot.*Saved model/ }),
+  ).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("Escape");
   await page.unroute("**/api/settings");
   await page
     .getByRole("button", { name: "Save settings", exact: true })
@@ -316,8 +329,8 @@ test("model selection persists and keeps a previously configured model available
   await page
     .getByRole("button", { name: "Settings & agents", exact: true })
     .click();
-  await expect(model).toHaveValue("existing-model-snapshot");
-  await model.selectOption({ label: "GPT-5.6 Terra (recommended)" });
+  await expect(model).toHaveAttribute("data-value", "existing-model-snapshot");
+  await choose(page, "Synthesis model", "GPT-5.6 Terra (recommended)");
   await page
     .getByRole("button", { name: "Save settings", exact: true })
     .click();
@@ -328,19 +341,23 @@ test("model selection persists and keeps a previously configured model available
   await page
     .getByRole("button", { name: "Settings & agents", exact: true })
     .click();
-  await expect(model).toHaveValue("gpt-5.6-terra");
-  await expect(model.locator("option")).toHaveCount(4);
+  await expect(model).toHaveAttribute("data-value", "gpt-5.6-terra");
+  await model.click();
+  await expect(
+    page.getByRole("listbox", { name: "Synthesis model" }).getByRole("option"),
+  ).toHaveCount(3);
+  await page.keyboard.press("Escape");
   // Each provider keeps its own model list; switching clears the other provider's model.
-  const provider = page.getByRole("combobox", {
+  const provider = page.getByRole("button", {
     name: "Provider",
     exact: true,
   });
-  await provider.selectOption({ label: "Anthropic (Claude)" });
+  await choose(page, "Provider", "Anthropic (Claude)");
   await expect(
     page.getByText("Switched to Anthropic (Claude).", { exact: false }),
   ).toBeVisible();
-  await expect(model).toHaveValue("");
-  await model.selectOption({ label: "Claude Opus 5.5 (recommended)" });
+  await expect(model).toHaveAttribute("data-value", "");
+  await choose(page, "Synthesis model", "Claude Opus 5.5 (recommended)");
   await page
     .getByRole("button", { name: "Save settings", exact: true })
     .click();
@@ -351,8 +368,8 @@ test("model selection persists and keeps a previously configured model available
   await page
     .getByRole("button", { name: "Settings & agents", exact: true })
     .click();
-  await expect(provider).toHaveValue("anthropic");
-  await expect(model).toHaveValue("claude-opus-5-5");
+  await expect(provider).toHaveAttribute("data-value", "anthropic");
+  await expect(model).toHaveAttribute("data-value", "claude-opus-5-5");
   // Budgets follow the model: Claude Opus 5.5 has a 1M-token window.
   await expect(
     page.getByText("Input 931,904 bytes · output 64,000 tokens.", {
@@ -364,14 +381,12 @@ test("model selection persists and keeps a previously configured model available
     page.getByLabel("Input budget (bytes)", { exact: true }),
   ).toHaveAttribute("max", "931904");
   await page.getByLabel("Set budgets from the model").check();
-  await provider.selectOption({
-    label: "Local server (LM Studio, Ollama, llama.cpp)",
-  });
+  await choose(page, "Provider", "Local server (LM Studio, Ollama, llama.cpp)");
   await expect(page.getByLabel("Server URL", { exact: true })).toHaveValue(
     "http://127.0.0.1:1234/v1",
   );
-  await provider.selectOption({ label: "OpenAI" });
-  await expect(provider).toHaveValue("openai");
+  await choose(page, "Provider", "OpenAI");
+  await expect(provider).toHaveAttribute("data-value", "openai");
   await page
     .getByText(
       "Connection setup: Claude, Codex, Pi, OpenCode, and other agents",
@@ -654,9 +669,7 @@ test("the address keeps the project and page across reloads and back navigation"
     },
   });
   await page.reload();
-  await page
-    .getByLabel("Active project")
-    .selectOption({ label: "Navigation project" });
+  await choose(page, "Active project", "Navigation project");
   await page.getByRole("button", { name: /Runbook/ }).click();
   const runbook = page
     .locator(".document")
@@ -669,7 +682,9 @@ test("the address keeps the project and page across reloads and back navigation"
   // A reload reopens the same project and page.
   await page.reload();
   await expect(runbook).toBeVisible();
-  await expect(page.getByLabel("Active project")).toHaveValue(project.id);
+  await expect(
+    page.getByRole("button", { name: "Active project", exact: true }),
+  ).toHaveAttribute("data-value", project.id);
 
   // So does a reload on another screen of the project.
   await page.getByRole("button", { name: "Add knowledge" }).click();
@@ -680,7 +695,9 @@ test("the address keeps the project and page across reloads and back navigation"
   await expect(
     page.getByRole("heading", { name: "Add knowledge", level: 1 }),
   ).toBeVisible();
-  await expect(page.getByLabel("Active project")).toHaveValue(project.id);
+  await expect(
+    page.getByRole("button", { name: "Active project", exact: true }),
+  ).toHaveAttribute("data-value", project.id);
 
   // The breadcrumb returns to the project list, and Back returns to the project.
   await page
@@ -704,5 +721,86 @@ test("the address keeps the project and page across reloads and back navigation"
   ).toBeVisible();
   await expect(
     page.getByText("That project is no longer available."),
+  ).toBeVisible();
+});
+
+test("pages are grouped by topic folder and search explains its results", async ({
+  page,
+}) => {
+  await openWorkspace(page);
+  const session = await (await page.request.get("/api/session")).json();
+  const headers = {
+    Origin: "http://127.0.0.1:7821",
+    "X-Mace-CSRF": session.csrf,
+  };
+  const project = await (
+    await page.request.post("/api/projects", {
+      headers,
+      data: { name: "Folders project" },
+    })
+  ).json();
+  const write = (concept_id: string, title: string, body: string, extra = "") =>
+    page.request.post("/api/projects/" + project.id + "/pages", {
+      headers,
+      data: {
+        concept_id,
+        markdown: `---\ntype: Concept\ntitle: ${title}\n${extra}---\n\n# ${title}\n\n${body}\n`,
+      },
+    });
+  await write("concepts/ops/runbook", "Runbook", "Restart the staging worker.");
+  await write("concepts/ops/alerts", "Alerts", "Page the on-call person.");
+  await write(
+    "concepts/billing/invoices",
+    "Invoices",
+    "Invoices go out monthly.",
+  );
+  await write(
+    "concepts/ops/old-runbook",
+    "Old runbook",
+    "Restart the staging worker by hand.",
+    "status: deprecated\n",
+  );
+  await page.goto("/#/projects/" + project.id + "/wiki");
+  await page.reload();
+  const pages = page.getByRole("navigation", { name: "Pages" });
+
+  // Each topic folder is a group with a count; its generated index is its overview.
+  const ops = pages.getByRole("button", { name: /^Ops/ });
+  await expect(ops).toHaveAttribute("aria-expanded", "true");
+  await expect(ops).toContainText("4");
+  await expect(pages.getByRole("button", { name: /Invoices/ })).toBeVisible();
+  await expect(pages.locator(".page-link.inactive")).toContainText(
+    "Old runbook",
+  );
+  // Sources and the log start collapsed.
+  await expect(
+    pages.getByRole("button", { name: /Sources & log/ }),
+  ).toHaveAttribute("aria-expanded", "false");
+  // Folding a group is remembered across reloads.
+  await ops.click();
+  await expect(pages.getByRole("button", { name: /Alerts/ })).toHaveCount(0);
+  await page.reload();
+  await expect(
+    page
+      .getByRole("navigation", { name: "Pages" })
+      .getByRole("button", { name: /^Ops/ }),
+  ).toHaveAttribute("aria-expanded", "false");
+
+  // "/" focuses search; results show a highlighted excerpt, type and folder.
+  await page.locator("body").click();
+  await page.keyboard.press("/");
+  await expect(page.getByLabel("Search knowledge")).toBeFocused();
+  await page.keyboard.type("staging");
+  const results = page.getByRole("navigation", { name: "Search results" });
+  const first = results.locator(".page-link").first();
+  await expect(first).toContainText("Runbook");
+  await expect(first.locator("mark").first()).toHaveText("staging");
+  await expect(first).toContainText("Concept · Ops");
+  // Deprecated pages are left out of search by default.
+  await expect(results.locator(".page-link")).toHaveCount(1);
+  // Enter opens the top result.
+  await page.keyboard.press("Enter");
+  await expect(
+    page.locator(".document").getByRole("heading", { name: "Runbook" }),
   ).toBeVisible();
 });
