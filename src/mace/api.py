@@ -76,6 +76,11 @@ class Protection(StrictModel):
     protected: bool
 
 
+class Verification(StrictModel):
+    concept_id: str
+    expected_revision: str
+
+
 class Restore(StrictModel):
     concept_id: str
     seq: int
@@ -129,6 +134,8 @@ class Resolution(StrictModel):
     accept: bool
     expected_revisions: dict[str, str | None] | None = None
     edited_pages: dict[str, str] | None = None
+    # Mark each accepted page as verified at the revision it is published as.
+    mark_verified: bool = False
 
 
 class Boundary:
@@ -540,8 +547,9 @@ def create_app(
         type: str | None = None,
         tag: str | None = None,
         tags: list[str] | None = Query(None),
+        verification: str | None = None,
     ):
-        return store.pages(project_id, cursor, limit, path, type, tag, tags)
+        return store.pages(project_id, cursor, limit, path, type, tag, tags, verification)
 
     @app.get("/api/projects/{project_id}/tags")
     def tags(project_id: str):
@@ -593,6 +601,11 @@ def create_app(
     def protection(project_id: str, data: Protection):
         return store.set_protection(project_id, **data.model_dump())
 
+    @app.post("/api/projects/{project_id}/verification")
+    def verify(project_id: str, data: Verification):
+        # Owner only: no MCP tool reaches this, so agents cannot vouch for a page.
+        return store.verify_page(project_id, **data.model_dump())
+
     @app.post("/api/projects/{project_id}/sources/{source_id}/replace")
     async def replace_source(project_id: str, source_id: str, file: UploadFile = File(...)):
         try:
@@ -621,8 +634,11 @@ def create_app(
         tags: list[str] | None = Query(None),
         limit: int = 20,
         cursor: str | None = None,
+        verification: str | None = None,
     ):
-        return store.search(project_id, query, limit, type, tag, cursor=cursor, tags=tags)
+        return store.search(
+            project_id, query, limit, type, tag, cursor=cursor, tags=tags, verification=verification
+        )
 
     @app.get("/api/projects/{project_id}/sources")
     def sources(project_id: str, cursor: str | None = None, limit: int = 100):
