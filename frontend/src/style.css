@@ -2891,10 +2891,6 @@ tr.diff-del td {
   border-top: 1px solid var(--line);
   margin-top: 8px;
 }
-.review-verify {
-  margin: 0 auto 0 0;
-  font-size: 13px;
-}
 .sr-only {
   position: absolute;
   width: 1px;
