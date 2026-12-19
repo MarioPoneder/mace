@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { formatRoute, parseRoute, type Route } from "./route";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
@@ -186,7 +187,11 @@ function App() {
       setBusy(false);
     }
   }
-  const refreshProjects = async () => setProjects(await allItems("/projects"));
+  async function refreshProjects() {
+    const list = (await allItems("/projects")) as Project[];
+    setProjects(list);
+    return list;
+  }
   async function refreshProject(id = project?.id) {
     if (!id) return;
     const [p, list, diagnostic] = await Promise.all([
@@ -229,7 +234,9 @@ function App() {
     }
   }
   async function selectProject(p: Project) {
-    if (!canLeave()) return;
+    if (canLeave()) await openProject(p);
+  }
+  async function openProject(p: Project, target: Route = { view: "wiki" }) {
     activeProject.current = p.id;
     setProject(p);
     setPage(null);
@@ -242,8 +249,62 @@ function App() {
     setView("wiki");
     setReview(null);
     await refreshProject(p.id);
-    await loadPage("index", p.id);
+    if (target.pageId) {
+      try {
+        await loadPage(target.pageId, p.id);
+      } catch {
+        setNotice(`The page ${target.pageId} is not in this project any more.`);
+        await loadPage("index", p.id);
+      }
+    } else await loadPage("index", p.id);
+    if (target.view !== "wiki") setView(target.view);
   }
+  // Opens what an address names: on startup, and when the back or forward button changes it.
+  async function openRoute(route: Route, list = projects) {
+    if (!route.projectId) {
+      setEditing(false);
+      setView(route.view);
+      return;
+    }
+    const target = list.find((p) => p.id === route.projectId);
+    if (!target) {
+      setView("projects");
+      setNotice("That project is no longer available.");
+      return;
+    }
+    if (target.id !== project?.id) return openProject(target, route);
+    setEditing(false);
+    if (
+      route.view === "wiki" &&
+      route.pageId &&
+      route.pageId !== page?.concept_id
+    )
+      await loadPage(route.pageId, target.id);
+    else setView(route.view);
+  }
+  const routed = useRef(false);
+  const currentHash = formatRoute({
+    view,
+    projectId: project?.id,
+    pageId: creating ? undefined : page?.concept_id,
+  });
+  useEffect(() => {
+    // Each screen, project, or page the user opens becomes a browser history entry.
+    if (routed.current && location.hash !== currentHash)
+      history.pushState(null, "", currentHash);
+  }, [currentHash]);
+  useEffect(() => {
+    function changed() {
+      if (location.hash === currentHash) return;
+      if (busy || !canLeave()) {
+        history.pushState(null, "", currentHash);
+        return;
+      }
+      void run(() => openRoute(parseRoute(location.hash)));
+    }
+    window.addEventListener("hashchange", changed);
+    return () => window.removeEventListener("hashchange", changed);
+  });
   useEffect(() => {
     api("/session")
       .then((d) => {
@@ -261,8 +322,16 @@ function App() {
   useEffect(() => {
     if (connected && !oauthRequestId && !vaultRequestId)
       void run(async () => {
-        await refreshProjects();
+        const list = await refreshProjects();
         setLimits(await api("/limits"));
+        if (!routed.current) {
+          try {
+            await openRoute(parseRoute(location.hash), list);
+          } finally {
+            routed.current = true;
+            if (!location.hash) history.replaceState(null, "", "#/projects");
+          }
+        }
       });
   }, [connected, oauthRequestId, vaultRequestId]);
   useEffect(() => {
@@ -844,7 +913,15 @@ function App() {
       <main className="main">
         <header className="topbar">
           <div className="breadcrumb">
-            Workspace <ChevronRight size={14} />
+            <button
+              className="crumb"
+              title="Back to the project list"
+              disabled={busy}
+              onClick={() => navigate("projects")}
+            >
+              Workspace
+            </button>{" "}
+            <ChevronRight size={14} />
             <strong>
               {view === "projects"
                 ? "All projects"
