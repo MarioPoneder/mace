@@ -29,10 +29,20 @@ export async function api<T = any>(
     },
     body: body === undefined ? undefined : form ? body : JSON.stringify(body),
   });
-  const data = await res.json();
+  let data: any;
+  try {
+    data = await res.json();
+  } catch {
+    if (res.ok)
+      throw new ApiError("The response was not readable.", "BAD_RESPONSE", {});
+    data = {};
+  }
   if (!res.ok)
     throw new ApiError(
-      data.error?.message || "Request failed.",
+      data.error?.message ||
+        (res.statusText
+          ? `Request failed: ${res.statusText}.`
+          : "Request failed."),
       data.error?.code || "REQUEST_FAILED",
       data.error || {},
     );

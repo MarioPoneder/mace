@@ -244,7 +244,11 @@ The server cannot decrypt stored vaults. Passphrases, recovery keys, and decrypt
 catalogs never reach it. Explicit field extraction, incoming agent imports, and
 approved disclosures are the plaintext transport exceptions. Browser routes use
 paired-owner sessions, Host/Origin and Fetch Metadata enforcement, CSRF checks, CSP,
-and `Cache-Control: no-store`. The service remains loopback-only HTTP. Pairing keeps
+and `Cache-Control: no-store`. The service listens only on loopback HTTP; an optional
+private HTTPS reverse proxy (`--public-origin`, see the
+[macOS guide](macos-setup.md#reaching-mace-from-other-devices)) can make it reachable from
+your other devices, and vault approval pages still open only on the computer that runs MACE.
+Pairing keeps
 agents and other local accounts out of the owner APIs; a process that runs as your
 own OS account stays inside the trust boundary. It is not a multi-user
 authentication system. Encryption protects copied storage and backups without their secrets,

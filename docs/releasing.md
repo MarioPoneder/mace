@@ -41,7 +41,22 @@ On a machine without Tesseract, use `MACE_SKIP_OCR=1 ./scripts/check.sh`.
 - **Python:** a pin lives in both `pyproject.toml` (for people who install the package) and `requirements.lock` (exact versions and hashes, which CI and the installer use). Change both. Then refresh the hashes with the command in the lock's header. If the two disagree, `scripts/check-package.py` fails with both versions.
 - **Frontend:** `frontend/package-lock.json`. Change it with `npm install <package>@<version>` in `frontend/`.
 - **GitHub Actions:** pinned by commit. Dependabot opens one grouped pull request a week.
-- **Security updates:** Dependabot opens these for Python and npm packages. A Python security update changes only `pyproject.toml`, so its CI fails until you update the lock on that branch.
+- **npm version updates:** Dependabot opens one grouped pull request a week for `frontend/`. It updates `package.json` and `package-lock.json` together, so it can be merged once **CI ok** passes.
+- **Security updates:** Dependabot opens these for Python and npm packages.
+
+### Dependabot pull requests for Python
+
+Dependabot changes only `pyproject.toml`, never `requirements.lock`, so a Python pull request from Dependabot fails CI as opened. Do not close it: it reports a vulnerable dependency, and closing it leaves that dependency in place. Finish it on its own branch instead:
+
+1. Check out the Dependabot branch.
+2. Set the same version in `requirements.lock` that Dependabot set in `pyproject.toml`.
+3. Regenerate the hashes with the command in the lock's header:
+
+   ```bash
+   uv pip compile requirements.lock --no-deps --generate-hashes --no-header --no-annotate -o requirements.lock
+   ```
+
+4. Commit, push to the same branch, and merge once **CI ok** passes.
 
 ## Releasing
 

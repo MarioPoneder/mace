@@ -13,7 +13,8 @@ export type Option = {
 export type Action = { label: string; icon?: React.ReactNode; run: () => void };
 
 // A button that opens a list of choices, searchable when the list is long enough to need it.
-// Keyboard: Enter or arrow keys open it, arrows move, Enter picks, Escape closes.
+// Keyboard: Enter or arrow keys open it, arrows move, Enter (or Space on the
+// button) picks, Escape closes, Tab moves on and closes.
 export function Combobox({
   label,
   value,
@@ -113,18 +114,34 @@ export function Combobox({
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setActive((i) => Math.max(0, i - 1));
+    } else if (e.key === "Home" || e.key === "End") {
+      if (e.target !== button.current && searchable) return;
+      e.preventDefault();
+      setActive(e.key === "Home" ? 0 : items.length - 1);
     } else if (
-      e.key === "Enter" &&
-      (searchable || e.target !== button.current)
+      e.key === "Enter" ||
+      (e.key === " " && (!searchable || e.target === button.current))
     ) {
+      // Enter (and Space on the trigger) picks the highlighted row instead of
+      // toggling the list shut through the button's click.
       e.preventDefault();
       choose(active);
+    } else if (e.key === "Tab") {
+      setOpen(false);
     }
   }
 
   let lastGroup: string | undefined;
   return (
-    <div className={"combobox " + className} ref={root} onKeyDown={keys}>
+    <div
+      className={"combobox " + className}
+      ref={root}
+      onKeyDown={keys}
+      onBlur={(e) => {
+        if (open && !root.current?.contains(e.relatedTarget as Node | null))
+          setOpen(false);
+      }}
+    >
       <button
         type="button"
         ref={button}
@@ -134,6 +151,9 @@ export function Combobox({
         aria-label={label}
         data-value={value}
         aria-controls={open ? id : undefined}
+        aria-activedescendant={
+          open && !searchable && items.length ? id + "-" + active : undefined
+        }
         disabled={disabled}
         onClick={() => setOpen(!open)}
       >
@@ -146,7 +166,13 @@ export function Combobox({
         <ChevronsUpDown size={15} strokeWidth={1.75} aria-hidden="true" />
       </button>
       {open && (
-        <div className="combobox-panel">
+        <div
+          className="combobox-panel"
+          // Clicks on headings or gaps must not blur the list shut.
+          onMouseDown={(e) => {
+            if (!(e.target as HTMLElement).closest("input")) e.preventDefault();
+          }}
+        >
           {searchable && (
             <label className="combobox-search">
               <Search size={15} strokeWidth={1.75} aria-hidden="true" />
@@ -208,9 +234,12 @@ export function Combobox({
                 <button
                   type="button"
                   key={a.label}
+                  id={id + "-" + (shown.length + j)}
+                  tabIndex={-1}
                   data-index={shown.length + j}
                   className={shown.length + j === active ? "active" : ""}
                   onMouseEnter={() => setActive(shown.length + j)}
+                  onMouseDown={(e) => e.preventDefault()}
                   onClick={() => choose(shown.length + j)}
                 >
                   {a.icon}
@@ -219,87 +248,6 @@ export function Combobox({
               ))}
             </div>
           )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-// A "…" button that opens a short list of actions.
-export function Menu({
-  label,
-  items,
-  icon,
-}: {
-  label: string;
-  icon: React.ReactNode;
-  items: {
-    label: string;
-    run: () => void;
-    disabled?: boolean;
-    danger?: boolean;
-  }[];
-}) {
-  const [open, setOpen] = useState(false);
-  const root = useRef<HTMLDivElement>(null);
-  const first = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    first.current?.focus();
-    const close = (e: MouseEvent) => {
-      if (!root.current?.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener("mousedown", close);
-    return () => document.removeEventListener("mousedown", close);
-  }, [open]);
-  function keys(e: React.KeyboardEvent) {
-    const buttons = [
-      ...(root.current?.querySelectorAll<HTMLButtonElement>(
-        "[role=menuitem]:not(:disabled)",
-      ) ?? []),
-    ];
-    const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
-    if (e.key === "Escape") {
-      setOpen(false);
-      root.current?.querySelector<HTMLButtonElement>(".menu-trigger")?.focus();
-    } else if (e.key === "ArrowDown" && open) {
-      e.preventDefault();
-      buttons[Math.min(buttons.length - 1, at + 1)]?.focus();
-    } else if (e.key === "ArrowUp" && open) {
-      e.preventDefault();
-      buttons[Math.max(0, at - 1)]?.focus();
-    }
-  }
-  return (
-    <div className="menu" ref={root} onKeyDown={keys}>
-      <button
-        type="button"
-        className="menu-trigger"
-        aria-label={label}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
-      >
-        {icon}
-      </button>
-      {open && (
-        <div role="menu" className="menu-panel" aria-label={label}>
-          {items.map((item, i) => (
-            <button
-              type="button"
-              role="menuitem"
-              key={item.label}
-              ref={i === 0 ? first : undefined}
-              disabled={item.disabled}
-              className={item.danger ? "danger" : ""}
-              onClick={() => {
-                setOpen(false);
-                item.run();
-              }}
-            >
-              {item.label}
-            </button>
-          ))}
         </div>
       )}
     </div>

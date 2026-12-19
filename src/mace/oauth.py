@@ -4,7 +4,10 @@ import hashlib
 import json
 import re
 import secrets
+import threading
 import time
+import unicodedata
+from collections import deque
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlsplit
 
@@ -34,6 +37,19 @@ from .util import dumps, now
 READ, WRITE = "mace:read", "mace:write"
 SCOPES = [READ, WRITE]
 ACCESS_SECONDS, REFRESH_SECONDS = 900, 30 * 86400
+MAX_CLIENTS, MAX_PENDING = 256, 100
+# Unauthenticated registrations and approval requests per remote address and minute.
+RATE_LIMIT, RATE_WINDOW = 30, 60
+
+
+def clean_name(name):
+    """A client name without control, format or bidirectional characters, on one line."""
+    if not name:
+        return name
+    kept = "".join(
+        " " if c.isspace() else c for c in name if c.isspace() or unicodedata.category(c) not in ("Cc", "Cf")
+    )
+    return " ".join(kept.split()) or None
 
 
 def hashed(value):
@@ -57,6 +73,8 @@ class OAuth:
             enabled=True, valid_scopes=SCOPES, default_scopes=SCOPES
         )
         self.revocation = RevocationOptions(enabled=True)
+        self.rate_lock = threading.Lock()
+        self.attempts = {}
         with store.sql() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS oauth_clients (id TEXT PRIMARY KEY, data TEXT, created INTEGER);
@@ -79,7 +97,39 @@ class OAuth:
             row = db.execute("SELECT data FROM oauth_clients WHERE id=?", (client_id,)).fetchone()
         return OAuthClientInformationFull.model_validate_json(row["data"]) if row else None
 
+    def allow(self, kind, address):
+        """Whether this address may make another unauthenticated request of this kind now."""
+        moment = time.monotonic()
+        with self.rate_lock:
+            if len(self.attempts) > 4096:
+                # Forget addresses that have been quiet for a window, so the table stays bounded.
+                self.attempts = {k: v for k, v in self.attempts.items() if v and moment - v[-1] < RATE_WINDOW}
+            times = self.attempts.setdefault((kind, address), deque())
+            while times and moment - times[0] >= RATE_WINDOW:
+                times.popleft()
+            if len(times) >= RATE_LIMIT:
+                return False
+            times.append(moment)
+            return True
+
+    def limited(self, kind, app):
+        async def endpoint(scope, receive, send):
+            if scope["type"] == "http" and scope.get("method") != "OPTIONS":
+                address = (scope.get("client") or ("unknown",))[0]
+                if not self.allow(kind, address):
+                    response = JSONResponse(
+                        {"error": "slow_down", "error_description": "Too many requests. Wait a minute."},
+                        status_code=429,
+                        headers={"Retry-After": str(RATE_WINDOW)},
+                    )
+                    return await response(scope, receive, send)
+            await app(scope, receive, send)
+
+        return endpoint
+
     async def register_client(self, client_info):
+        # Shown to the owner on the approval page: no control, zero-width or direction-changing text.
+        client_info.client_name = clean_name(client_info.client_name)
         data = client_info.model_dump_json()
         if len(data) > 16384 or len(client_info.client_name or "") > 120:
             raise RegistrationError("invalid_client_metadata", "Client metadata is too large.")
@@ -112,8 +162,26 @@ class OAuth:
                 AND id NOT IN (SELECT json_extract(data,'$.client_id') FROM oauth_requests)""",
                 (int(time.time()) - 86400,),
             )
-            if db.execute("SELECT count(*) FROM oauth_clients").fetchone()[0] >= 256:
-                raise RegistrationError("invalid_client_metadata", "Too many registered OAuth clients.")
+            # Registration is unauthenticated: when full, the oldest clients the owner never
+            # approved make room, rather than letting anyone block new connections.
+            excess = db.execute("SELECT count(*) FROM oauth_clients").fetchone()[0] - MAX_CLIENTS + 1
+            if excess > 0:
+                stale = [
+                    r[0]
+                    for r in db.execute(
+                        """SELECT id FROM oauth_clients WHERE id NOT IN (SELECT client FROM oauth_grants)
+                        ORDER BY id IN (SELECT json_extract(data,'$.client_id') FROM oauth_requests),
+                        created, rowid LIMIT ?""",
+                        (excess,),
+                    )
+                ]
+                if len(stale) < excess:
+                    raise RegistrationError("invalid_client_metadata", "Too many registered OAuth clients.")
+                for client_id in stale:
+                    db.execute(
+                        "DELETE FROM oauth_requests WHERE json_extract(data,'$.client_id')=?", (client_id,)
+                    )
+                    db.execute("DELETE FROM oauth_clients WHERE id=?", (client_id,))
             db.execute(
                 "INSERT INTO oauth_clients VALUES (?,?,?)", (client_info.client_id, data, int(time.time()))
             )
@@ -133,9 +201,13 @@ class OAuth:
         data["params"]["scopes"] = scopes
         with self.store.sql() as db:
             self._cleanup(db)
-            if db.execute("SELECT count(*) FROM oauth_requests").fetchone()[0] >= 100:
-                raise AuthorizeError(
-                    "temporarily_unavailable", "Too many pending approvals. Try again later."
+            # The oldest pending approvals make room for new ones instead of blocking them.
+            excess = db.execute("SELECT count(*) FROM oauth_requests").fetchone()[0] - MAX_PENDING + 1
+            if excess > 0:
+                db.execute(
+                    "DELETE FROM oauth_requests WHERE hash IN "
+                    "(SELECT hash FROM oauth_requests ORDER BY expires, rowid LIMIT ?)",
+                    (excess,),
                 )
             db.execute(
                 "INSERT INTO oauth_requests VALUES (?,?,?)",
@@ -163,7 +235,7 @@ class OAuth:
                 db.execute("SELECT data FROM oauth_clients WHERE id=?", (data["client_id"],)).fetchone()[0]
             )
         return {
-            "client_name": client.get("client_name") or "Unnamed MCP client",
+            "client_name": clean_name(client.get("client_name")) or "Unnamed MCP client",
             "client_id": data["client_id"],
             "redirect_uri": data["params"]["redirect_uri"],
             "requested_scopes": data["params"]["scopes"],
@@ -188,7 +260,7 @@ class OAuth:
             items.append(
                 {
                     "client_id": data["client_id"],
-                    "client_name": client.get("client_name") or "Unnamed MCP client",
+                    "client_name": clean_name(client.get("client_name")) or "Unnamed MCP client",
                     "requested_scopes": data["params"]["scopes"],
                     "expires_at": datetime.fromtimestamp(row["expires"], timezone.utc)
                     .isoformat()
@@ -222,7 +294,7 @@ class OAuth:
                 "INSERT INTO clients(id,label,hash,writable,created,projects) VALUES (?,?,?,?,?,?)",
                 (
                     grant_id,
-                    client.get("client_name") or "OAuth MCP client",
+                    clean_name(client.get("client_name")) or "OAuth MCP client",
                     hashed(secrets.token_urlsafe(40)),
                     writable,
                     now(),
@@ -468,6 +540,8 @@ class OAuth:
         for route in routes:
             if route.path in handlers:
                 route.app = request_response(handlers[route.path])
+            if route.path in ("/register", "/authorize"):
+                route.app = self.limited(route.path, route.app)
         protected = create_protected_resource_routes(
             AnyHttpUrl(self.resource),
             [AnyHttpUrl(self.origin)],

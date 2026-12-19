@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { GitMerge, RefreshCw, X } from "lucide-react";
 import { api } from "./api";
+import { useDialog } from "./useDialog";
 
 type Estimate = {
   scope: string;
@@ -38,11 +39,14 @@ const fmt = (n: number) => n.toLocaleString();
 export function SynthesisActions({
   prefix,
   readOnly,
+  focus = "rerun",
   onClose,
   onStarted,
 }: {
   prefix: string;
   readOnly: boolean;
+  // "merges" opens on the merge suggestion, ready to confirm.
+  focus?: "rerun" | "merges";
   onClose: () => void;
   onStarted: (message: string) => Promise<void>;
 }) {
@@ -50,18 +54,35 @@ export function SynthesisActions({
   const [model, setModel] = useState("");
   const [estimate, setEstimate] = useState<Estimate | null>(null);
   const [batches, setBatches] = useState<Batch[]>([]);
-  const [confirmMerges, setConfirmMerges] = useState(false);
+  const [confirmMerges, setConfirmMerges] = useState(focus === "merges");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const dialog = useDialog<HTMLElement>(() => {
+    if (!busy) onClose();
+  });
+  const mergeButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (focus === "merges") {
+      mergeButton.current?.scrollIntoView({ block: "nearest" });
+      mergeButton.current?.focus();
+    }
+  }, []);
 
   async function loadBatches() {
     setBatches((await api<{ items: Batch[] }>(prefix + "/batches")).items);
   }
   useEffect(() => {
     void loadBatches().catch(() => {});
-    const t = setInterval(() => void loadBatches().catch(() => {}), 3000);
-    return () => clearInterval(t);
   }, [prefix]);
+  // Only a running rerun changes; poll while one runs and the tab is visible.
+  const running = batches.some((b) => b.state === "running");
+  useEffect(() => {
+    if (!running) return;
+    const t = setInterval(() => {
+      if (!document.hidden) void loadBatches().catch(() => {});
+    }, 3000);
+    return () => clearInterval(t);
+  }, [prefix, running]);
   useEffect(() => setEstimate(null), [scope, model]);
 
   async function act(f: () => Promise<void>) {
@@ -84,6 +105,7 @@ export function SynthesisActions({
     <div className="modal-backdrop">
       <section
         className="modal wide"
+        ref={dialog}
         role="dialog"
         aria-modal="true"
         aria-labelledby="synthesis-title"
@@ -273,9 +295,12 @@ export function SynthesisActions({
             </button>
           ) : (
             <div className="actions">
-              <button onClick={() => setConfirmMerges(false)}>Cancel</button>
+              <button disabled={busy} onClick={() => setConfirmMerges(false)}>
+                Cancel
+              </button>
               <button
                 className="primary"
+                ref={mergeButton}
                 disabled={busy || readOnly}
                 onClick={() =>
                   void act(async () => {

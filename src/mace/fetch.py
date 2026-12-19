@@ -9,10 +9,31 @@ from aiohttp.abc import AbstractResolver
 from .errors import MaceError
 from .limits import FETCH_SECONDS, MAX_INPUT, REDIRECTS
 
+# IPv6 forms that carry an IPv4 address the host or a translator may deliver to. The
+# well-known NAT64 prefix is what DNS64 answers on IPv6-only networks, so its embedded
+# address is checked like any other; the others never name a public host in DNS.
+NAT64 = ipaddress.ip_network("64:ff9b::/96")
+EMBEDDED_IPV4 = [
+    ipaddress.ip_network(n) for n in ("64:ff9b:1::/48", "::/96", "::ffff:0:0/96", "::ffff:0:0:0/96")
+]
+
+
+def _blocked(ip):
+    return not ip.is_global or ip.is_multicast
+
 
 def public_ip(address):
     ip = ipaddress.ip_address(address.split("%")[0])
-    if not ip.is_global or ip.is_multicast or getattr(ip, "ipv4_mapped", None):
+    if ip.version == 4:
+        blocked = _blocked(ip)
+    elif ip in NAT64:
+        blocked = _blocked(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+    elif any(ip in net for net in EMBEDDED_IPV4):
+        blocked = True
+    else:
+        embedded = [ip.sixtofour] if ip.sixtofour else list(ip.teredo or ())
+        blocked = _blocked(ip) or any(_blocked(e) for e in embedded)
+    if blocked:
         raise MaceError("FORBIDDEN", "URLs must resolve only to public internet addresses.", 403)
 
 

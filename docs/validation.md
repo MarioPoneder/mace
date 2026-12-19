@@ -1,18 +1,14 @@
 # Validation and release status
 
-Latest runtime validation: 2026-11-04, commit `3489e73`, using the pinned `requirements.lock` and `frontend/package-lock.json`. The [complete validation run](https://github.com/mhl42/mace/actions/runs/41806873568) passed on Ubuntu 24.04, macOS 15 Apple Silicon, and macOS 15 Intel, including named vaults, extraction feedback, the OCR size fix, the synthetic OCR check, browser journeys, and packaging. Runtime documents and test credentials were isolated in temporary directories. No real OpenAI key or paid model call was used. Documentation updates after that commit do not change runtime behavior.
+**CI is the validation gate.** Every pull request and every push to `main` runs [`scripts/check.sh`](../scripts/check.sh) on Ubuntu 24.04 (Python 3.11 and 3.14), macOS 15 Apple Silicon, and macOS 15 Intel (everything except OCR), and a release tag runs it again on the tagged commit; see [testing, pull requests, and releases](releasing.md). A change reaches `main` only when the required **CI ok** check passed. The script runs ruff, the Python tests, the synthetic OCR check, Prettier, the TypeScript and Vite build, the Playwright browser journeys in real Chromium, and the wheel build with a clean install from `requirements.lock`. Each run's results are on the repository's Actions page; this document describes what the checks cover and what they do not.
 
-## Changes after that run (not yet validated in CI)
+All checks run with isolated temporary data directories and test credentials. No real provider key or paid model call is part of CI: every synthesis provider is mocked (see [Provider coverage](#provider-coverage)).
 
-The security-review fixes that follow commit `a4d33fe` change runtime behavior: browser pairing is restored, vault tool responses contain no approval link and the service opens the approval page itself, unknown vault names are hidden from agents, the converter has file confinement, ZIP members are verified while they inflate, the indexer and recovery no longer cause a startup crash loop, review is required when a source changes pages with other evidence, the change log is bounded, and the lock file carries hashes. These changes passed the backend suite, the OCR check, and all seven browser journeys locally on macOS (Apple Silicon) only. The counts and run link in this document describe the earlier run.
-
-Not yet run: the real desktop launch of the approval page (`/usr/bin/open`, `xdg-open`). Tests cover the launcher selection, the wiring, the throttle, and the setting with a recorded opener only. Also not yet run: the Linux converter path. The Landlock ruleset and the extended seccomp filter in `src/mace/extract.py`, and the two tests `test_kernel_denies_converter_network` and `test_kernel_confines_converter_files` on Linux, have not been executed on a Linux kernel. The `--require-hashes` install has not been executed on Linux or Intel macOS. Treat the Ubuntu and Intel jobs of the next CI run as the first validation of both.
-
-Project scopes for agent connections and bounded page history follow commit `0cec09f`. The [CI run for commit `9da6b3f`](https://github.com/mhl42/mace/actions/runs/47083509117) passed on Ubuntu 24.04, macOS 15 Apple Silicon, and macOS 15 Intel: 196 backend tests and eight browser journeys on each platform, with `ruff`, the OCR check, Prettier, the TypeScript and Vite build, and packaging. The run page shows an earlier hash of that commit, from before a rewrite of author metadata that did not change the content. Not covered by a test: history for a job publication (the code path is the same as for a page write), and the scope selector with more than a few projects.
+Not covered by CI: the real desktop launch of the vault approval page (`/usr/bin/open`, `xdg-open`; tests cover the launcher selection, the wiring, the throttle, and the setting with a recorded opener), login-time behavior of the installed LaunchAgent and systemd user service, and live-model synthesis quality. See [Remaining release validation](#remaining-release-validation-and-deliberate-limits).
 
 ## Automated coverage
 
-**167 backend tests and all seven browser journeys passed.** All OCR cases ran with the existing portable Tesseract runtime; no system installation was modified. The backend suite covers:
+The Python suite (`tests/`) covers:
 
 - Project naming, identity, archive/unarchive, restart persistence, and isolated page/source/job/search/context retrieval.
 - Exact-byte optimistic revisions, simultaneous competing writers, bounded per-page history with actor attribution, restore, external edits and deletions, replay without duplicates, explicit page protection, owner-only page verification and its staleness after any later write, idempotency, moves, relative links, and provenance preservation.
@@ -22,22 +18,28 @@ Project scopes for agent connections and bounded page history follow commit `0ce
 - Full-project and OKF export/import, current-page portability, compact legacy-receipt migration, and omission of legacy page history, archive hash validation, traversal, duplicate paths, symlinks, and captured-source integrity checks.
 - Browser pairing (single-use code, expiry, failed-attempt limit, no owner session from loopback access alone), remembered-browser restart persistence, cookie/server expiry renewal, durable logout and old-cookie rejection, independent browser sessions, exclusion from exports, same-origin/CSRF and Fetch Metadata enforcement, Host validation, redacted settings validation errors, secret-file permissions, client capability and revocation.
 - OAuth discovery and dynamic registration, explicit paired-owner consent, read/write scope enforcement, PKCE and callback binding, authorization-code single use and expiry, access/refresh expiry, refresh rotation/downscoping/replay revocation, cross-client isolation, secret-based registration, issuer-bound errors, request size limits, manual-token compatibility, and restart persistence with resource binding across port changes.
-- MCP 2026-07-28 discovery and tool calls; 2025-11-25 initialization, the 17-tool interface including vault requests/imports/collection, and nested page resources; simultaneous independent clients obtaining identical coherent context.
+- MCP 2026-07-28 discovery and tool calls; 2025-11-25 initialization, the tool interface (20 tools, including the deprecated `reorganise_project` alias) with vault requests/imports/collection, and nested page resources; simultaneous independent clients obtaining identical coherent context.
 - Complete context-envelope budgeting, empty results, explicit truncation, keyed source provenance, and exclusion of captured source text unless explicitly requested.
 - Durable ingestion, content deduplication, immutable replacement source versions, protected-page review, forced review when a second source changes a page with other evidence, cancellation, invalid provenance, saved-proposal reuse, and explicit retry after an unknown provider outcome.
-- Mocked Responses API requests with the configured model, schema, official endpoint, no tools, `store=false`, bounded retries, refusal/incomplete handling, and sanitized provider errors.
-- DNS answers containing private addresses, pinned numeric connections, public-to-private redirects, oversized transfers, compressed-response rejection, converter kernel-level network denial, and converter file confinement (no writes outside the work directory, no reads of the home or data directory; macOS run only). ZIP members that inflate past their declared size are rejected in archives and document containers.
-- Platform-specific data defaults, missing macOS isolation failing closed, LaunchAgent plist round-tripping with paths containing spaces, mocked service install/reload, and network denial inherited by converter children. Native macOS checks passed on both Apple Silicon and Intel GitHub runners.
+- DNS answers containing private addresses, pinned numeric connections, public-to-private redirects, oversized transfers, compressed-response rejection, converter kernel-level network denial, and converter file confinement (no writes outside the work directory, no reads of the home or data directory; Landlock on Linux, `sandbox-exec` on macOS). ZIP members that inflate past their declared size are rejected in archives and document containers.
+- Platform-specific data defaults, missing macOS isolation failing closed, LaunchAgent plist round-tripping with paths containing spaces, mocked service install/reload, `mace pair` against a data path too long for a socket (the socket goes to the runtime directory, which `mace pair` can reach under the systemd unit), and network denial inherited by converter children. These run natively on the Linux, Apple Silicon, and Intel macOS CI runners.
 
-Playwright runs real Chromium against the built UI and backend, using a mock synthesis provider confined to the test harness. Journeys cover pairing through the screen (including a refused code), named vaults, field extraction, agent imports, projects, manual create/edit/preview, search, ingestion, source viewing, client creation/revocation, stale browser drafts, protected-page review, script/remote-image suppression, a 390-pixel viewport without horizontal overflow, synthesis-model selection and persistence, preservation of previously saved model IDs, the bundled client connection guide, and the OAuth consent/callback/token/revocation journey at a 390-pixel viewport.
+Playwright runs real Chromium against the built UI and backend, using a mock synthesis provider confined to the test harness. Journeys cover proposal review with **Request changes**, pairing through the screen (including a refused code), named vaults, field extraction, agent imports, projects, manual create/edit/preview, search, ingestion, source viewing, client creation/revocation, stale browser drafts, protected-page review, script/remote-image suppression, a 390-pixel viewport without horizontal overflow, synthesis-model selection and persistence, preservation of previously saved model IDs, the bundled client connection guide, and the OAuth consent/callback/token/revocation journey at a 390-pixel viewport.
 
-`ruff check`, `ruff format --check`, TypeScript compilation, Vite production build, and Python wheel/sdist builds are included in the complete validation run linked above. The built wheel contains the UI assets; a separate installed-wheel smoke check passed for backend startup, asset serving, and the project API (historical check). The OCR fixtures exercise images and scanned PDFs through the real engine. OCR now streams image bytes directly to Tesseract, removing its dependence on generated image paths and their temporary-file size limit.
+`ruff check`, `ruff format --check`, TypeScript compilation, the Vite production build, and Python wheel/sdist builds run in every CI job. `scripts/check-package.py` installs the built wheel into a clean environment from `requirements.lock`, runs `pip check`, starts `mace serve`, and checks that it serves the browser UI and the right version. The OCR fixtures exercise images and scanned PDFs through the real engine. OCR now streams image bytes directly to Tesseract, removing its dependence on generated image paths and their temporary-file size limit.
 
-## Vault validation — 2026-11-04
+## Provider coverage
 
-Ruff, Prettier, TypeScript, the production frontend build, and wheel/sdist builds
-passed. The wheel was checked for the current UI, vault/approval backend, and
-Argon2 Web Worker.
+Each synthesis provider is tested against a mocked client, with no network call:
+
+- **OpenAI:** Responses API requests with the configured model, schema, official endpoint, no tools, `store=false`, bounded retries, refusal/incomplete handling, and sanitized errors that never echo the key or the response body.
+- **Anthropic:** Messages API request shape and parsed structured output, refusal fallback and effort only for models that support them, refusal and truncation stop reasons, errors that never echo the key, and a model required without requiring a saved key.
+- **Local server:** Chat Completions with a JSON-schema `response_format`, URL validation, model listing and unreachable-server errors, and that `OPENAI_API_KEY` is never sent to it.
+- Keys are kept per provider, and switching provider clears the selected model.
+
+Live-model behavior and synthesis quality are not part of CI.
+
+## Vault validation
 
 Vault coverage includes opaque storage and file permissions, exclusion from
 project exports, optimistic concurrency, invalid schemas/encodings, authenticated
@@ -86,7 +88,7 @@ OCR dependency reporting (or OCR when installed), structured provider settings,
 invalid/duplicate suggestions, safe errors, and concurrency-slot cleanup. Models
 are mocked; no live confidential document or paid model request was used.
 
-## Extraction feedback and scan-size regression — 2026-11-04
+## Extraction feedback and scan-size regression
 
 A deterministic 9 MiB synthetic PNG reproduced the generic converter error:
 OCR rewrote it as a temporary image under the converter's 8 MiB per-file limit.
@@ -122,13 +124,13 @@ Fixtures are generated deterministically in `tests/test_ingestion.py` so their c
 | PNG / JPEG / TIFF | OCR recovers known document text |
 | Bad inputs | Corrupt/encrypted/unsupported/empty documents and >200-page PDFs fail explicitly |
 
-OCR was tested with Tesseract 5.5.0 and English trained data. This environment lacked system OCR packages, so the libraries and language data were unpacked into a temporary runtime for the tests; the operating system installation was not modified. A supported user installation must install the documented packages.
+CI installs Tesseract with English trained data from the system package manager (apt on Ubuntu, Homebrew on Apple Silicon); Intel macOS skips OCR. A supported user installation must install the documented packages.
 
 These are representative format checks, not a claim of flawless layout reconstruction. OCR, unusual Office layouts, malformed files, password protection, and low-quality scans can fail or produce warnings. Additional language packs and a broader real-document corpus require review before expanding support claims. Legacy Office, audio/video, authenticated websites, JavaScript rendering, recursive crawling, and arbitrary archive extraction are unsupported.
 
 ## Performance measurement
 
-`scripts/benchmark.py` creates 10,000 pages totaling 101,815,680 UTF-8 bytes (about 97 MiB), builds the index, warms retrieval, and measures 50 iterations. The query `deployment` matches all pages. Results on this Linux/ext4 host with four visible logical CPUs (AMD EPYC 9354P) and about 15.6 GiB of visible RAM:
+`scripts/benchmark.py` creates 10,000 pages totaling 101,815,680 UTF-8 bytes (about 97 MiB), builds the index, warms retrieval, and measures 50 iterations. The query `deployment` matches all pages. Results recorded on a Linux/ext4 host with four visible logical CPUs (AMD EPYC 9354P) and about 15.6 GiB of visible RAM:
 
 | Operation | Warm median | Warm p95 | Spec target |
 | --- | ---: | ---: | ---: |
@@ -141,8 +143,8 @@ The raw measured result is retained in `docs/benchmark.json`. These are applicat
 
 - Run OAuth sign-in against the installed releases of external clients and test their credential-store/refresh behavior. HTTP integration and browser tests cover MACE itself, not every client implementation. OAuth is local-only; hosted chat access still requires a separate remote gateway.
 - Run an explicitly authorized live-model smoke test and review grounded synthesis for overlapping and contradictory real sources. Mock tests prove pipeline behavior and validation, not model factual quality.
-- Exercise the LaunchAgent on a real desktop, including login/logout and default data paths with spaces. Native macOS backend, OCR, browser, and packaging checks passed in CI; actual login-time service installation remains unverified. macOS extraction requires the deprecated but OS-provided `sandbox-exec`; it fails closed if unavailable and has no hard address-space cap.
-- Exercise the user systemd installer on the intended Linux desktop, including logout/boot behavior. The foreground service and packaged UI are tested; a persistent user daemon was not installed on this machine.
+- Exercise the LaunchAgent on a real desktop, including login/logout and default data paths with spaces. Native macOS backend, OCR, browser, and packaging checks run in CI; actual login-time service installation is not. macOS extraction requires the deprecated but OS-provided `sandbox-exec`; it fails closed if unavailable and has no hard address-space cap.
+- Exercise the user systemd installer on the intended Linux desktop, including logout/boot behavior and `mace pair` against the installed unit. The foreground service, the packaged UI, and the generated unit file are tested; CI does not run a persistent user daemon.
 - Run public-internet page/document captures against a reviewed live corpus. Redirect/DNS/transfer controls are tested deterministically; online website availability and extraction quality vary.
 - Broaden the document corpus, accessibility/browser matrix, crash campaigns, and concurrent-load measurements before general release.
 - Source/converter limits are configurable locally using environment variables; synthesis budgets are exposed in Settings. Byte-v1 is deliberately more conservative than typical model tokenizers. Oversized inputs fail with split guidance rather than automatic chunked synthesis.

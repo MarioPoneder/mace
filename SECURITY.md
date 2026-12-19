@@ -8,7 +8,7 @@ Include the commit that you tested, the platform, the steps to reproduce the pro
 
 ## Supported versions
 
-Only the latest commit on `main` gets security fixes. There are no maintained release branches.
+Security fixes go to `main` and ship in the next release. Only the latest release and the latest commit on `main` are supported; there are no maintained release branches, so update to the latest release to get a fix.
 
 ## Scope
 

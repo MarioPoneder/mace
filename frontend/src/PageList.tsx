@@ -20,9 +20,14 @@ export function folderOf(cid: string): string {
   return parts.length > 2 ? parts.slice(0, -1).join("/") : "";
 }
 
+// The folder a page is listed under; the log sits with the sources.
+function groupOf(cid: string): string {
+  return cid === "log" ? "references" : folderOf(cid);
+}
+
 function folderLabel(folder: string): string {
   if (!folder) return "General";
-  if (folder === "references") return "Sources";
+  if (folder === "references") return "Sources & log";
   const name = folder.split("/").slice(1).join(" / ").replace(/-/g, " ");
   return name.charAt(0).toUpperCase() + name.slice(1);
 }
@@ -82,7 +87,7 @@ function Row({
           <small className="result-meta">
             {[
               p.type,
-              folderLabel(folderOf(p.concept_id)),
+              folderLabel(groupOf(p.concept_id)),
               inactive ? p.status : "",
               ...p.tags.slice(0, 3).map((t) => "#" + t),
             ]
@@ -94,6 +99,7 @@ function Row({
       {updating && (
         <span
           className="updating-dot"
+          role="img"
           title="Being updated"
           aria-label="Being updated"
         />
@@ -103,6 +109,7 @@ function Row({
           size={12}
           strokeWidth={1.75}
           aria-label="Protected"
+          role="img"
           className="page-lock"
         />
       )}
@@ -119,6 +126,7 @@ export function PageList({
   onOpen,
   projectId,
   updating = new Set<string>(),
+  onLeaveTop,
 }: {
   pages: PageSummary[];
   results: PageSummary[] | null;
@@ -127,6 +135,8 @@ export function PageList({
   onOpen: (cid: string) => void;
   projectId: string;
   updating?: Set<string>;
+  // ArrowUp on the first search result hands focus back, to the search box.
+  onLeaveTop?: () => void;
 }) {
   const storageKey = "mace-folders-" + projectId;
   const [closed, setClosed] = useState<Record<string, boolean>>(() => {
@@ -153,7 +163,7 @@ export function PageList({
   const groups = useMemo(() => {
     const byFolder = new Map<string, PageSummary[]>();
     for (const p of pages) {
-      const f = p.concept_id === "log" ? "references" : folderOf(p.concept_id);
+      const f = groupOf(p.concept_id);
       if (!byFolder.has(f)) byFolder.set(f, []);
       byFolder.get(f)!.push(p);
     }
@@ -184,6 +194,10 @@ export function PageList({
         onKeyDown={(e) => {
           if (e.key === "ArrowDown" || e.key === "ArrowUp") {
             e.preventDefault();
+            if (e.key === "ArrowUp" && active === 0 && onLeaveTop) {
+              onLeaveTop();
+              return;
+            }
             const next = Math.max(
               0,
               Math.min(
@@ -239,11 +253,7 @@ export function PageList({
                 aria-hidden="true"
                 className={isClosed ? "" : "open"}
               />
-              <span>
-                {folder === "references"
-                  ? "Sources & log"
-                  : folderLabel(folder)}
-              </span>
+              <span>{folderLabel(folder)}</span>
               <span className="folder-count">{count}</span>
             </button>
             {!isClosed && (

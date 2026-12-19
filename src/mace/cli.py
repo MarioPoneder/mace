@@ -82,7 +82,11 @@ def main():
 
     import uvicorn
 
-    from .api import create_app
+    try:
+        # Importing the service reads the MACE_* limits, which reject invalid values.
+        from .api import create_app
+    except ValueError as exc:
+        parser.error(str(exc))
 
     # Job failures go to stderr with a time, so a service log shows why an ingestion failed.
     handler = logging.StreamHandler()
