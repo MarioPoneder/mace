@@ -25,3 +25,7 @@ SOURCE_TOKENS = integer("MACE_SOURCE_TOKENS", 1000000, 512, 1000000)
 PAGE_REVISIONS = integer("MACE_PAGE_REVISIONS", 50, 2, 500)
 REVISION_BYTES = integer("MACE_REVISION_MIB", 16, 4, 256) * 1024 * 1024
 CONVERTER_ENV = ("MACE_PDF_PAGES", "MACE_EXTRACT_SECONDS")
+# Per agent (each MCP client or OAuth grant), across projects: jobs queued, waiting or running at a
+# time, and new input stored per hour. Each job can make paid model calls. The owner is not limited.
+AGENT_ACTIVE_JOBS = integer("MACE_AGENT_ACTIVE_JOBS", 20, 1, 1000)
+AGENT_INPUT_BYTES_PER_HOUR = integer("MACE_AGENT_INPUT_MIB_PER_HOUR", 200, 1, 10000) * 1024 * 1024
