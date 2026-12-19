@@ -70,6 +70,10 @@ type Page = {
   backlinks: string[];
   read_only: boolean;
   protected: boolean;
+  verification?: "verified" | "stale" | "unverified";
+  verified_by?: string | null;
+  verified_at?: string | null;
+  verification_asserted?: boolean;
 };
 type View = "projects" | "wiki" | "ingest" | "sources" | "settings" | "vault";
 type Provider = "openai" | "anthropic" | "local";
@@ -153,6 +157,8 @@ function App() {
   const [filterTags, setFilterTags] = useState<string[]>([]);
   const [tagStats, setTagStats] = useState<TagStats>({ tags: [], types: [] });
   const [tagsOpen, setTagsOpen] = useState(false);
+  const [markVerified, setMarkVerified] = useState(false);
+  const [filterStatus, setFilterStatus] = useState("");
   const [results, setResults] = useState<any[] | null>(null);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -236,7 +242,8 @@ function App() {
   const visiblePages = pages.filter(
     (p) =>
       (!filterType || p.type === filterType) &&
-      filterTags.every((t) => p.tags.includes(t)),
+      filterTags.every((t) => p.tags.includes(t)) &&
+      (!filterStatus || p.verification === filterStatus),
   );
   // "/" jumps to search from anywhere outside a text field.
   useEffect(() => {
@@ -297,6 +304,7 @@ function App() {
     setResults(null);
     setFilterType("");
     setFilterTags([]);
+    setFilterStatus("");
     setTagStats({ tags: [], types: [] });
     setEditing(false);
     setView("wiki");
@@ -513,7 +521,8 @@ function App() {
           encodeURIComponent(query) +
           "&type=" +
           encodeURIComponent(filterType) +
-          filterTags.map((t) => "&tags=" + encodeURIComponent(t)).join(""),
+          filterTags.map((t) => "&tags=" + encodeURIComponent(t)).join("") +
+          (filterStatus ? "&verification=" + filterStatus : ""),
       )
         .then((r) => {
           if (!cancelled) setResults(r);
@@ -526,7 +535,7 @@ function App() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [query, project?.id, filterType, filterTags.join(",")]);
+  }, [query, project?.id, filterType, filterTags.join(","), filterStatus]);
 
   function Reader({
     markdown,
@@ -1269,6 +1278,8 @@ function App() {
                 tags={filterTags}
                 onType={setFilterType}
                 onTags={setFilterTags}
+                status={filterStatus}
+                onStatus={setFilterStatus}
               />
               <p className="tree-label">
                 {query.trim() ? "SEARCH RESULTS" : "PAGES"}{" "}
@@ -1420,6 +1431,31 @@ function App() {
                           <button onClick={() => setHistoryOpen(true)}>
                             <History size={15} /> History
                           </button>
+                          {page.verification !== "verified" ||
+                          page.verification_asserted ? (
+                            <button
+                              disabled={busy || project.archived}
+                              title="Confirm that you checked this version of the page"
+                              onClick={() =>
+                                void run(async () => {
+                                  setPage(
+                                    await api(
+                                      prefix + "/verification",
+                                      "POST",
+                                      {
+                                        concept_id: page.concept_id,
+                                        expected_revision: page.revision,
+                                      },
+                                    ),
+                                  );
+                                  await refreshProject();
+                                  setNotice("Marked as verified.");
+                                })
+                              }
+                            >
+                              <ShieldCheck size={15} /> Mark as verified
+                            </button>
+                          ) : null}
                           <button
                             disabled={project.archived}
                             onClick={() =>
@@ -1468,6 +1504,29 @@ function App() {
                   <div className="document-body">
                     <div className="metadata-row">
                       <span className="pill type-pill">{page.type}</span>
+                      {page.verification && !page.read_only && (
+                        <span
+                          className={"verify-badge " + page.verification}
+                          title={
+                            page.verification === "verified"
+                              ? page.verification_asserted
+                                ? "Verified by a hand-written entry, not by you in MACE"
+                                : "You verified this version" +
+                                  (page.verified_at
+                                    ? " on " + fmtDate(page.verified_at)
+                                    : "")
+                              : page.verification === "stale"
+                                ? "The page changed after it was verified"
+                                : "Nobody has verified this page"
+                          }
+                        >
+                          {page.verification === "verified"
+                            ? "Verified"
+                            : page.verification === "stale"
+                              ? "Changed since verified"
+                              : "Unverified"}
+                        </span>
+                      )}
                       {page.protected && (
                         <span className="pill">
                           <LockKeyhole size={12} /> Protected
@@ -2752,6 +2811,14 @@ function App() {
               >
                 Reject change set
               </button>
+              <label className="review-verify">
+                <input
+                  type="checkbox"
+                  checked={markVerified}
+                  onChange={(e) => setMarkVerified(e.target.checked)}
+                />
+                Also mark accepted pages as verified
+              </label>
               <button
                 className="primary"
                 disabled={
@@ -2764,6 +2831,7 @@ function App() {
                       "POST",
                       {
                         accept: true,
+                        ...(markVerified ? { mark_verified: true } : {}),
                         expected_revisions: Object.fromEntries(
                           review.items.map((i: any) => [
                             i.concept_id,

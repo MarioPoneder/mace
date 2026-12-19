@@ -59,6 +59,12 @@ export function writeTags(markdown: string, tags: string[]): string {
   return "---\n" + fm + "\n---" + m[2] + markdown.slice(m[0].length);
 }
 
+const STATUS: Record<string, string> = {
+  verified: "Verified",
+  stale: "Changed since verified",
+  unverified: "Unverified",
+};
+
 // Type and tag pickers with page counts, and the active filters as removable chips.
 export function TagFilters({
   stats,
@@ -66,12 +72,16 @@ export function TagFilters({
   tags,
   onType,
   onTags,
+  status = "",
+  onStatus,
 }: {
   stats: TagStats;
   type: string;
   tags: string[];
   onType: (type: string) => void;
   onTags: (tags: string[]) => void;
+  status?: string;
+  onStatus?: (status: string) => void;
 }) {
   return (
     <div className="tag-filters">
@@ -110,8 +120,29 @@ export function TagFilters({
             }))}
           onChange={(t) => onTags([...tags, t])}
         />
+        {onStatus && (
+          <Combobox
+            className="filter-picker status-picker"
+            label="Filter by verification"
+            value={status}
+            searchable={false}
+            trigger={
+              <span className="filter-trigger">
+                {STATUS[status] || "Verification"}
+              </span>
+            }
+            options={[
+              { value: "", label: "Any status" },
+              ...Object.entries(STATUS).map(([value, label]) => ({
+                value,
+                label,
+              })),
+            ]}
+            onChange={onStatus}
+          />
+        )}
       </div>
-      {(type || tags.length > 0) && (
+      {(type || tags.length > 0 || status) && (
         <div className="chips" aria-label="Active filters">
           {type && (
             <button
@@ -120,6 +151,16 @@ export function TagFilters({
               onClick={() => onType("")}
             >
               {type} <X size={12} strokeWidth={2} aria-hidden="true" />
+            </button>
+          )}
+          {status && onStatus && (
+            <button
+              className="chip"
+              aria-label={"Remove verification filter " + STATUS[status]}
+              onClick={() => onStatus("")}
+            >
+              {STATUS[status]}{" "}
+              <X size={12} strokeWidth={2} aria-hidden="true" />
             </button>
           )}
           {tags.map((t) => (
@@ -132,12 +173,13 @@ export function TagFilters({
               #{t} <X size={12} strokeWidth={2} aria-hidden="true" />
             </button>
           ))}
-          {(type ? 1 : 0) + tags.length > 1 && (
+          {(type ? 1 : 0) + (status ? 1 : 0) + tags.length > 1 && (
             <button
               className="chip-clear"
               onClick={() => {
                 onType("");
                 onTags([]);
+                onStatus?.("");
               }}
             >
               Clear
