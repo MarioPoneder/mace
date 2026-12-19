@@ -870,6 +870,28 @@ class Store:
             )
             return self.read_page(project_id, concept_id)
 
+    def redirect_links(self, project_id, redirects, skip=()):
+        """Pages, other than `skip`, whose links to a retired page now point to the page it merged into.
+
+        Returns ({concept_id: markdown}, {concept_id: current revision}) ready for publish.
+        """
+        pages, bases = {}, {}
+        with self.lock(project_id):
+            for row in self._rows(project_id):
+                cid = row["id"]
+                if (
+                    cid in skip
+                    or cid in redirects
+                    or okf.reserved(cid + ".md")
+                    or cid.startswith("references/")
+                ):
+                    continue
+                meta, body = okf.parse(row["markdown"], cid + ".md")
+                changed = okf.redirect(cid, body, redirects)
+                if changed != body:
+                    pages[cid], bases[cid] = okf.render(meta, changed), row["revision"]
+        return pages, bases
+
     def move(self, project_id, concept_id, new_id, expected_revision):
         with self.lock(project_id):
             old = self.read_page(project_id, concept_id)

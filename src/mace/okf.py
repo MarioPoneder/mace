@@ -133,3 +133,19 @@ def warnings(meta):
         if str(meta["stale_after"]) <= now():
             result.append("Content is past its freshness date")
     return result
+
+
+def redirect(concept_id, body, redirects):
+    """Point links in a page body at retired pages to the pages they merged into."""
+    if not redirects:
+        return body
+
+    def replace(match):
+        href = match.group(1)
+        target = target_id(concept_id + ".md", href)
+        if target not in redirects:
+            return match.group(0)
+        suffix = "#" + href.split("#", 1)[1] if "#" in href else ""
+        return match.group(0).replace(href, "/" + redirects[target] + ".md" + suffix)
+
+    return LINK.sub(replace, body)

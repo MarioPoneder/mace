@@ -15,11 +15,33 @@ from .errors import MaceError
 from .extract import extract
 from .fetch import MAX_INPUT, fetch_url, validate_url
 from .limits import SOURCE_TOKENS
-from .provider import INSTRUCTIONS, Proposal
+from .provider import (
+    CLUSTER_INSTRUCTIONS,
+    INSTRUCTIONS,
+    REORGANISE_INSTRUCTIONS,
+    PageClusters,
+    Proposal,
+    payloads,
+)
 from .util import atomic_write, digest, dumps, now, paginate, token_count
 
 log = logging.getLogger("mace.jobs")
 TERMINAL = {"completed", "cancelled", "failed", "needs_review"}
+
+
+def _source_key(source):
+    """A citation's source ID: `id`, or for older hand-written pages a bare source ID in `resource`."""
+    if not isinstance(source, dict):
+        return None
+    if source.get("id"):
+        return source["id"]
+    resource = source.get("resource")
+    return resource if isinstance(resource, str) and re.fullmatch(r"src-[0-9a-f]{24}", resource) else None
+
+
+def _merge_warning(retired):
+    merges = "; ".join(f"{cid} into {into}" for cid, into in sorted(retired.items()))
+    return f"Review required: this change merges and removes pages: {merges}."
 
 
 def _owner_edited(submitted, proposed, rel):
@@ -140,6 +162,118 @@ class Jobs:
             }
             self._save(job)
             return self.get(project_id, job_id)
+
+    def enqueue_reorganise(self, project_id, actor):
+        """Queue a job that finds duplicate pages and proposes merging them, always for review."""
+        with self.store.lock(project_id):
+            self.store.ensure_writable(project_id)
+            with self.store.sql() as db:
+                active = db.execute(
+                    """SELECT data FROM jobs WHERE project=? AND json_extract(data,'$.kind')='reorganise'
+                    AND state NOT IN ('completed','cancelled','failed','needs_review') LIMIT 1""",
+                    (project_id,),
+                ).fetchone()
+            if active:
+                return self.get(project_id, json.loads(active["data"])["id"])
+            job_id = str(uuid.uuid4())
+            (self.store.project_dir(project_id) / "staging" / job_id).mkdir(parents=True, mode=0o700)
+            job = {
+                "id": job_id,
+                "project_id": project_id,
+                "actor": actor,
+                "kind": "reorganise",
+                "title": "Find and merge duplicate pages",
+                "origin": None,
+                "state": "queued",
+                "created_at": now(),
+                "warnings": [],
+                "pages": [],
+                "usage": {},
+                "idempotency_key": None,
+                "fingerprint": None,
+                "force": False,
+                "cancel_requested": False,
+                "replacement_source_id": None,
+            }
+            self._save(job)
+            return self.get(project_id, job_id)
+
+    async def _reorganise(self, job, stage):
+        """Ask the model for duplicate clusters, then for one merged page per cluster; owner reviews all."""
+        blocking = asyncio.to_thread
+        proposal_file = stage / "proposal.json"
+        if not proposal_file.exists():
+            map_bytes, context_bytes = self._budgets({"text": ""})
+            wiki_map = await blocking(self._wiki_map, job, map_bytes)
+            await blocking(self._transition, job, "synthesizing")
+            if len(wiki_map) < 2 or not hasattr(self.provider, "structured"):
+                job.update(state="completed", warnings=["Fewer than two pages: nothing to merge."])
+                await blocking(self._save, job)
+                return
+            found, usage = await self.provider.structured(
+                json.dumps({"wiki_map": wiki_map}, ensure_ascii=False), CLUSTER_INSTRUCTIONS, PageClusters
+            )
+            known = {i["concept_id"] for i in wiki_map}
+            clusters = []
+            for cluster in found.get("clusters", [])[:10]:
+                ids = list(dict.fromkeys(c for c in cluster if c in known))
+                if len(ids) > 1:
+                    clusters.append(ids)
+            if not clusters:
+                job.update(state="completed", usage=usage, warnings=["No duplicate pages found."])
+                await blocking(self._save, job)
+                return
+            # Whole clusters only: a cluster that does not fit in the context budget waits for the next run.
+            context, size = [], 0
+            for ids in clusters:
+                pages = []
+                for cid in ids:
+                    page = await blocking(self.store.read_page, job["project_id"], cid)
+                    if not page["read_only"]:
+                        pages.append(
+                            {
+                                "concept_id": cid,
+                                "markdown": page["markdown"],
+                                "revision": page["revision"],
+                                "sources": page["sources"],
+                            }
+                        )
+                if len(pages) > 1 and size + token_count(pages) <= context_bytes:
+                    context += pages
+                    size += token_count(pages)
+            if not context:
+                job.update(
+                    state="completed",
+                    usage=usage,
+                    warnings=["Duplicate pages were found, but no cluster fits the input budget."],
+                )
+                await blocking(self._save, job)
+                return
+            job["bases"] = {p["concept_id"]: p["revision"] for p in context}
+            job["context"] = context
+            proposal, merge_usage = await self.provider.structured(
+                payloads([], context, wiki_map), REORGANISE_INSTRUCTIONS, Proposal
+            )
+            usage = {**merge_usage, "selection": usage}
+            usage["total_tokens"] = merge_usage.get("total_tokens", 0) + usage["selection"].get(
+                "total_tokens", 0
+            )
+            await blocking(
+                atomic_write, proposal_file, dumps({"proposal": proposal, "usage": usage}).encode()
+            )
+        saved = json.loads(await blocking(proposal_file.read_text))
+        job.update(proposal=saved["proposal"], usage=saved["usage"])
+        await blocking(self._transition, job, "validating")
+        pages, _, _, retired = await blocking(self._validate, job, None, None)
+        if not pages and not retired:
+            job["warnings"].append("The model proposed no merges.")
+            job["state"] = "completed"
+        else:
+            # Reorganising rewrites knowledge from several sources at once: the owner always decides.
+            job["state"] = "needs_review"
+            if retired:
+                job["warnings"].append(_merge_warning(retired))
+        await blocking(self._save, job)
 
     def cancel(self, project_id, job_id):
         with self.store.lock(project_id):
@@ -339,6 +473,9 @@ class Jobs:
                 job["state"] = "completed"
                 await blocking(self._save, job)
                 return
+            if job.get("kind") == "reorganise":
+                await self._reorganise(job, stage)
+                return
             await blocking(self._transition, job, "capturing")
             capture = stage / "capture.json"
             if not capture.exists():
@@ -393,7 +530,7 @@ class Jobs:
             saved = json.loads(await blocking(proposal_file.read_text))
             job.update(proposal=saved["proposal"], usage=saved["usage"])
             await blocking(self._transition, job, "validating")
-            pages, bases, extra = await blocking(self._validate, job, source, extracted)
+            pages, bases, extra, retired = await blocking(self._validate, job, source, extracted)
             if not pages:
                 # The source is still evidence: store it, so pages can cite it later.
                 job["warnings"].append(
@@ -411,10 +548,12 @@ class Jobs:
                     and all(isinstance(s, dict) and s.get("id") == source["id"] for s in context[cid])
                 )
             )
-            if job["proposal"]["needs_review"] or foreign:
+            if job["proposal"]["needs_review"] or foreign or retired:
                 job["state"] = "needs_review"
                 if job["proposal"]["needs_review"]:
                     job["warnings"].append("Model flagged contradictions or uncertainty for review.")
+                if retired:
+                    job["warnings"].append(_merge_warning(retired))
                 if foreign:
                     job["warnings"].append(
                         "Review required: this source changes pages that have other evidence: "
@@ -446,20 +585,24 @@ class Jobs:
             log.exception("Job %s in project %s failed unexpectedly", job_id, project_id)
 
     def _validate(self, job, source, extracted):
+        """Check a proposal; returns (pages, bases, extra files, retired {concept_id: merged_into})."""
         try:
-            proposal = Proposal.model_validate(job["proposal"]).model_dump()
+            # Proposals saved before merging existed have no retired list.
+            proposal = Proposal.model_validate({"retired": [], **job["proposal"]}).model_dump()
         except ValueError:
             raise MaceError("VALIDATION_ERROR", "Synthesis proposal has an invalid schema.") from None
         if len(proposal["pages"]) > 50:
             raise MaceError("LIMIT_EXCEEDED", "Proposal exceeds 50 pages.")
         job["warnings"] = list(dict.fromkeys(job["warnings"] + proposal["warnings"]))
-        ref = f"/references/{source['id']}/{source['hash']}.md"
-        evidence = {source["id"]: {"id": source["id"], "resource": ref, "title": job["title"]}}
+        evidence = {}
+        if source:
+            ref = f"/references/{source['id']}/{source['hash']}.md"
+            evidence[source["id"]] = {"id": source["id"], "resource": ref, "title": job["title"]}
         existing = {p["concept_id"]: p for p in job.get("context", [])}
         for p in existing.values():
             for s in p.get("sources", []):
-                if s.get("id"):
-                    evidence[s["id"]] = s
+                if _source_key(s):
+                    evidence[_source_key(s)] = s
         pages, bases = {}, {}
         for item in proposal["pages"]:
             cid = item["concept_id"].strip().strip("/").removesuffix(".md")
@@ -504,11 +647,15 @@ class Jobs:
                 model=self.provider.credentials.settings()["model"]
                 if hasattr(self.provider, "credentials")
                 else "test",
-                source_hash=source["hash"],
             )
+            if source:
+                meta["mace"]["source_hash"] = source["hash"]
             pages[cid] = okf.render(meta, item["body"])
             bases[cid] = job.get("bases", {}).get(cid)
             okf.parse(pages[cid], cid + ".md")
+        retired = self._retirements(proposal["retired"], pages, existing)
+        if not source:
+            return pages, bases, {}, retired
         stage = self.store.project_dir(job["project_id"]) / "staging" / job["id"]
         reference = okf.render(
             {
@@ -533,35 +680,74 @@ class Jobs:
         for rel in list(extra):
             if (self.store.project_dir(job["project_id"]) / rel).exists():
                 extra.pop(rel)
-        return pages, bases, extra
+        return pages, bases, extra, retired
+
+    @staticmethod
+    def _retirements(items, pages, existing):
+        """Merges the model proposed: each retired page folds into a page this proposal writes."""
+        retired = {}
+        for item in items:
+            cid = item["concept_id"].strip().strip("/").removesuffix(".md")
+            into = item["merged_into"].strip().strip("/").removesuffix(".md")
+            if cid in retired:
+                raise MaceError("VALIDATION_ERROR", f"Synthesis retired {cid!r} twice.")
+            if cid not in existing:
+                raise MaceError(
+                    "VALIDATION_ERROR", f"Synthesis may retire only pages it was given; {cid!r} was not."
+                )
+            if cid in pages or into == cid:
+                raise MaceError("VALIDATION_ERROR", f"Synthesis both kept and retired {cid!r}.")
+            if into not in pages:
+                raise MaceError(
+                    "VALIDATION_ERROR",
+                    f"Synthesis retired {cid!r} into {into!r}, which it did not write in the same proposal.",
+                )
+            # Merging may not lose provenance: the kept page cites every source the retired page cited.
+            cited = {_source_key(s) for s in existing[cid].get("sources", [])} - {None}
+            kept = {_source_key(s) for s in okf.parse(pages[into], into + ".md")[0].get("sources", [])}
+            missing = sorted(cited - kept)
+            if missing:
+                raise MaceError(
+                    "VALIDATION_ERROR",
+                    f"Merging {cid!r} into {into!r} would drop its sources: {', '.join(missing)}.",
+                )
+            retired[cid] = into
+        return retired
+
+    def _staged(self, job):
+        """The capture and extraction a job's proposal was built from; none for a reorganisation."""
+        if job.get("kind") == "reorganise":
+            return None, None
+        stage = self.store.project_dir(job["project_id"]) / "staging" / job["id"]
+        return (
+            json.loads((stage / "capture.json").read_text()),
+            json.loads((stage / "extracted.json").read_text()),
+        )
 
     def review(self, project_id, job_id):
         with self.store.lock(project_id):
             job = self.get(project_id, job_id, True)
             if job["state"] != "needs_review":
                 raise MaceError("REVISION_CONFLICT", "Job is not waiting for review.", 409)
-            stage = self.store.project_dir(project_id) / "staging" / job_id
-            pages, _, _ = self._validate(
-                job,
-                json.loads((stage / "capture.json").read_text()),
-                json.loads((stage / "extracted.json").read_text()),
-            )
+            pages, _, _, retired = self._validate(job, *self._staged(job))
             items = []
-            for cid, md in pages.items():
+            for cid, md in [*pages.items(), *((cid, None) for cid in retired)]:
                 try:
                     current = self.store.read_page(project_id, cid)
                 except MaceError as exc:
                     if exc.code != "PAGE_NOT_FOUND":
                         raise
                     current = None
-                items.append(
-                    {
-                        "concept_id": cid,
-                        "before": current["markdown"] if current else "",
-                        "after": md,
-                        "expected_revision": current["revision"] if current else None,
-                    }
-                )
+                item = {
+                    "concept_id": cid,
+                    "before": current["markdown"] if current else "",
+                    "after": md if md is not None else "",
+                    "expected_revision": current["revision"] if current else None,
+                }
+                if md is None:
+                    item["retired"] = True
+                    item["merged_into"] = retired[cid]
+                items.append(item)
             return {"project_id": project_id, "job_id": job_id, "items": items, "warnings": job["warnings"]}
 
     def resolve(self, project_id, job_id, accept, expected_revisions=None, edited_pages=None):
@@ -574,12 +760,7 @@ class Jobs:
                 job.update(state="cancelled", cancel_requested=True)
                 self._save(job)
                 return self.get(project_id, job_id)
-            stage = self.store.project_dir(project_id) / "staging" / job_id
-            pages, _, extra = self._validate(
-                job,
-                json.loads((stage / "capture.json").read_text()),
-                json.loads((stage / "extracted.json").read_text()),
-            )
+            pages, _, extra, retired = self._validate(job, *self._staged(job))
             proposed = dict(pages)
             if edited_pages is not None:
                 if set(edited_pages) != set(pages):
@@ -599,17 +780,38 @@ class Jobs:
                 meta.setdefault("mace", {})["protected"] = was or _owner_edited(
                     md, proposed[cid], cid + ".md"
                 )
-                pages[cid] = okf.render(meta, body)
+                pages[cid] = okf.render(meta, okf.redirect(cid, body, retired))
+            bases = dict(expected_revisions or {})
+            if retired:
+                # Retired pages are removed, and every link to one now points to the page it merged into.
+                for cid in retired:
+                    if cid not in bases:
+                        raise MaceError(
+                            "VALIDATION_ERROR", f"Review must include the current revision of {cid!r}."
+                        )
+                    pages[cid] = None
+                linked, linked_bases = self.store.redirect_links(project_id, retired, skip=set(pages))
+                pages.update(linked)
+                bases.update(linked_bases)
+            message = (
+                "Accept reviewed reorganisation"
+                if job.get("kind") == "reorganise"
+                else "Accept reviewed ingestion"
+            )
             self.store.publish(
                 project_id,
                 pages,
-                expected_revisions or {},
+                bases,
                 "human:owner",
-                "Accept reviewed ingestion",
+                message,
                 extra=extra,
                 key="job:" + job_id,
             )
-            job.update(state="completed", pages=list(pages))
+            job.update(
+                state="completed",
+                pages=[cid for cid, md in pages.items() if md is not None],
+                retired=retired,
+            )
             self._save(job)
             return self.get(project_id, job_id)
 

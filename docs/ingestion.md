@@ -78,6 +78,12 @@ MCP ingestion does not read a local file path from the caller's machine. For PDF
 
 MACE fetches public URLs and extracts documents locally. It then sends the extracted text, a map of every page in the project (ID, title, and description), and the full text of the pages the source most likely belongs with to the provider and model configured in MACE: OpenAI (with `store: false`), Anthropic (under Anthropic's API data-retention policy), or the local server URL. With a local server on the same computer, source text does not leave it. MACE validates the response and either publishes it or requests review. Sources and generated concepts become available together after validation; rejected, failed, or cancelled work leaves published knowledge unchanged.
 
+### Merging duplicate pages
+
+When a source brings two pages that cover the same topic into synthesis, the model can merge them: it rewrites one page with the facts and footnotes of both and marks the other as retired. MACE accepts a merge only when the retired page was among the pages the model received, the kept page is rewritten in the same proposal, and the kept page still cites every source the retired page cited. A merge always waits for review. **Review changes** shows each retired page as "Removed: merged into …"; accepting deletes it and points every link to it at the kept page.
+
+To clean up pages that already overlap, choose **Find duplicates** under **Add knowledge → Ingestion activity**, or call the MCP tool `reorganise_project` with write access. MACE asks the model for groups of overlapping pages from the page map, then for one merged page per group, using only the facts and citations already in the wiki. The result always waits for review. A run uses two model calls; groups that do not fit in the input budget wait for a later run. The earlier versions of merged and removed pages remain in page history.
+
 The calling agent may separately spend tokens reading or preparing a source. Its OAuth grant or manual MCP token grants access but does not pay for MACE's synthesis. Search, reading, context retrieval, direct page writes, and bundle imports do not invoke MACE's synthesis provider.
 
 ## Let the agent write finished pages
