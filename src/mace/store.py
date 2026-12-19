@@ -168,6 +168,18 @@ class Store:
                 ).fetchone()[0]
             return p
 
+    def project_summary(self, project_id):
+        """A project's ID, name and archived flag from project.json alone, or None if it is gone.
+
+        Cheap enough to call on every poll: no page counts and no project lock.
+        """
+        try:
+            path = self.project_dir(project_id) / "project.json"
+            p = json.loads(path.read_text())
+        except (MaceError, OSError, ValueError):
+            return None
+        return {"id": p["id"], "name": p["name"], "archived": bool(p.get("archived"))}
+
     def projects(self, cursor=None, limit=100, only=None):
         with self._registry_lock:
             ids = [
