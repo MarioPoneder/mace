@@ -804,3 +804,69 @@ test("pages are grouped by topic folder and search explains its results", async 
     page.locator(".document").getByRole("heading", { name: "Runbook" }),
   ).toBeVisible();
 });
+
+test("the header shows MACE's work and the bell opens what waits for review", async ({
+  page,
+}) => {
+  await openWorkspace(page);
+  const session = await (await page.request.get("/api/session")).json();
+  const headers = {
+    Origin: "http://127.0.0.1:7821",
+    "X-Mace-CSRF": session.csrf,
+  };
+  const project = await (
+    await page.request.post("/api/projects", {
+      headers,
+      data: { name: "Bell project" },
+    })
+  ).json();
+  // A page the owner wrote is protected, so the model's change to it waits for review.
+  await page.request.post("/api/projects/" + project.id + "/pages", {
+    headers,
+    data: {
+      concept_id: "concepts/deployment",
+      markdown:
+        "---\ntype: Concept\ntitle: Deployment\n---\n\n# Deployment\n\nShip on Fridays.\n",
+    },
+  });
+  await page.reload();
+  await expect(page.getByText("Idle", { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Nothing waits for you" }),
+  ).toBeVisible();
+
+  await page.request.post("/api/projects/" + project.id + "/ingest/text", {
+    headers,
+    data: {
+      title: "Deployment guide",
+      text: "Run staging before production and record release ownership.",
+    },
+  });
+  // The bell counts the review, the tab title too, and a toast says what arrived.
+  const bell = page.getByRole("button", { name: "1 item waits for you" });
+  await expect(bell).toBeVisible({ timeout: 20000 });
+  await expect(page).toHaveTitle("(1) MACE");
+  await expect(page.locator(".alert-toast")).toContainText(
+    "A review is waiting: Deployment guide",
+  );
+  await expect(page.getByRole("button", { name: /1 in review/ })).toBeVisible();
+
+  // The bell lists it with its project, and opens the review there.
+  await bell.click();
+  const panel = page.getByRole("dialog", { name: "Waiting for you" });
+  await expect(panel).toContainText("Bell project");
+  await panel.getByRole("button", { name: /Deployment guide/ }).click();
+  await expect(
+    page.getByRole("dialog", { name: "Review proposed changes" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Active project", exact: true }),
+  ).toHaveAttribute("data-value", project.id);
+  await page
+    .getByRole("button", { name: "Accept reviewed changes", exact: true })
+    .click();
+  await expect(
+    page.getByRole("button", { name: "Nothing waits for you" }),
+  ).toBeVisible({ timeout: 10000 });
+  await expect(page).toHaveTitle("MACE");
+});

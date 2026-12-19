@@ -46,7 +46,9 @@ function Row({
   onOpen,
   index,
   active,
+  updating,
 }: {
+  updating?: boolean;
   p: PageSummary;
   selected: boolean;
   query: string;
@@ -89,6 +91,13 @@ function Row({
           </small>
         )}
       </span>
+      {updating && (
+        <span
+          className="updating-dot"
+          title="Being updated"
+          aria-label="Being updated"
+        />
+      )}
       {p.protected && (
         <LockKeyhole
           size={12}
@@ -109,6 +118,7 @@ export function PageList({
   selectedId,
   onOpen,
   projectId,
+  updating = new Set<string>(),
 }: {
   pages: PageSummary[];
   results: PageSummary[] | null;
@@ -116,6 +126,7 @@ export function PageList({
   selectedId?: string;
   onOpen: (cid: string) => void;
   projectId: string;
+  updating?: Set<string>;
 }) {
   const storageKey = "mace-folders-" + projectId;
   const [closed, setClosed] = useState<Record<string, boolean>>(() => {
@@ -250,6 +261,7 @@ export function PageList({
                     key={p.concept_id}
                     p={p}
                     selected={p.concept_id === selectedId}
+                    updating={updating.has(p.concept_id)}
                     query=""
                     onOpen={onOpen}
                   />
