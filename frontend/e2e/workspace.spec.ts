@@ -629,3 +629,80 @@ test("page history shows each change and restores an earlier version", async ({
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
 });
+
+test("the address keeps the project and page across reloads and back navigation", async ({
+  page,
+}) => {
+  await openWorkspace(page);
+  const session = await (await page.request.get("/api/session")).json();
+  const headers = {
+    Origin: "http://127.0.0.1:7821",
+    "X-Mace-CSRF": session.csrf,
+  };
+  const project = await (
+    await page.request.post("/api/projects", {
+      headers,
+      data: { name: "Navigation project" },
+    })
+  ).json();
+  await page.request.post("/api/projects/" + project.id + "/pages", {
+    headers,
+    data: {
+      concept_id: "concepts/ops/runbook",
+      markdown:
+        "---\ntype: Concept\ntitle: Runbook\n---\n\n# Runbook\n\nRestart the worker.\n",
+    },
+  });
+  await page.reload();
+  await page
+    .getByLabel("Active project")
+    .selectOption({ label: "Navigation project" });
+  await page.getByRole("button", { name: /Runbook/ }).click();
+  const runbook = page
+    .locator(".document")
+    .getByRole("heading", { name: "Runbook" });
+  await expect(runbook).toBeVisible();
+  await expect(page).toHaveURL(
+    new RegExp("#/projects/" + project.id + "/wiki/concepts/ops/runbook$"),
+  );
+
+  // A reload reopens the same project and page.
+  await page.reload();
+  await expect(runbook).toBeVisible();
+  await expect(page.getByLabel("Active project")).toHaveValue(project.id);
+
+  // So does a reload on another screen of the project.
+  await page.getByRole("button", { name: "Add knowledge" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Add knowledge", level: 1 }),
+  ).toBeVisible();
+  await page.reload();
+  await expect(
+    page.getByRole("heading", { name: "Add knowledge", level: 1 }),
+  ).toBeVisible();
+  await expect(page.getByLabel("Active project")).toHaveValue(project.id);
+
+  // The breadcrumb returns to the project list, and Back returns to the project.
+  await page
+    .locator(".breadcrumb")
+    .getByRole("button", { name: "Workspace" })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Knowledge starts here." }),
+  ).toBeVisible();
+  await page.goBack();
+  await expect(
+    page.getByRole("heading", { name: "Add knowledge", level: 1 }),
+  ).toBeVisible();
+  await page.goBack();
+  await expect(runbook).toBeVisible();
+
+  // An address for a project that no longer exists opens the project list with a notice.
+  await page.goto("/#/projects/missing-project/wiki");
+  await expect(
+    page.getByRole("heading", { name: "Knowledge starts here." }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("That project is no longer available."),
+  ).toBeVisible();
+});
