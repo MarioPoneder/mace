@@ -81,7 +81,7 @@ Native adapters use Python document libraries rather than MarkItDown, which the 
 - Document containers: 200 MiB expanded, 10,000 entries.
 - PDF and image documents: 200 pages/frames.
 - Extraction: 280 CPU seconds, 300 wall seconds, 1.5 GiB address space on Linux, and 8 MiB per output file. OCR image bytes travel through a pipe.
-- Normalized text and synthesis input: up to 100,000 byte-v1 tokens; no silent truncation.
+- Normalized text and synthesis input: budgets follow the selected model (`budgets.py`): input in byte-v1 tokens up to the context window minus the output budget and a 4,096 margin, and below any separate input limit; output up to the model's maximum. A byte count is never below a model's token count, so these budgets always fit. Sources are capped at the input budget minus the instructions, 16,000 bytes of context and a 1,024-byte envelope, and at most 1,000,000 bytes; no silent truncation.
 - URL retrieval: 60 seconds, five redirects, public HTTP(S) ports 80/443, validated numeric DNS destinations, no proxy environment. Requests ask for uncompressed transfer; servers insisting on compression fail explicitly, avoiding decompression amplification.
 - Page history: 50 versions and 16 MiB per concept page; connection scopes: 200 projects.
 - Context: 512–32,000 byte-v1 tokens; stable compact JSON serialization, whole-section fallback, citations retained, explicit truncation. Up to 200 initial search matches/seeds and bounded link expansion; search pagination remains available for larger result sets.

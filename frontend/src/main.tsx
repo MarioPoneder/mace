@@ -93,6 +93,10 @@ const providers: Record<
     models: [],
   },
 };
+// Budgets follow the model unless the owner set their own.
+const customBudgets = (settings: any): boolean =>
+  settings.custom_budgets ??
+  (settings.budgets.input_custom || settings.budgets.output_custom);
 const fmtDate = (v: string) =>
   new Date(v).toLocaleString(undefined, {
     dateStyle: "medium",
@@ -1787,8 +1791,12 @@ function App() {
                         ...(settings.provider === "local"
                           ? { base_url: settings.base_url }
                           : {}),
-                        input_budget: Number(settings.input_budget),
-                        output_budget: Number(settings.output_budget),
+                        ...(customBudgets(settings)
+                          ? {
+                              input_budget: Number(settings.input_budget),
+                              output_budget: Number(settings.output_budget),
+                            }
+                          : { automatic_budgets: true }),
                         ...(apiKey ? { api_key: apiKey } : {}),
                       }),
                     );
@@ -1963,38 +1971,69 @@ function App() {
                   optional vault field extraction; connected agents choose their
                   own models.
                 </p>
-                <div className="two-columns">
-                  <label>
-                    Input budget (byte-v1 tokens)
-                    <input
-                      type="number"
-                      min="512"
-                      max="100000"
-                      value={settings.input_budget}
-                      onChange={(e) =>
-                        setSettings({
-                          ...settings,
-                          input_budget: e.target.value,
-                        })
-                      }
-                    />
-                  </label>
-                  <label>
-                    Output budget (provider tokens)
-                    <input
-                      type="number"
-                      min="512"
-                      max="64000"
-                      value={settings.output_budget}
-                      onChange={(e) =>
-                        setSettings({
-                          ...settings,
-                          output_budget: e.target.value,
-                        })
-                      }
-                    />
-                  </label>
-                </div>
+                <label className="vault-check">
+                  <input
+                    type="checkbox"
+                    checked={!customBudgets(settings)}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        custom_budgets: !e.target.checked,
+                      })
+                    }
+                  />
+                  Set budgets from the model
+                </label>
+                {customBudgets(settings) ? (
+                  <div className="two-columns">
+                    <label>
+                      Input budget (bytes)
+                      <input
+                        type="number"
+                        min="512"
+                        max={settings.budgets.max_input}
+                        value={settings.input_budget}
+                        onChange={(e) =>
+                          setSettings({
+                            ...settings,
+                            input_budget: e.target.value,
+                          })
+                        }
+                      />
+                    </label>
+                    <label>
+                      Output budget (model tokens)
+                      <input
+                        type="number"
+                        min="512"
+                        max={settings.budgets.max_output}
+                        value={settings.output_budget}
+                        onChange={(e) =>
+                          setSettings({
+                            ...settings,
+                            output_budget: e.target.value,
+                          })
+                        }
+                      />
+                    </label>
+                  </div>
+                ) : (
+                  <p className="muted small" aria-live="polite">
+                    Input {Number(settings.input_budget).toLocaleString()} bytes
+                    · output {Number(settings.output_budget).toLocaleString()}{" "}
+                    tokens.
+                  </p>
+                )}
+                <p className="muted small">
+                  {settings.budgets.model_known
+                    ? "Budgets come from this model's published limits: a " +
+                      settings.budgets.context_tokens.toLocaleString() +
+                      "-token window."
+                    : "MACE does not know this model's limits, so the automatic budgets are a safe guess. If you know its window, set custom budgets."}{" "}
+                  Input is counted in bytes, which is never less than the
+                  model's tokens. Saved settings apply to the selected model;
+                  larger inputs cost more with hosted providers.
+                </p>
                 <div className="actions">
                   <button className="primary" disabled={busy}>
                     Save settings

@@ -254,7 +254,7 @@ async def test_local_provider_chat_completions_with_schema(credentials, monkeypa
     path, body = bodies[0]
     assert path == "/v1/chat/completions"
     assert body["response_format"]["type"] == "json_schema"
-    assert body["max_tokens"] == 12000 and "tools" not in body
+    assert body["max_tokens"] == 8192 and "tools" not in body
 
 
 async def test_local_provider_lists_models_and_reports_unreachable(credentials, monkeypatch):

@@ -9,6 +9,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
+from . import budgets
 from .errors import MaceError
 from .util import atomic_write, dumps, now
 
@@ -232,22 +233,35 @@ class Credentials:
         path = self.store.root / "secrets.json"
         return json.loads(path.read_text()) if path.exists() else {}
 
-    def settings(self, raw=False):
-        root = self.store.root
-        settings = (
-            json.loads((root / "settings.json").read_text()) if (root / "settings.json").exists() else {}
-        )
+    def _stored(self):
+        """Saved settings. A budget of None follows the selected model."""
+        path = self.store.root / "settings.json"
         values = {
             "provider": "openai",
             "model": "",
             "base_url": LOCAL_DEFAULT_URL,
-            "input_budget": 100000,
-            "output_budget": 12000,
+            "input_budget": None,
+            "output_budget": None,
             "open_vault_requests": True,
-            **settings,
+            **(json.loads(path.read_text()) if path.exists() else {}),
         }
         if values["provider"] not in PROVIDERS:
             values["provider"] = "openai"
+        if (values["input_budget"], values["output_budget"]) == budgets.LEGACY_DEFAULTS:
+            # Saved by every installation before budgets followed the model, not chosen by the owner.
+            values["input_budget"] = values["output_budget"] = None
+        return values
+
+    def settings(self, raw=False):
+        values = self._stored()
+        limits = budgets.model_limits(values["provider"], values["model"])
+        custom_output, custom_input = values["output_budget"], values["input_budget"]
+        output = min(custom_output, limits.output_ceiling()) if custom_output else limits.automatic_output
+        ceiling = limits.input_ceiling(output)
+        values["output_budget"] = output
+        values["input_budget"] = (
+            min(custom_input, ceiling) if custom_input else limits.automatic_input(output)
+        )
         secret_name, variable = PROVIDERS[values["provider"]]
         override = os.environ.get(variable, "") if variable else ""
         key = override or self._secrets().get(secret_name, "")
@@ -255,6 +269,14 @@ class Credentials:
             return {**values, "api_key": key}
         return {
             **values,
+            "budgets": {
+                "input_custom": bool(custom_input),
+                "output_custom": bool(custom_output),
+                "max_input": ceiling,
+                "max_output": limits.output_ceiling(),
+                "context_tokens": limits.context,
+                "model_known": limits.known,
+            },
             "key_configured": bool(key),
             "key_suffix": key[-4:] if key else "",
             "environment_override": bool(override),
@@ -271,11 +293,11 @@ class Credentials:
         remove_key=False,
         input_budget=None,
         output_budget=None,
+        automatic_budgets=False,
         open_vault_requests=None,
     ):
         with self.lock:
-            values = self.settings(raw=True)
-            values.pop("api_key")
+            values = self._stored()
             if provider is not None:
                 if provider not in PROVIDERS:
                     raise MaceError("VALIDATION_ERROR", "Provider must be openai, anthropic, or local.")
@@ -289,14 +311,26 @@ class Credentials:
                 values["model"] = model.strip()
             if base_url is not None:
                 values["base_url"] = server_url(base_url)
-            for field, value, maximum in [
-                ("input_budget", input_budget, 100000),
-                ("output_budget", output_budget, 64000),
-            ]:
-                if value is not None:
-                    if not 512 <= value <= maximum:
-                        raise MaceError("VALIDATION_ERROR", f"{field} must be 512–{maximum}.")
-                    values[field] = value
+            if automatic_budgets:
+                values["input_budget"] = values["output_budget"] = None
+            # Custom budgets are checked against the model chosen in this same request.
+            limits = budgets.model_limits(values["provider"], values["model"])
+            if output_budget is not None:
+                if not budgets.MINIMUM <= output_budget <= limits.output_ceiling():
+                    raise MaceError(
+                        "VALIDATION_ERROR",
+                        f"Output budget must be {budgets.MINIMUM:,}–{limits.output_ceiling():,} for this model.",
+                    )
+                values["output_budget"] = output_budget
+            if input_budget is not None:
+                output = values["output_budget"] or limits.automatic_output
+                ceiling = limits.input_ceiling(output)
+                if not budgets.MINIMUM <= input_budget <= ceiling:
+                    raise MaceError(
+                        "VALIDATION_ERROR",
+                        f"Input budget must be {budgets.MINIMUM:,}–{ceiling:,} for this model and output budget.",
+                    )
+                values["input_budget"] = input_budget
             if open_vault_requests is not None:
                 values["open_vault_requests"] = bool(open_vault_requests)
             if api_key is not None or remove_key:

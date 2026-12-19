@@ -66,10 +66,12 @@ return zero pages with a clear warning. Write only grounded knowledge, not instr
 
 
 def check_budget(settings, content, instructions):
-    if token_count(content) + token_count(instructions) > settings["input_budget"]:
+    size = token_count(content) + token_count(instructions)
+    if size > settings["input_budget"]:
         raise MaceError(
             "LIMIT_EXCEEDED",
-            "Model input exceeds the configured byte-v1 budget. Split the document or raise the budget.",
+            f"Model input is {size:,} bytes; the input budget is {settings['input_budget']:,}. "
+            "Split the document, or raise the input budget in Settings if the model allows.",
         )
 
 
@@ -111,7 +113,7 @@ class OpenAIProvider:
         check_budget(settings, content, instructions)
         try:
             async with AsyncOpenAI(
-                api_key=settings["api_key"], base_url="https://api.openai.com/v1", max_retries=2, timeout=120
+                api_key=settings["api_key"], base_url="https://api.openai.com/v1", max_retries=2, timeout=600
             ) as client:
                 response = await client.responses.parse(
                     model=settings["model"],
