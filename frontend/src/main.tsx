@@ -35,6 +35,14 @@ import { Vault } from "./Vault";
 import { VaultApproval } from "./VaultApproval";
 import { Combobox } from "./Combobox";
 import { PageList } from "./PageList";
+import {
+  ManageTags,
+  readTags,
+  TagField,
+  TagFilters,
+  writeTags,
+  type TagStats,
+} from "./TagTools";
 import { applyTheme, saveTheme, savedTheme, type Theme } from "./theme";
 
 applyTheme();
@@ -142,7 +150,9 @@ function App() {
   const [query, setQuery] = useState("");
   const searchBox = useRef<HTMLInputElement>(null);
   const [filterType, setFilterType] = useState("");
-  const [filterTag, setFilterTag] = useState("");
+  const [filterTags, setFilterTags] = useState<string[]>([]);
+  const [tagStats, setTagStats] = useState<TagStats>({ tags: [], types: [] });
+  const [tagsOpen, setTagsOpen] = useState(false);
   const [results, setResults] = useState<any[] | null>(null);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -209,22 +219,24 @@ function App() {
   }
   async function refreshProject(id = project?.id) {
     if (!id) return;
-    const [p, list, diagnostic] = await Promise.all([
+    const [p, list, diagnostic, stats] = await Promise.all([
       api<Project>("/projects/" + id),
       allItems("/projects/" + id + "/pages"),
       api("/projects/" + id + "/diagnostics"),
+      api<TagStats>("/projects/" + id + "/tags"),
     ]);
     if (activeProject.current === id) {
       setProject(p);
       setPages(list);
       setDiagnostics(diagnostic.items);
+      setTagStats(stats);
     }
     await refreshProjects();
   }
   const visiblePages = pages.filter(
     (p) =>
       (!filterType || p.type === filterType) &&
-      (!filterTag || p.tags.includes(filterTag)),
+      filterTags.every((t) => p.tags.includes(t)),
   );
   // "/" jumps to search from anywhere outside a text field.
   useEffect(() => {
@@ -283,6 +295,9 @@ function App() {
     setSources([]);
     setQuery("");
     setResults(null);
+    setFilterType("");
+    setFilterTags([]);
+    setTagStats({ tags: [], types: [] });
     setEditing(false);
     setView("wiki");
     setReview(null);
@@ -498,8 +513,7 @@ function App() {
           encodeURIComponent(query) +
           "&type=" +
           encodeURIComponent(filterType) +
-          "&tag=" +
-          encodeURIComponent(filterTag),
+          filterTags.map((t) => "&tags=" + encodeURIComponent(t)).join(""),
       )
         .then((r) => {
           if (!cancelled) setResults(r);
@@ -512,7 +526,7 @@ function App() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [query, project?.id, filterType, filterTag]);
+  }, [query, project?.id, filterType, filterTags.join(",")]);
 
   function Reader({
     markdown,
@@ -1249,20 +1263,13 @@ function App() {
                 />
                 <kbd aria-hidden="true">/</kbd>
               </label>
-              <div className="filters">
-                <input
-                  aria-label="Filter by type"
-                  placeholder="Type"
-                  value={filterType}
-                  onChange={(e) => setFilterType(e.target.value)}
-                />
-                <input
-                  aria-label="Filter by tag"
-                  placeholder="Tag"
-                  value={filterTag}
-                  onChange={(e) => setFilterTag(e.target.value)}
-                />
-              </div>
+              <TagFilters
+                stats={tagStats}
+                type={filterType}
+                tags={filterTags}
+                onType={setFilterType}
+                onTags={setFilterTags}
+              />
               <p className="tree-label">
                 {query.trim() ? "SEARCH RESULTS" : "PAGES"}{" "}
                 <span>{(results || visiblePages).length}</span>
@@ -1289,6 +1296,7 @@ function App() {
                 >
                   Rescan files
                 </button>
+                <button onClick={() => setTagsOpen(true)}>Tags</button>
                 <button
                   onClick={() => {
                     setName(project.name);
@@ -1378,6 +1386,12 @@ function App() {
                       </button>
                     </div>
                   )}
+                  <TagField
+                    tags={readTags(draft)}
+                    known={tagStats.tags}
+                    disabled={project.archived}
+                    onChange={(tags) => setDraft(writeTags(draft, tags))}
+                  />
                   {preview ? (
                     <Reader
                       markdown={draft}
@@ -1460,9 +1474,20 @@ function App() {
                         </span>
                       )}
                       {page.tags.map((t) => (
-                        <span className="tag" key={t}>
+                        <button
+                          className="tag"
+                          key={t}
+                          title={"Show pages tagged " + t}
+                          onClick={() =>
+                            setFilterTags(
+                              filterTags.includes(t)
+                                ? filterTags
+                                : [...filterTags, t],
+                            )
+                          }
+                        >
                           #{t}
-                        </span>
+                        </button>
                       ))}
                     </div>
                     <Reader markdown={page.markdown} />
@@ -2583,6 +2608,22 @@ function App() {
             )}
           </section>
         </div>
+      )}
+      {tagsOpen && project && (
+        <ManageTags
+          prefix={prefix}
+          readOnly={project.archived}
+          onClose={() => setTagsOpen(false)}
+          onChanged={async (message) => {
+            setNotice(message);
+            await refreshProject();
+            if (page) await loadPage(page.concept_id);
+          }}
+          onFilter={(tag) => {
+            setFilterTags([tag]);
+            setTagsOpen(false);
+          }}
+        />
       )}
       {historyOpen && page && project && (
         <PageHistory
