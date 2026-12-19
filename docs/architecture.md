@@ -66,13 +66,73 @@ Each page keeps at most 50 versions and 16 MiB (`MACE_PAGE_REVISIONS`, `MACE_REV
 
 ## Ingestion and trust
 
-Jobs progress through queued, capturing, extracting, synthesizing, validating, publishing, and completed. Failure, cancellation, or review are explicit states. One job per project and at most two jobs across the service run concurrently. Provider retries are bounded by the SDK (two retries; one for a local server); source intake failures can be retried by the owner. Cancellation is checked before publication. Once a publication starts, it completes or recovers.
+Jobs progress through queued, capturing, extracting, synthesizing, validating, publishing, and completed. Failure, cancellation, or review are explicit states. A job also records a `stage`: the state, except `selecting` while it chooses the related pages for its context inside `synthesizing`, with the time each stage started, the job's start time, and the configured model (see [Waiting items and job activity](#waiting-items-and-job-activity)). One job per project and at most two jobs across the service run concurrently. Provider retries are bounded by the SDK (two retries; one for a local server); source intake failures can be retried by the owner. Cancellation is checked before publication. Once a publication starts, it completes or recovers.
 
 The provider selected in Settings handles each request. OpenAI uses the official Responses API with schema-constrained output, `store=false`, and no conversation object. Anthropic uses the official Messages API at a fixed endpoint, streaming, with a JSON-schema output format; MACE checks the stop reason (refusal, output budget) before it parses the reply. A local server uses Chat Completions with a JSON-schema response format at the owner's URL (http or https; no credentials, query, or fragment). No provider gets tool permissions. Extracted sources and existing pages are explicitly untrusted data. Before synthesis, a small schema-constrained call shows the model the source and the wiki map (every page's ID, title, and description, up to 48,000 bytes) and asks which existing pages the source belongs with; it is skipped for wikis of four pages or fewer, and a failed selection falls back to search. Context is then filled with pages that already cite the source, the selected pages, and full-text search hits, up to the room the input budget leaves (16,000 to 160,000 bytes). Synthesis receives the wiki map too, so it can link to and avoid duplicating pages it cannot revise, and it places new pages in topic folders (`concepts/<topic>/<page>`). A proposal may also retire pages into a page it rewrites (`retired`: concept ID, `merged_into`, reason). Validation refuses a retirement of a page the model did not receive, into a page the proposal does not write, or that would drop one of the retired page's source IDs; any retirement forces review. Accepting deletes the retired pages and rewrites links to them in every other page (`Store.redirect_links`) in the same publication. A `reorganise` job, started by the owner or a write-capable agent, has no source: one call clusters overlapping pages from the wiki map, a second merges each cluster that fits the context budget, citing only sources already on those pages, and the result always goes to review. Indexes are never model output: every publication regenerates the root `index.md` and one plain-Markdown `index.md` per topic folder from page metadata, and removes the index of a folder that no longer holds pages. Proposals are constrained to concept paths with known citation IDs and keyed footnotes. No structural check establishes factual correctness; generated knowledge remains unverified. Contradictions can be attributed in the text or sent to review. Live-model synthesis quality remains a separate release gate.
 
 Only owner writing protects a page: a manual edit, or a reviewed proposal that the owner changed before accepting it. Accepting a proposal unchanged keeps the page's previous protection state. Agent writes through MCP never set or clear protection; frontmatter that claims it is ignored. Independently of the model's `needs_review` flag, the service sends a job to review when it changes an existing page whose sources are not all the job's own source. One hostile or mistaken document therefore cannot silently rewrite knowledge that other evidence supports. Imported verifications are assertions, not authenticated identity. MACE-issued verification of a previous revision is removed when content changes; retained imported verifications are marked stale. Captured source pages and indexes/logs are read-only through write interfaces.
 
 Native adapters use Python document libraries rather than MarkItDown, which the draft identified as a candidate. No conversion code fetches embedded URLs. The converter is a separate process because the parsers (pypdf, pdfium, Pillow, Tesseract, Office readers) handle hostile bytes. Isolation covers network and files. macOS starts the converter through `/usr/bin/sandbox-exec` with a Seatbelt profile, inherited by OCR children, that denies network access, allows writes only to the temporary work directory, and denies reads of `/Users`, `/Volumes`, and the MACE data directory except for the interpreter and library paths that the converter needs. Paths are passed as profile parameters, not interpolated into the profile text. Linux applies a seccomp filter that denies socket operations, `io_uring`, `ptrace`, and cross-process memory calls, and a Landlock ruleset with the same file policy. Missing seccomp or `sandbox-exec` fails closed. Landlock is best effort: a kernel without it (before 5.13) still converts, and the job carries a warning that file confinement was absent. ZIP containers are inflated in bounded steps and a member that exceeds its declared size is rejected, so declared sizes cannot hide a decompression bomb. PDF pages are rendered for OCR at no more than 40 megapixels. Resource limits cap CPU and output on both platforms; Linux additionally caps address space at 1.5 GiB. macOS has no equivalent hard memory cap in this implementation. The parent enforces a five-minute wall-clock timeout. OCR streams PNG bytes to Tesseract's standard input, avoiding temporary image paths and their per-file size limit. Empty recognition is checked using actual document text, excluding generated page/frame headings. Inputs are treated as documents, never executable programs. The OS account remains the trust boundary; this is not a multi-user hostile-code hosting sandbox.
+
+## Waiting items and job activity
+
+Two owner-only browser endpoints feed the header status and the notification count. They read job rows from SQLite (without their page context), project names from `project.json`, vault requests from memory, and OAuth approvals from SQLite, so the browser can poll them every few seconds. Neither reads page files. Jobs of archived or removed projects are left out: nothing in them can run or be accepted. Each response carries a `version`, a short hash of its content without countdowns (`expires_in`, `expires_at`); it changes only when something changes state, so the browser can skip re-rendering.
+
+`GET /api/waiting` lists everything that waits for the owner:
+
+```json
+{
+  "reviews": [{
+    "project_id": "…", "project_name": "Research", "job_id": "…", "title": "guide.pdf",
+    "kind": "source",
+    "created_at": "2026-12-19T10:00:00.000000Z", "updated_at": "2026-12-19T10:01:00.000000Z",
+    "model": "gpt-5.4-mini",
+    "pages": ["concepts/deployment"], "retired": [],
+    "warnings": ["Model flagged contradictions or uncertainty for review."],
+    "outdated": false, "outdated_pages": []
+  }],
+  "vault_requests": [{
+    "id": "…", "client_id": "…", "client_label": "Claude Code", "purpose": "Fill visa form",
+    "mode": "fields", "fields": ["passport_number"], "vault_id": null, "vault_name": null,
+    "expires_in": 241, "expires_at": "2026-12-19T10:05:00.000000Z"
+  }],
+  "failed_jobs": [{
+    "project_id": "…", "project_name": "Research", "job_id": "…", "title": "bad.pdf",
+    "kind": "source", "created_at": "…", "updated_at": "…",
+    "error": {"code": "VALIDATION_ERROR", "message": "…"}
+  }],
+  "agent_approvals": [{
+    "client_id": "…", "client_name": "Codex", "requested_scopes": ["mace:read", "mace:write"],
+    "expires_at": "…", "expires_in": 540
+  }],
+  "counts": {"reviews": 1, "vault_requests": 1, "failed_jobs": 1, "agent_approvals": 1},
+  "total": 4,
+  "version": "3f9a0c1b2d4e5f60"
+}
+```
+
+- `reviews` are jobs in `needs_review`, newest first. `kind` is `source` for an ingested source and `reorganise` for merge suggestions. `pages` are the pages the proposal writes and `retired` the pages a merge removes. `outdated` is true when one of those pages changed since the model saw it (`outdated_pages`), by the same check as the review screen; accepting such a proposal is refused until it is synthesized again. `model` is absent for jobs that ran before MACE recorded it.
+- `vault_requests` are pending vault disclosures and imports, soonest to expire first. `id` opens the approval page as `/?vault_request=<id>`.
+- `failed_jobs` are jobs that failed in the last seven days and that the owner has not dismissed, newest first. `POST /api/projects/{project_id}/jobs/{job_id}/dismiss` dismisses one (it returns the job with `dismissed_at`; only failed jobs can be dismissed, otherwise 409). Retrying a job clears its dismissal.
+- `agent_approvals` are OAuth connections waiting for consent. MACE stores approval request IDs only as hashes, so this list cannot open an approval: the agent's login flow opened the approval page itself, and an abandoned one disappears when it expires after ten minutes.
+
+`GET /api/jobs/active` lists running and queued jobs across projects, in queue order:
+
+```json
+{
+  "items": [{
+    "project_id": "…", "project_name": "Research", "job_id": "…", "title": "guide.pdf",
+    "kind": "source", "created_at": "…", "updated_at": "…",
+    "state": "synthesizing", "stage": "selecting",
+    "started_at": "…", "stage_started_at": "…", "model": "gpt-5.4-mini",
+    "pages": null, "retired": null, "cancel_requested": false
+  }],
+  "counts": {"running": 1, "queued": 0, "needs_review": 1, "stages": {"selecting": 1}},
+  "version": "…"
+}
+```
+
+`state` is the job's lifecycle state. `stage` is one of `queued`, `capturing`, `extracting`, `selecting` (choosing related pages; for merge suggestions, grouping overlapping pages), `synthesizing`, `validating`, and `publishing`; it differs from `state` only while a job chooses related pages. A queued job has no `started_at`, `stage_started_at`, or `model`. `pages` and `retired` are `null` until the model's proposal exists, from `validating` on. `counts.needs_review` is the number of reviews, so the header can show "Synthesizing 2 · 1 queued · 1 in review" from this endpoint alone.
 
 ## Bounds
 
