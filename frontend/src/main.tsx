@@ -34,6 +34,7 @@ import { ProjectScope, scopeSummary } from "./ProjectScope";
 import { Vault } from "./Vault";
 import { VaultApproval } from "./VaultApproval";
 import { Combobox } from "./Combobox";
+import { PageList } from "./PageList";
 import { applyTheme, saveTheme, savedTheme, type Theme } from "./theme";
 
 applyTheme();
@@ -139,6 +140,7 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [theme, setTheme] = useState<Theme>(savedTheme);
   const [query, setQuery] = useState("");
+  const searchBox = useRef<HTMLInputElement>(null);
   const [filterType, setFilterType] = useState("");
   const [filterTag, setFilterTag] = useState("");
   const [results, setResults] = useState<any[] | null>(null);
@@ -219,6 +221,29 @@ function App() {
     }
     await refreshProjects();
   }
+  const visiblePages = pages.filter(
+    (p) =>
+      (!filterType || p.type === filterType) &&
+      (!filterTag || p.tags.includes(filterTag)),
+  );
+  // "/" jumps to search from anywhere outside a text field.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement;
+      if (
+        e.key !== "/" ||
+        e.metaKey ||
+        e.ctrlKey ||
+        target.closest("input, textarea, select, [contenteditable=true]")
+      )
+        return;
+      if (!searchBox.current) return;
+      e.preventDefault();
+      searchBox.current.focus();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
   async function loadPage(id: string, pid = project?.id) {
     if (!pid) return;
     const request = ++pageRequest.current;
@@ -1199,11 +1224,30 @@ function App() {
               <label className="search-field">
                 <Search size={16} />
                 <input
+                  ref={searchBox}
                   aria-label="Search knowledge"
+                  aria-keyshortcuts="/"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    const first = results?.[0];
+                    if (e.key === "Enter" && first && canLeave()) {
+                      e.preventDefault();
+                      void run(() => loadPage(first.concept_id));
+                    } else if (e.key === "ArrowDown") {
+                      e.preventDefault();
+                      document
+                        .querySelector<HTMLElement>(
+                          '.page-tree nav [data-index="0"]',
+                        )
+                        ?.focus();
+                    } else if (e.key === "Escape") {
+                      setQuery("");
+                    }
+                  }}
                   placeholder="Search this project…"
                 />
+                <kbd aria-hidden="true">/</kbd>
               </label>
               <div className="filters">
                 <input
@@ -1220,41 +1264,19 @@ function App() {
                 />
               </div>
               <p className="tree-label">
-                {query ? "SEARCH RESULTS" : "PAGES"}{" "}
-                <span>{(results || pages).length}</span>
+                {query.trim() ? "SEARCH RESULTS" : "PAGES"}{" "}
+                <span>{(results || visiblePages).length}</span>
               </p>
-              <nav>
-                {(results || pages)
-                  .filter(
-                    (p) =>
-                      (!filterType || p.type === filterType) &&
-                      (!filterTag || p.tags.includes(filterTag)),
-                  )
-                  .map((p) => (
-                    <button
-                      className={
-                        "page-link " +
-                        (page?.concept_id === p.concept_id && !creating
-                          ? "selected"
-                          : "")
-                      }
-                      key={p.concept_id}
-                      onClick={() => {
-                        if (canLeave()) void run(() => loadPage(p.concept_id));
-                      }}
-                    >
-                      <FileText size={15} />
-                      <span>
-                        {p.title}
-                        <small>{p.concept_id}</small>
-                      </span>
-                      {p.protected && <LockKeyhole size={12} />}
-                    </button>
-                  ))}
-                {results?.length === 0 && (
-                  <p className="muted small">No matching knowledge yet.</p>
-                )}
-              </nav>
+              <PageList
+                projectId={project.id}
+                pages={visiblePages}
+                results={results}
+                query={query}
+                selectedId={creating ? undefined : page?.concept_id}
+                onOpen={(cid) => {
+                  if (canLeave()) void run(() => loadPage(cid));
+                }}
+              />
               <div className="tree-footer">
                 <button
                   onClick={() =>
