@@ -32,7 +32,9 @@ async def test_responses_configuration_and_incomplete_output(store, monkeypatch,
             observed["request"] = kwargs
             return SimpleNamespace(
                 status=status,
-                output_parsed=Proposal(pages=[], warnings=["No supported facts"], needs_review=False)
+                output_parsed=Proposal(
+                    pages=[], retired=[], warnings=["No supported facts"], needs_review=False
+                )
                 if status == "completed"
                 else None,
                 usage=SimpleNamespace(model_dump=lambda: {"total_tokens": 12}),
