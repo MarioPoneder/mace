@@ -63,10 +63,37 @@ def safe_path(root: Path, relative: str):
     return target
 
 
+def exact_case(root: Path, relative: str):
+    """Refuse a path that reaches an existing file or folder through a different spelling of its case.
+
+    On case-insensitive file systems (APFS, NTFS) References/x and references/x are one file, so a
+    check on the spelling alone could be passed by changing the case.
+    """
+    target = root
+    for part in PurePosixPath(relative).parts:
+        parent, target = target, target / part
+        if not os.path.lexists(target):
+            return
+        if part not in os.listdir(parent):
+            raise MaceError(
+                "VALIDATION_ERROR", f"{relative!r} differs only in letter case from an existing path."
+            )
+
+
 def page_path(concept_id: str):
     if len(concept_id) > 240 or concept_id.endswith(".md") or ":" in concept_id:
         raise MaceError("VALIDATION_ERROR", "Use a relative concept ID without .md.")
     safe_path(Path("/bundle"), concept_id)
+    parts = concept_id.split("/")
+    # MACE's own folders and generated files have one spelling; another case would alias them
+    # on a case-insensitive file system.
+    first, last = parts[0], parts[-1]
+    if (
+        len(parts) > 1
+        and first.casefold() in ("references", "assets")
+        and first not in ("references", "assets")
+    ) or (last.casefold() in ("index", "log") and last not in ("index", "log")):
+        raise MaceError("VALIDATION_ERROR", "Use the lowercase spelling of reserved names.")
     return concept_id + ".md"
 
 

@@ -232,17 +232,53 @@ def sandbox_limits(work=None):
     return warnings
 
 
+# Services a converter has no use for that could reach outside the sandbox: opening apps and
+# URLs through LaunchServices, and the clipboard.
+DENIED_SERVICES = (
+    "com.apple.coreservices.launchservicesd",
+    "com.apple.coreservices.quarantine-resolver",
+    "com.apple.lsd.mapdb",
+    "com.apple.lsd.modifydb",
+    "com.apple.lsd.open",
+    "com.apple.lsd.xpc",
+    "com.apple.pasteboard.1",
+)
+
+
+def executables():
+    """Programs a converter may start: the Python interpreter running it and Tesseract."""
+    paths = {sys.executable, os.path.realpath(sys.executable)}
+    tesseract = shutil.which("tesseract")
+    if tesseract:
+        paths.update({tesseract, os.path.realpath(tesseract)})
+    # A framework build of Python re-executes itself from inside its own installation.
+    folders = {os.path.realpath(sys.base_prefix)}
+    return sorted(paths), sorted(folders)
+
+
 def seatbelt(work):
     """Seatbelt profile and parameters. Later rules take precedence over earlier ones."""
-    private = sorted({*private_paths(), "/Users", "/Volumes"})
-    readable = [*runtime_paths(private_paths()), os.path.realpath(work)]
-    params = {"WORK": os.path.realpath(work)}
+    work = os.path.realpath(work)
+    # The system temporary folder holds other jobs' work folders and other programs' files: only
+    # this job's folder is open. On macOS the per-user folder above it holds caches too.
+    temporary = {os.path.realpath(tempfile.gettempdir()), os.path.dirname(work)}
+    temporary |= {os.path.dirname(t) for t in temporary if t.startswith("/private/var/folders/")}
+    private = sorted({*private_paths(), "/Users", "/Volumes", *temporary})
+    readable = [*runtime_paths(private_paths()), work]
+    programs, program_folders = executables()
+    params = {"WORK": work}
     params.update({f"PRIVATE{i}": path for i, path in enumerate(private)})
     params.update({f"READ{i}": path for i, path in enumerate(readable)})
+    params.update({f"EXEC{i}": path for i, path in enumerate(programs)})
+    params.update({f"EXECDIR{i}": path for i, path in enumerate(program_folders)})
 
     def subpaths(prefix, count):
         return " ".join(f'(subpath (param "{prefix}{i}"))' for i in range(count))
 
+    def literals(prefix, count):
+        return " ".join(f'(literal (param "{prefix}{i}"))' for i in range(count))
+
+    services = " ".join(f'(global-name "{name}")' for name in DENIED_SERVICES)
     profile = "".join(
         [
             "(version 1)(allow default)(deny network*)",
@@ -252,6 +288,9 @@ def seatbelt(work):
             # Path resolution needs metadata of ancestors. Contents and listings stay denied.
             f"(allow file-read-metadata {subpaths('PRIVATE', len(private))})",
             f"(allow file-read* {subpaths('READ', len(readable))})",
+            f"(deny mach-lookup {services})",
+            "(deny process-exec*)",
+            f"(allow process-exec* {literals('EXEC', len(programs))} {subpaths('EXECDIR', len(program_folders))})",
         ]
     )
     return profile, params

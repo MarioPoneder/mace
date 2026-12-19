@@ -4,6 +4,7 @@ import json
 import random
 import shutil
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -206,7 +207,11 @@ async def test_ocr_accepts_valid_images_larger_than_converter_temporary_file_lim
     from PIL import Image
 
     binary = tmp_path / "tesseract"
-    binary.write_text("#!/bin/sh\ncat >/dev/null\nprintf 'conf\\ttext\\n95\\tSynthetic OCR evidence\\n'\n")
+    # A Python script: the macOS sandbox lets a converter start only Python and Tesseract.
+    binary.write_text(
+        f"#!{sys.executable}\nimport sys\nsys.stdin.buffer.read()\n"
+        "print('conf\\ttext\\n95\\tSynthetic OCR evidence')\n"
+    )
     binary.chmod(0o700)
     monkeypatch.setenv("PATH", str(tmp_path) + ":/usr/bin:/bin")
     image = Image.frombytes("RGB", (1800, 1800), random.Random(0).randbytes(1800 * 1800 * 3))
