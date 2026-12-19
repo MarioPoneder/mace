@@ -786,10 +786,7 @@ class Jobs:
                     "VALIDATION_ERROR", "Citation labels, definitions, and supplied source IDs must agree."
                 )
             meta = okf.parse(existing[cid]["markdown"], cid + ".md")[0] if cid in existing else {}
-            if "verified" in meta:
-                verified = meta["verified"] if isinstance(meta["verified"], list) else [meta["verified"]]
-                meta["verified"] = [v for v in verified if not v.get("by", "").startswith("mace/")]
-                meta.setdefault("mace", {})["verification_stale"] = True
+            okf.expire_verification(meta, meta)
             meta.update(
                 type=item["type"],
                 title=item["title"],
@@ -960,7 +957,9 @@ class Jobs:
                 409,
             )
 
-    def resolve(self, project_id, job_id, accept, expected_revisions=None, edited_pages=None):
+    def resolve(
+        self, project_id, job_id, accept, expected_revisions=None, edited_pages=None, mark_verified=False
+    ):
         with self.store.lock(project_id):
             self.store.ensure_writable(project_id)
             job = self.get(project_id, job_id, True)
@@ -990,7 +989,11 @@ class Jobs:
                 meta.setdefault("mace", {})["protected"] = was or _owner_edited(
                     md, proposed[cid], cid + ".md"
                 )
-                pages[cid] = okf.render(meta, okf.redirect(cid, body, retired))
+                body = okf.redirect(cid, body, retired)
+                if mark_verified:
+                    # The owner vouches for the text being accepted, at the revision it is published as.
+                    okf.mark_verified(meta, body, now())
+                pages[cid] = okf.render(meta, body)
             # expected_revisions from the browser is no longer trusted for this: the check uses the
             # revisions the model worked from, which are never newer than what the browser saw.
             bases = self._review_bases(job, [*pages, *retired])
@@ -1021,6 +1024,8 @@ class Jobs:
                 pages=[cid for cid, md in pages.items() if md is not None],
                 retired=retired,
             )
+            if mark_verified:
+                job["verified"] = [cid for cid in proposed if cid in pages]
             self._save(job)
             return self.get(project_id, job_id)
 
