@@ -1,4 +1,5 @@
 import io
+import os
 import zipfile
 
 import pytest
@@ -305,6 +306,9 @@ def image_fixture(format):
     return out.getvalue()
 
 
+# Only an explicit MACE_SKIP_OCR=1 skips this (CI's Intel Mac has no Tesseract). A machine that
+# should have Tesseract but lacks it still fails here.
+@pytest.mark.skipif(os.environ.get("MACE_SKIP_OCR") == "1", reason="MACE_SKIP_OCR=1: no Tesseract")
 @pytest.mark.parametrize(
     ("suffix", "format"), [(".png", "PNG"), (".jpg", "JPEG"), (".tiff", "TIFF"), (".pdf", "PDF")]
 )
