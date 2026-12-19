@@ -32,7 +32,7 @@ Approval requests expire after ten minutes and authorization codes after two min
 
 The browser pairing code proves that you control the operating-system account that runs this MACE instance. Loopback access alone does not: an agent or another local process can also reach the port. The code is separate from your agent's provider login and from the OpenAI key used for synthesis and optional vault field extraction. OAuth does not expose that API key. Never give a pairing code to an agent.
 
-MACE must run on the same machine as the MCP client process, unless you set up a private proxy as described under [Agents on other devices](#agents-on-other-devices). `127.0.0.1` inside SSH, a container, or a cloud agent refers to that environment. MACE remains loopback-only: hosted ChatGPT Work and Claude web connectors cannot reach it directly. OAuth adds browser approval, not a public endpoint or relay. Claude Cowork's plugin setup is also separate from the legacy Claude Desktop configuration below.
+MACE must run on the same machine as the MCP client process, unless you set up a private proxy as described under [Agents on other devices](#agents-on-other-devices). `127.0.0.1` inside SSH, a container, or a cloud agent refers to that environment. MACE remains loopback-only: hosted ChatGPT Work and Claude custom connectors cannot reach it directly. A Claude custom connector (**Settings → Connectors → Add custom connector**) connects from Anthropic's cloud, not from your computer, in every Claude client, including Claude Desktop and Cowork, and it needs a public HTTPS address on port 443. OAuth adds browser approval, not a public endpoint or relay. A Cowork session running locally on your Mac can use the servers in Claude Desktop's configuration below; a cloud Cowork session cannot.
 
 ## ChatGPT app: local MCP connection
 
@@ -78,9 +78,9 @@ Complete the browser approval. Inside Claude Code, `/mcp` shows the connection a
 
 ## Claude Desktop
 
-For local stdio MCP configuration, use the third-party `mcp-remote` bridge. It performs the OAuth flow and forwards calls to the running MACE service. Install Node.js first; initial launch downloads the npm package.
+Claude Desktop starts local MCP servers as commands that it launches itself. Its configuration file documents no entry for a server that is already running at a URL, and a custom connector connects from Anthropic's cloud, so it cannot reach MACE either (see above). Use the third-party [`mcp-remote`](https://github.com/punkpeye/mcp-remote) bridge: Claude Desktop launches it as a local server, and it performs the OAuth flow and forwards calls to the running MACE service. Install Node.js first; the first launch downloads the npm package.
 
-Open **Settings → Developer → Edit Config**. On macOS the file is `~/Library/Application Support/Claude/claude_desktop_config.json`. Merge this into its `mcpServers` object:
+Edit `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS). Claude Desktop also opens it from **Settings → Developer → Edit Config**; newer versions group developer options under **Settings → Desktop app**. Merge this into its `mcpServers` object:
 
 ```json
 {
@@ -96,9 +96,13 @@ Open **Settings → Developer → Edit Config**. On macOS the file is `~/Library
 }
 ```
 
+If MACE runs with `--public-origin` (see [Agents on other devices](#agents-on-other-devices)), use the public `https://…/mcp` URL instead and drop `--allow-http`.
+
 Remove any previous `--header` arguments and token environment variables for this entry. Fully quit and reopen Claude Desktop, then complete MACE's browser approval when the bridge connects. If `npx` is missing, use the absolute path from `command -v npx` and ensure `node` is on the process PATH. For Homebrew Node 22, add its `bin` directory plus `/usr/bin:/bin` under the entry's `env.PATH`. JSON does not evaluate shell commands or expand `~` in executable paths.
 
-This is a local desktop connection. Entering the localhost URL as a hosted web connector does not provide access to your computer. [Local MCP setup](https://modelcontextprotocol.io/docs/develop/connect-local-servers), [bridge documentation](https://github.com/punkpeye/mcp-remote).
+To diagnose a connection, read `~/Library/Logs/Claude/mcp.log` and `mcp-server-mace.log` in the same folder. Adding `--debug` to the bridge's arguments writes its OAuth log under `~/.mcp-auth/`.
+
+Desktop Extensions (`.mcpb` files, under **Extensions** in Claude Desktop's settings) package a local server for one-click installation. MACE does not ship one; use the configuration above. [Local MCP servers on Claude Desktop](https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop), [custom connectors](https://support.claude.com/en/articles/11175166-getting-started-with-custom-connectors-using-remote-mcp), [MCP local server setup](https://modelcontextprotocol.io/docs/develop/connect-local-servers).
 
 ## Pi coding agent
 
@@ -198,4 +202,4 @@ Create a separate client token in **Settings & agents → Agent connections → 
 - **Tools unused:** explicitly ask the agent to use MACE, approve tool access in that client, and start a fresh session after configuration changes.
 - **Synthesis provider error:** configure MACE's OpenAI settings separately; successful OAuth does not grant model API access.
 
-Client recipes were checked against upstream documentation on 2026-10-30. Automated tests exercise MACE's HTTP/MCP OAuth contract and real browser startup/approval/revocation; they do not establish that every external client has been run against this build.
+Client recipes were checked against upstream documentation on 2026-10-30; the Claude Desktop and Claude Code recipes again on 2026-12-19. Automated tests exercise MACE's HTTP/MCP OAuth contract and real browser startup/approval/revocation; they do not establish that every external client has been run against this build.
