@@ -631,6 +631,10 @@ def create_app(
             headers={"Content-Security-Policy": "default-src 'none'; sandbox"},
         )
 
+    @app.post("/api/projects/{project_id}/reorganise")
+    def reorganise(project_id: str):
+        return service.call("reorganise_project", OWNER, project_id=project_id)
+
     @app.post("/api/projects/{project_id}/ingest/text")
     def ingest_text(project_id: str, data: TextInput):
         return service.call("ingest_text", OWNER, project_id=project_id, **data.model_dump())

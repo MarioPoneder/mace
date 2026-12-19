@@ -22,6 +22,9 @@ class ConfiguredProvider:
     async def select_pages(self, evidence, wiki_map):
         return await self.current().select_pages(evidence, wiki_map)
 
+    async def structured(self, content, instructions, schema):
+        return await self.current().structured(content, instructions, schema)
+
     async def extract_fields(self, text):
         return await self.current().extract_fields(text)
 

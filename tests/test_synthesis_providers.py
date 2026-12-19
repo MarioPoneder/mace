@@ -14,7 +14,7 @@ from mace.errors import MaceError
 from mace.provider import LocalProvider
 from mace.synthesis import ConfiguredProvider
 
-EMPTY = {"pages": [], "warnings": ["No supported facts"], "needs_review": False}
+EMPTY = {"pages": [], "retired": [], "warnings": ["No supported facts"], "needs_review": False}
 
 
 def sse(text, stop_reason="end_turn"):

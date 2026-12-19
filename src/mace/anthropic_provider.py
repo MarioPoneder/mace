@@ -60,10 +60,12 @@ class AnthropicProvider:
         return await self._parse(settings, payloads(evidence, context, wiki_map), INSTRUCTIONS, Proposal)
 
     async def select_pages(self, evidence, wiki_map):
-        settings = self._settings("to synthesize sources")
-        return await self._parse(
-            settings, selection_payload(evidence, wiki_map), SELECT_INSTRUCTIONS, PageSelection
+        return await self.structured(
+            selection_payload(evidence, wiki_map), SELECT_INSTRUCTIONS, PageSelection
         )
+
+    async def structured(self, content, instructions, schema):
+        return await self._parse(self._settings("to synthesize sources"), content, instructions, schema)
 
     async def extract_fields(self, text):
         settings = self._settings("to extract fields")

@@ -1626,9 +1626,26 @@ function App() {
               <h2>
                 Ingestion activity <span>{jobs.length}</span>
               </h2>
-              <button onClick={() => void run(() => refreshProject())}>
-                Refresh wiki
-              </button>
+              <div className="actions">
+                <button
+                  disabled={busy || project.archived}
+                  title="Find pages that cover the same topic and propose merging them. Nothing changes until you accept the review."
+                  onClick={() =>
+                    void run(async () => {
+                      await api(prefix + "/reorganise", "POST", {});
+                      setJobs(await allItems(prefix + "/jobs"));
+                      setNotice(
+                        "Looking for duplicate pages. Merges wait for your review.",
+                      );
+                    })
+                  }
+                >
+                  Find duplicates
+                </button>
+                <button onClick={() => void run(() => refreshProject())}>
+                  Refresh wiki
+                </button>
+              </div>
             </div>
             {jobs.length === 0 ? (
               <div className="quiet-empty">
@@ -2528,33 +2545,47 @@ function App() {
                 {w}
               </p>
             ))}
-            {review.items.map((item: any, index: number) => (
-              <div className="review-item" key={item.concept_id}>
-                <h3>{item.concept_id}</h3>
-                <div className="two-columns">
-                  <div>
-                    <h4>Current version</h4>
-                    <pre>{item.before || "New page"}</pre>
-                  </div>
-                  <label>
-                    Proposed Markdown
-                    <textarea
-                      rows={14}
-                      value={item.after}
-                      onChange={(e) =>
-                        setReview({
-                          ...review,
-                          items: review.items.map((r: any, i: number) =>
-                            i === index ? { ...r, after: e.target.value } : r,
-                          ),
-                        })
-                      }
-                    />
-                  </label>
+            {review.items.map((item: any, index: number) =>
+              item.retired ? (
+                <div className="review-item" key={item.concept_id}>
+                  <h3>{item.concept_id}</h3>
+                  <p className="warning">
+                    Removed: merged into {item.merged_into}. Links to this page
+                    will point there.
+                  </p>
+                  <details>
+                    <summary>Current version</summary>
+                    <pre>{item.before}</pre>
+                  </details>
                 </div>
-                <Reader markdown={item.after} cid={item.concept_id} />
-              </div>
-            ))}
+              ) : (
+                <div className="review-item" key={item.concept_id}>
+                  <h3>{item.concept_id}</h3>
+                  <div className="two-columns">
+                    <div>
+                      <h4>Current version</h4>
+                      <pre>{item.before || "New page"}</pre>
+                    </div>
+                    <label>
+                      Proposed Markdown
+                      <textarea
+                        rows={14}
+                        value={item.after}
+                        onChange={(e) =>
+                          setReview({
+                            ...review,
+                            items: review.items.map((r: any, i: number) =>
+                              i === index ? { ...r, after: e.target.value } : r,
+                            ),
+                          })
+                        }
+                      />
+                    </label>
+                  </div>
+                  <Reader markdown={item.after} cid={item.concept_id} />
+                </div>
+              ),
+            )}
             <div className="actions">
               <button
                 disabled={busy}
@@ -2589,7 +2620,9 @@ function App() {
                           ]),
                         ),
                         edited_pages: Object.fromEntries(
-                          review.items.map((i: any) => [i.concept_id, i.after]),
+                          review.items
+                            .filter((i: any) => !i.retired)
+                            .map((i: any) => [i.concept_id, i.after]),
                         ),
                       },
                     );

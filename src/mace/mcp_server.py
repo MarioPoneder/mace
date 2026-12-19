@@ -169,6 +169,12 @@ def build_mcp(service, oauth=None):
         """Queue captured text for synthesis. Requires write capability."""
 
     @tool
+    def reorganise_project(project_id: str):
+        """Queue a job that finds pages covering the same topic and proposes merging them.
+        Requires write capability. Nothing changes until the owner accepts the proposal in the
+        browser (Add knowledge, Ingestion activity, Review changes). Poll get_job."""
+
+    @tool
     def get_job(project_id: str, job_id: str):
         """Read ingestion state, affected pages, warnings, and usage."""
 
