@@ -15,11 +15,14 @@ from .provider import (
     CONNECTION_TEST,
     FIELD_INSTRUCTIONS,
     INSTRUCTIONS,
+    SELECT_INSTRUCTIONS,
     DocumentFields,
+    PageSelection,
     Proposal,
     check_budget,
     field_payload,
     payloads,
+    selection_payload,
 )
 
 ENDPOINT = "https://api.anthropic.com"
@@ -52,9 +55,15 @@ class AnthropicProvider:
             raise MaceError("PROVIDER_ERROR", f"Choose a Claude model in Settings {purpose}.")
         return settings
 
-    async def synthesize(self, evidence, context):
+    async def synthesize(self, evidence, context, wiki_map=None):
         settings = self._settings("to synthesize sources")
-        return await self._parse(settings, payloads(evidence, context), INSTRUCTIONS, Proposal)
+        return await self._parse(settings, payloads(evidence, context, wiki_map), INSTRUCTIONS, Proposal)
+
+    async def select_pages(self, evidence, wiki_map):
+        settings = self._settings("to synthesize sources")
+        return await self._parse(
+            settings, selection_payload(evidence, wiki_map), SELECT_INSTRUCTIONS, PageSelection
+        )
 
     async def extract_fields(self, text):
         settings = self._settings("to extract fields")

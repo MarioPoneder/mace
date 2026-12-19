@@ -26,7 +26,7 @@ class FakeProvider:
             "warnings": ["Review the recognized identifier."],
         }, {"total_tokens": 25}
 
-    async def synthesize(self, evidence, context):
+    async def synthesize(self, evidence, context, wiki_map=None):
         self.calls += 1
         sid = "invented" if self.invalid else evidence[0]["id"]
         return {

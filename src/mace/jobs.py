@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import __version__, okf
-from .budgets import CONTEXT_BYTES, source_limit
+from .budgets import CONTEXT_BYTES, CONTEXT_MAX, ENVELOPE_BYTES, MAP_BYTES, source_limit
 from .errors import MaceError
 from .extract import extract
 from .fetch import MAX_INPUT, fetch_url, validate_url
@@ -20,6 +20,18 @@ from .util import atomic_write, digest, dumps, now, paginate, token_count
 
 log = logging.getLogger("mace.jobs")
 TERMINAL = {"completed", "cancelled", "failed", "needs_review"}
+
+
+def _owner_edited(submitted, proposed, rel):
+    """Whether the owner changed a proposal during review, ignoring the generation timestamp."""
+
+    def content(markdown):
+        meta, body = okf.parse(markdown, rel)
+        meta.pop("generated", None)
+        meta.get("mace", {}).pop("protected", None)
+        return meta, body.replace("\r\n", "\n").strip()
+
+    return content(submitted) != content(proposed)
 
 
 class Jobs:
@@ -62,7 +74,7 @@ class Jobs:
                     (project_id, limit + 1, offset),
                 )
             ]
-        hidden = ("fingerprint", "idempotency_key", "proposal", "context", "bases")
+        hidden = ("fingerprint", "idempotency_key", "proposal", "context", "bases", "selection_usage")
         return {
             "project_id": project_id,
             "items": [{k: v for k, v in j.items() if k not in hidden} for j in rows[:limit]],
@@ -214,10 +226,49 @@ class Jobs:
         budget = self.provider.credentials.settings(raw=True)["input_budget"]
         return source_limit(budget, token_count(INSTRUCTIONS), SOURCE_TOKENS)
 
-    def _context(self, job, source, extracted):
+    def _budgets(self, extracted):
+        """Bytes for the wiki map and for full existing pages, beside this source in the input budget."""
+        if not hasattr(self.provider, "credentials"):
+            return MAP_BYTES, CONTEXT_BYTES
+        budget = self.provider.credentials.settings(raw=True)["input_budget"]
+        room = (
+            budget
+            - token_count(INSTRUCTIONS)
+            - ENVELOPE_BYTES
+            - token_count(json.dumps(extracted["text"], ensure_ascii=False))
+        )
+        # source_limit always reserves CONTEXT_BYTES; the map and extra context use what is left.
+        map_bytes = max(0, min(MAP_BYTES, room - CONTEXT_BYTES))
+        return map_bytes, max(CONTEXT_BYTES, min(CONTEXT_MAX, room - map_bytes))
+
+    def _wiki_map(self, job, limit):
+        """The project's page list, trimmed to the byte budget (descriptions go first, then entries)."""
+        items = self.store.wiki_map(job["project_id"])
+        if token_count(items) > limit:
+            items = [{"concept_id": i["concept_id"], "title": i["title"]} for i in items]
+        while items and token_count(items) > limit:
+            items.pop()
+        return items
+
+    async def _select(self, job, extracted, wiki_map):
+        """Ask the model which existing pages the source belongs with, from the wiki map."""
+        if len(wiki_map) <= 4 or not hasattr(self.provider, "select_pages"):
+            return []
+        evidence = [{"title": job["title"], "text": extracted["text"][:24_000]}]
+        try:
+            selection, usage = await self.provider.select_pages(evidence, wiki_map)
+        except MaceError as exc:
+            # Selection only improves the context; synthesis still runs with search results.
+            job["warnings"].append(f"Page selection skipped: {exc.message}")
+            return []
+        job["selection_usage"] = usage
+        known = {i["concept_id"] for i in wiki_map}
+        return [c for c in selection.get("concept_ids", []) if c in known][:20]
+
+    def _context(self, job, source, extracted, selected=(), limit=CONTEXT_BYTES):
         project_id = job["project_id"]
         with self.store.lock(project_id):
-            hits = self.store.search(project_id, job["title"] + " " + extracted["text"][:1000], 12)["items"]
+            hits = self.store.search(project_id, job["title"] + " " + extracted["text"][:1000], 20)["items"]
             with self.store.sql() as db:
                 dependent = [
                     row["source"]
@@ -227,12 +278,15 @@ class Jobs:
                     )
                 ]
             context = []
-            for cid in dict.fromkeys(dependent + [hit["concept_id"] for hit in hits]):
-                page = self.store.read_page(project_id, cid)
-                if (
-                    not page["read_only"]
-                    and token_count(context) + token_count(page["markdown"]) < CONTEXT_BYTES
-                ):
+            # Pages that already cite this source come first, then the model's choice, then search.
+            for cid in dict.fromkeys(dependent + list(selected) + [hit["concept_id"] for hit in hits]):
+                try:
+                    page = self.store.read_page(project_id, cid)
+                except MaceError as exc:
+                    if exc.code != "PAGE_NOT_FOUND":
+                        raise
+                    continue
+                if not page["read_only"] and token_count(context) + token_count(page["markdown"]) < limit:
                     context.append(
                         {
                             "concept_id": cid,
@@ -319,13 +373,20 @@ class Jobs:
             job["warnings"] = extracted["warnings"]
             proposal_file = stage / "proposal.json"
             if not proposal_file.exists():
-                context = await blocking(self._context, job, source, extracted)
+                map_bytes, context_bytes = self._budgets(extracted)
+                wiki_map = await blocking(self._wiki_map, job, map_bytes)
                 await blocking(self._transition, job, "synthesizing")
+                selected = await self._select(job, extracted, wiki_map)
+                context = await blocking(self._context, job, source, extracted, selected, context_bytes)
                 ref = f"/references/{source['id']}/{source['hash']}.md"
                 evidence = [
                     {"id": source["id"], "resource": ref, "title": job["title"], "text": extracted["text"]}
                 ]
-                proposal, usage = await self.provider.synthesize(evidence, context)
+                proposal, usage = await self.provider.synthesize(evidence, context, wiki_map)
+                selection = job.get("selection_usage") or {}
+                if selection:
+                    usage = {**usage, "selection": selection}
+                    usage["total_tokens"] = usage.get("total_tokens", 0) + selection.get("total_tokens", 0)
                 await blocking(
                     atomic_write, proposal_file, dumps({"proposal": proposal, "usage": usage}).encode()
                 )
@@ -519,13 +580,25 @@ class Jobs:
                 json.loads((stage / "capture.json").read_text()),
                 json.loads((stage / "extracted.json").read_text()),
             )
+            proposed = dict(pages)
             if edited_pages is not None:
                 if set(edited_pages) != set(pages):
                     raise MaceError("VALIDATION_ERROR", "Review must include the same proposed concept IDs.")
-                pages = edited_pages
+                pages = dict(edited_pages)
+            # Accepting the model's text keeps it under automatic management; a page the owner
+            # rewrote during review is the owner's writing and is protected like a manual edit.
+            # A page that was already protected stays protected until the owner lifts it.
             for cid, md in pages.items():
                 meta, body = okf.parse(md, cid + ".md")
-                meta.setdefault("mace", {})["protected"] = True
+                try:
+                    was = self.store.read_page(project_id, cid)["protected"]
+                except MaceError as exc:
+                    if exc.code != "PAGE_NOT_FOUND":
+                        raise
+                    was = False
+                meta.setdefault("mace", {})["protected"] = was or _owner_edited(
+                    md, proposed[cid], cid + ".md"
+                )
                 pages[cid] = okf.render(meta, body)
             self.store.publish(
                 project_id,

@@ -2519,7 +2519,7 @@ function App() {
                     setReview(null);
                     setJobs(await allItems(prefix + "/jobs"));
                     await refreshProject();
-                    setNotice("Reviewed changes published and protected.");
+                    setNotice("Reviewed changes published.");
                   })
                 }
               >

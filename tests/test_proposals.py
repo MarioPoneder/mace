@@ -17,7 +17,7 @@ class Provider:
         self.calls = 0
         self.seen = []
 
-    async def synthesize(self, evidence, context):
+    async def synthesize(self, evidence, context, wiki_map=None):
         self.calls += 1
         self.seen.append([p["concept_id"] for p in context])
         sid = evidence[0]["id"]
