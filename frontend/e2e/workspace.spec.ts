@@ -238,15 +238,44 @@ test("stale browser draft stays intact and protected ingestion opens review", as
   await page
     .getByRole("button", { name: "Synthesize text", exact: true })
     .click();
-  await page
-    .getByRole("button", { name: "Review changes", exact: true })
-    .click({ timeout: 20000 });
+  const reviewButton = page.getByRole("button", {
+    name: "Review changes",
+    exact: true,
+  });
+  await expect(reviewButton).toBeVisible({ timeout: 20000 });
+
+  // The page changes after the model wrote its proposal: accepting would undo that change.
+  const latest = await (
+    await page.request.get(
+      `/api/projects/${pid}/page?concept_id=concepts/deployment`,
+    )
+  ).json();
+  const later = await page.request.put(`/api/projects/${pid}/pages`, {
+    headers: { Origin: "http://127.0.0.1:7821", "X-Mace-CSRF": session.csrf },
+    data: {
+      concept_id: "concepts/deployment",
+      expected_revision: latest.revision,
+      markdown: latest.markdown + "\nA change after the proposal.",
+    },
+  });
+  expect(later.ok()).toBe(true);
+  await reviewButton.click();
+  await expect(page.getByRole("alert")).toContainText(
+    "based on an older version of concepts/deployment",
+  );
+  const acceptButton = page.getByRole("button", {
+    name: "Accept reviewed changes",
+    exact: true,
+  });
+  await expect(acceptButton).toBeDisabled();
+  await page.getByRole("button", { name: "Synthesize again" }).click();
+
+  await reviewButton.click({ timeout: 20000 });
   await expect(
     page.getByRole("heading", { name: "Review proposed changes" }),
   ).toBeVisible();
-  await page
-    .getByRole("button", { name: "Accept reviewed changes", exact: true })
-    .click();
+  await expect(page.getByText("A change after the proposal.")).toBeVisible();
+  await acceptButton.click();
   await expect(
     page.locator(".job").getByText("completed", { exact: true }),
   ).toBeVisible();
