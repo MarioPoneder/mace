@@ -28,6 +28,7 @@ class Service:
             "create_page",
             "update_page",
             "cancel_job",
+            "suggest_merges",
             "reorganise_project",
         }
         authorize(principal, args.get("project_id"), "write" if name in writes else "read")
@@ -56,8 +57,9 @@ class Service:
                     self.store.project(args["project_id"])
                     return methods[name](**args)
             return methods[name](**args)
-        if name == "reorganise_project":
-            return self.jobs.enqueue_reorganise(args["project_id"], principal.label)
+        if name in ("suggest_merges", "reorganise_project"):
+            # reorganise_project is the deprecated name, kept for one release.
+            return self.jobs.enqueue_suggest_merges(args["project_id"], principal.label)
         if name in ("ingest_url", "ingest_text"):
             if name == "ingest_text":
                 args["data"] = args.pop("text").encode()

@@ -16,7 +16,9 @@ class ConfiguredProvider:
     def current(self):
         return self.providers[self.credentials.settings()["provider"]]
 
-    async def synthesize(self, evidence, context, wiki_map=None):
+    async def synthesize(self, evidence, context, wiki_map=None, guidance=None):
+        if guidance:
+            return await self.current().synthesize(evidence, context, wiki_map, guidance=guidance)
         return await self.current().synthesize(evidence, context, wiki_map)
 
     async def select_pages(self, evidence, wiki_map):

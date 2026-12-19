@@ -5,6 +5,7 @@ import re
 import tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 from fastapi import FastAPI, File, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
@@ -124,6 +125,35 @@ class Resolution(StrictModel):
     accept: bool
     expected_revisions: dict[str, str | None] | None = None
     edited_pages: dict[str, str] | None = None
+
+
+class PageDecision(StrictModel):
+    concept_id: str
+    decision: Literal["accept", "reject"]
+    markdown: str | None = None
+
+
+class PageDecisions(StrictModel):
+    decisions: list[PageDecision] = Field(min_length=1, max_length=100)
+
+
+class ChangeRequest(StrictModel):
+    note: str = Field(min_length=1, max_length=4000)
+
+
+class Resynthesis(StrictModel):
+    model: str | None = Field(default=None, max_length=150)
+
+
+class Refresh(StrictModel):
+    concept_id: str
+    model: str | None = Field(default=None, max_length=150)
+
+
+class Rerun(StrictModel):
+    scope: Literal["all", "failed"] = "all"
+    model: str | None = Field(default=None, max_length=150)
+    confirm: bool = False
 
 
 class Boundary:
@@ -590,6 +620,33 @@ def create_app(
         finally:
             await file.close()
 
+    @app.post("/api/projects/{project_id}/sources/{source_id}/resynthesize")
+    def resynthesize_source(project_id: str, source_id: str, data: Resynthesis | None = None):
+        return jobs.enqueue_source(project_id, OWNER.label, source_id, model=(data.model if data else None))
+
+    @app.post("/api/projects/{project_id}/pages/refresh")
+    def refresh_page(project_id: str, data: Refresh):
+        return jobs.refresh_page(project_id, data.concept_id, OWNER.label, data.model)
+
+    @app.post("/api/projects/{project_id}/rerun")
+    def rerun(project_id: str, data: Rerun):
+        # Without confirm this only estimates; nothing is queued and no model is called.
+        if not data.confirm:
+            return jobs.estimate_rerun(project_id, data.scope, data.model)
+        return jobs.start_rerun(project_id, OWNER.label, data.scope, data.model)
+
+    @app.get("/api/projects/{project_id}/batches")
+    def batches(project_id: str):
+        return jobs.list_batches(project_id)
+
+    @app.get("/api/projects/{project_id}/batches/{batch_id}")
+    def batch(project_id: str, batch_id: str):
+        return jobs.get_batch(project_id, batch_id)
+
+    @app.post("/api/projects/{project_id}/batches/{batch_id}/cancel")
+    def cancel_batch(project_id: str, batch_id: str):
+        return jobs.cancel_batch(project_id, batch_id)
+
     @app.post("/api/projects/{project_id}/move")
     def move(project_id: str, data: Move):
         return store.move(project_id, **data.model_dump())
@@ -631,9 +688,14 @@ def create_app(
             headers={"Content-Security-Policy": "default-src 'none'; sandbox"},
         )
 
-    @app.post("/api/projects/{project_id}/reorganise")
+    @app.post("/api/projects/{project_id}/suggest_merges")
+    def suggest_merges(project_id: str):
+        return service.call("suggest_merges", OWNER, project_id=project_id)
+
+    @app.post("/api/projects/{project_id}/reorganise", deprecated=True)
     def reorganise(project_id: str):
-        return service.call("reorganise_project", OWNER, project_id=project_id)
+        """Deprecated alias of suggest_merges, kept for one release."""
+        return service.call("suggest_merges", OWNER, project_id=project_id)
 
     @app.post("/api/projects/{project_id}/ingest/text")
     def ingest_text(project_id: str, data: TextInput):
@@ -693,6 +755,18 @@ def create_app(
     @app.post("/api/projects/{project_id}/jobs/{job_id}/review")
     def resolve(project_id: str, job_id: str, data: Resolution):
         return jobs.resolve(project_id, job_id, **data.model_dump())
+
+    @app.post("/api/projects/{project_id}/jobs/{job_id}/review/pages")
+    def decide(project_id: str, job_id: str, data: PageDecisions):
+        return jobs.decide(project_id, job_id, [d.model_dump() for d in data.decisions])
+
+    @app.post("/api/projects/{project_id}/jobs/{job_id}/request-changes")
+    def request_changes(project_id: str, job_id: str, data: ChangeRequest):
+        return jobs.request_changes(project_id, job_id, data.note)
+
+    @app.post("/api/projects/{project_id}/jobs/{job_id}/resynthesize")
+    def resynthesize_job(project_id: str, job_id: str):
+        return jobs.resynthesize_job(project_id, job_id, OWNER.label)
 
     @app.get("/api/limits")
     def limits():
