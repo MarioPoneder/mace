@@ -1,3 +1,4 @@
+import hashlib
 import json
 import posixpath
 import re
@@ -114,18 +115,99 @@ def links(path, body, meta):
     return sorted({t for href in hrefs if (t := target_id(path, href)) is not None})
 
 
-def warnings(meta):
-    result = []
+# The owner's own verification, recorded by MACE when the owner marks a page as verified.
+OWNER_VERIFIER = "mace/owner"
+VERIFICATION_STATES = ("verified", "stale", "unverified")
+
+
+def verifications(meta):
     verified = meta.get("verified", [])
-    if isinstance(verified, dict):
-        verified = [verified]
-    if not verified:
+    return [verified] if isinstance(verified, dict) else list(verified or [])
+
+
+def issued(entry):
+    """A verification that MACE recorded itself, as opposed to one written into the frontmatter."""
+    return entry.get("by", "").startswith("mace/")
+
+
+def fingerprint(meta, body):
+    """A digest of what a verification vouches for: the page without its verification and MACE state.
+
+    Protection and other `mace` bookkeeping can change without changing what the page says, so
+    they are left out, and tags count as normalized, so normalizing their spelling is no change.
+    Any other change to the frontmatter or the body changes the fingerprint.
+    """
+    content = {k: v for k, v in meta.items() if k not in ("verified", "mace")}
+    if isinstance(content.get("tags"), list):
+        content["tags"] = normalize_tags(content["tags"])
+    data = json.dumps(content, sort_keys=True, default=str, ensure_ascii=False) + "\n" + body
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
+def verification(meta, body):
+    """The page's verification state: verified, stale (changed since verification) or unverified."""
+    entries = verifications(meta)
+    content = fingerprint(meta, body)
+    current = [v for v in entries if issued(v) and v.get("content") == content]
+    if current:
+        latest = current[-1]
+        return {"status": "verified", "by": latest["by"], "at": _text(latest.get("at")), "asserted": False}
+    if meta.get("mace", {}).get("verification_stale") or any(issued(v) for v in entries):
+        return {"status": "stale", "by": None, "at": None, "asserted": False}
+    if entries:
+        # Written into the frontmatter by hand or imported: kept as before, as an assertion.
+        latest = entries[-1]
+        return {"status": "verified", "by": latest["by"], "at": _text(latest.get("at")), "asserted": True}
+    return {"status": "unverified", "by": None, "at": None, "asserted": False}
+
+
+def _text(value):
+    return None if value is None else str(value)
+
+
+def expire_verification(meta, current=None):
+    """A changed page's verification no longer holds: drop MACE-issued records and mark it stale.
+
+    `current` is the metadata of the page being replaced; a writer that leaves the verification
+    out of its new text still leaves the page stale, not unverified.
+    """
+    had = verifications(current or {}) or (current or {}).get("mace", {}).get("verification_stale")
+    if "verified" not in meta and not had:
+        return meta
+    if "verified" in meta:
+        meta["verified"] = [v for v in verifications(meta) if not issued(v)]
+    meta.setdefault("mace", {})["verification_stale"] = True
+    return meta
+
+
+def mark_verified(meta, body, at):
+    """Record the owner's verification of this exact content, replacing any earlier MACE record."""
+    kept = [v for v in verifications(meta) if not issued(v)]
+    meta["verified"] = kept + [{"by": OWNER_VERIFIER, "at": at, "content": fingerprint(meta, body)}]
+    mace = meta.setdefault("mace", {})
+    mace.pop("verification_stale", None)
+    return meta
+
+
+def relinked(before, before_body, meta, body):
+    """MACE rewrote only links or tag labels (a move, merge or tag merge): carry a current verification over."""
+    old, new = fingerprint(before, before_body), fingerprint(meta, body)
+    for entry in verifications(meta):
+        if issued(entry) and entry.get("content") == old:
+            entry["content"] = new
+    return meta
+
+
+def warnings(meta, body=""):
+    result = []
+    state = verification(meta, body)
+    if state["status"] == "unverified":
         result.append("Unverified content")
-    else:
+    elif state["asserted"]:
         result.append("Verification is asserted provenance, not authenticated identity")
     if meta.get("status", "stable") != "stable":
         result.append(f"Lifecycle: {meta['status']}")
-    if meta.get("mace", {}).get("verification_stale"):
+    if state["status"] == "stale":
         result.append("Verification predates a content change")
     if meta.get("stale_after"):
         from .util import now

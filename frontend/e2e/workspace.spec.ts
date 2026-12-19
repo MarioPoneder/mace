@@ -4,7 +4,7 @@ import { pairContext, pairingCode } from "./pairing";
 
 // The first journey and the OAuth journey pair through the screen. The others start paired.
 // Custom dropdowns: the trigger button carries the chosen value in data-value.
-async function choose(page: any, label: string, option: string) {
+async function choose(page: any, label: string, option: string | RegExp) {
   await page.getByRole("button", { name: label, exact: true }).click();
   await page
     .getByRole("listbox", { name: label })
@@ -891,4 +891,64 @@ test("tags are picked with counts, filter as chips, and merge when duplicated", 
   await expect(
     page.locator(".document").getByRole("button", { name: "#ops" }),
   ).toHaveCount(0);
+});
+
+test("the owner verifies a page, edits make it stale, and the list filters by status", async ({
+  page,
+}) => {
+  await openWorkspace(page);
+  const session = await (await page.request.get("/api/session")).json();
+  const headers = {
+    Origin: "http://127.0.0.1:7821",
+    "X-Mace-CSRF": session.csrf,
+  };
+  const project = await (
+    await page.request.post("/api/projects", {
+      headers,
+      data: { name: "Verify project" },
+    })
+  ).json();
+  const write = (concept_id: string, title: string) =>
+    page.request.post("/api/projects/" + project.id + "/pages", {
+      headers,
+      data: {
+        concept_id,
+        markdown: `---\ntype: Concept\ntitle: ${title}\n---\n\n# ${title}\n\nText.\n`,
+      },
+    });
+  await write("concepts/ops/runbook", "Runbook");
+  await write("concepts/ops/alerts", "Alerts");
+  await page.goto("/#/projects/" + project.id + "/wiki/concepts/ops/runbook");
+  await page.reload();
+  const doc = page.locator(".document");
+  await expect(doc.locator(".verify-badge")).toHaveText("Unverified");
+
+  await page.getByRole("button", { name: "Mark as verified" }).click();
+  await expect(doc.locator(".verify-badge")).toHaveText("Verified");
+  await expect(
+    page.getByRole("button", { name: "Mark as verified" }),
+  ).toHaveCount(0);
+
+  // Filtering by status keeps only the verified page.
+  const list = page.getByRole("navigation", { name: "Pages" });
+  await choose(page, "Filter by verification", /^Verified$/);
+  await expect(list.getByRole("button", { name: /Alerts/ })).toHaveCount(0);
+  await expect(list.getByRole("button", { name: /Runbook/ })).toBeVisible();
+  await page
+    .getByRole("button", { name: "Remove verification filter Verified" })
+    .click();
+
+  // Any change after verification makes the page stale until it is verified again.
+  await page.getByRole("button", { name: "Edit page", exact: true }).click();
+  await page
+    .getByLabel("Markdown editor")
+    .fill(
+      "---\ntype: Concept\ntitle: Runbook\n---\n\n# Runbook\n\nNew text.\n",
+    );
+  await page.getByRole("button", { name: "Save page", exact: true }).click();
+  await expect(doc.locator(".verify-badge")).toHaveText(
+    "Changed since verified",
+  );
+  await page.getByRole("button", { name: "Mark as verified" }).click();
+  await expect(doc.locator(".verify-badge")).toHaveText("Verified");
 });

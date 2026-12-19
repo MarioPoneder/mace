@@ -2473,3 +2473,42 @@ button.tag:hover {
   padding: 4px 6px;
   font-weight: 500;
 }
+
+/* Verification: a green dot for verified, a dashed outline for changed since, muted otherwise. */
+.verify-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  padding: 2px 8px;
+  border-radius: var(--radius-chip);
+  font-size: 12px;
+  font-weight: 700;
+  border: 1px solid var(--line-strong);
+}
+.verify-badge.verified::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+.verify-badge.stale {
+  border-style: dashed;
+  border-color: var(--text);
+}
+.verify-badge.unverified {
+  border-color: var(--line);
+  color: var(--muted);
+  font-weight: 500;
+}
+.tag-filters .filters:has(.status-picker) {
+  grid-template-columns: 1fr 1fr;
+}
+.status-picker {
+  grid-column: 1 / -1;
+}
+.review-verify {
+  margin: 0 auto 0 0;
+  font-size: 13px;
+}
