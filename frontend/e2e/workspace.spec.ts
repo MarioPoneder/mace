@@ -723,3 +723,84 @@ test("the address keeps the project and page across reloads and back navigation"
     page.getByText("That project is no longer available."),
   ).toBeVisible();
 });
+
+test("pages are grouped by topic folder and search explains its results", async ({
+  page,
+}) => {
+  await openWorkspace(page);
+  const session = await (await page.request.get("/api/session")).json();
+  const headers = {
+    Origin: "http://127.0.0.1:7821",
+    "X-Mace-CSRF": session.csrf,
+  };
+  const project = await (
+    await page.request.post("/api/projects", {
+      headers,
+      data: { name: "Folders project" },
+    })
+  ).json();
+  const write = (concept_id: string, title: string, body: string, extra = "") =>
+    page.request.post("/api/projects/" + project.id + "/pages", {
+      headers,
+      data: {
+        concept_id,
+        markdown: `---\ntype: Concept\ntitle: ${title}\n${extra}---\n\n# ${title}\n\n${body}\n`,
+      },
+    });
+  await write("concepts/ops/runbook", "Runbook", "Restart the staging worker.");
+  await write("concepts/ops/alerts", "Alerts", "Page the on-call person.");
+  await write(
+    "concepts/billing/invoices",
+    "Invoices",
+    "Invoices go out monthly.",
+  );
+  await write(
+    "concepts/ops/old-runbook",
+    "Old runbook",
+    "Restart the staging worker by hand.",
+    "status: deprecated\n",
+  );
+  await page.goto("/#/projects/" + project.id + "/wiki");
+  await page.reload();
+  const pages = page.getByRole("navigation", { name: "Pages" });
+
+  // Each topic folder is a group with a count; its generated index is its overview.
+  const ops = pages.getByRole("button", { name: /^Ops/ });
+  await expect(ops).toHaveAttribute("aria-expanded", "true");
+  await expect(ops).toContainText("4");
+  await expect(pages.getByRole("button", { name: /Invoices/ })).toBeVisible();
+  await expect(pages.locator(".page-link.inactive")).toContainText(
+    "Old runbook",
+  );
+  // Sources and the log start collapsed.
+  await expect(
+    pages.getByRole("button", { name: /Sources & log/ }),
+  ).toHaveAttribute("aria-expanded", "false");
+  // Folding a group is remembered across reloads.
+  await ops.click();
+  await expect(pages.getByRole("button", { name: /Alerts/ })).toHaveCount(0);
+  await page.reload();
+  await expect(
+    page
+      .getByRole("navigation", { name: "Pages" })
+      .getByRole("button", { name: /^Ops/ }),
+  ).toHaveAttribute("aria-expanded", "false");
+
+  // "/" focuses search; results show a highlighted excerpt, type and folder.
+  await page.locator("body").click();
+  await page.keyboard.press("/");
+  await expect(page.getByLabel("Search knowledge")).toBeFocused();
+  await page.keyboard.type("staging");
+  const results = page.getByRole("navigation", { name: "Search results" });
+  const first = results.locator(".page-link").first();
+  await expect(first).toContainText("Runbook");
+  await expect(first.locator("mark").first()).toHaveText("staging");
+  await expect(first).toContainText("Concept · Ops");
+  // Deprecated pages are left out of search by default.
+  await expect(results.locator(".page-link")).toHaveCount(1);
+  // Enter opens the top result.
+  await page.keyboard.press("Enter");
+  await expect(
+    page.locator(".document").getByRole("heading", { name: "Runbook" }),
+  ).toBeVisible();
+});
