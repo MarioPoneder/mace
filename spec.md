@@ -201,7 +201,7 @@ Network failures, rate limits, and transient provider errors receive bounded exp
 
 A manual edit by the owner sets the page to protected from automatic replacement by default, as does a reviewed proposal that the owner changed before accepting it. Agent writes and proposals accepted unchanged do not protect a page. Later ingestion can propose changes to it, with a diff and supporting sources, but cannot overwrite it. The user can explicitly return a page to automatic management.
 
-If two sources disagree, keep their attributions and describe the disagreement or queue a review item. Do not silently choose a winner. Source refreshes mark dependent concepts for re-synthesis; they do not erase previous source captures. Automatically generated pages may update without per-page approval when validation succeeds and their base revisions still match.
+If two sources disagree, keep their attributions and describe the disagreement or queue a review item. Do not silently choose a winner. Source refreshes mark dependent concepts for re-synthesis; they do not erase previous source captures. Automatically generated pages may update without per-page approval when validation succeeds and their base revisions still match. A reviewed proposal is accepted against the same base revisions, the ones the model worked from, never the revisions current when the review opens; a proposal whose bases are stale is synthesized again instead of applied, so accepting one proposal can never undo another.
 
 ## 7. OpenAI configuration and data handling
 

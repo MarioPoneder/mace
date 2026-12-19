@@ -295,11 +295,16 @@ class Jobs:
         with self.store.lock(project_id):
             self.store.ensure_writable(project_id)
             job = self.get(project_id, job_id, True)
-            if job["state"] not in ("failed", "cancelled"):
-                raise MaceError("REVISION_CONFLICT", "Only failed or cancelled jobs can retry.", 409)
+            if job["state"] not in ("failed", "cancelled", "needs_review"):
+                raise MaceError(
+                    "REVISION_CONFLICT", "Only failed, cancelled, or waiting jobs can run again.", 409
+                )
             # A saved reply that failed its checks would fail the same way again: ask the model anew.
             # An unexpected failure keeps it, so a retry after fixing the installation costs no call.
-            if job["state"] == "failed" and job.get("error", {}).get("code") != "INGESTION_FAILED":
+            # A proposal waiting for review is synthesized again against the current pages.
+            if job["state"] == "needs_review" or (
+                job["state"] == "failed" and job.get("error", {}).get("code") != "INGESTION_FAILED"
+            ):
                 proposal = self.store.project_dir(project_id) / "staging" / job_id / "proposal.json"
                 proposal.unlink(missing_ok=True)
                 job.pop("proposal", None)
@@ -730,25 +735,68 @@ class Jobs:
             if job["state"] != "needs_review":
                 raise MaceError("REVISION_CONFLICT", "Job is not waiting for review.", 409)
             pages, _, _, retired = self._validate(job, *self._staged(job))
+            bases = self._review_bases(job, [*pages, *retired])
             items = []
             for cid, md in [*pages.items(), *((cid, None) for cid in retired)]:
-                try:
-                    current = self.store.read_page(project_id, cid)
-                except MaceError as exc:
-                    if exc.code != "PAGE_NOT_FOUND":
-                        raise
-                    current = None
+                current = self._current(project_id, cid)
                 item = {
                     "concept_id": cid,
                     "before": current["markdown"] if current else "",
                     "after": md if md is not None else "",
-                    "expected_revision": current["revision"] if current else None,
+                    # The revision the model worked from. Accepting is checked against it, so a
+                    # change made since, such as another accepted proposal, is never overwritten.
+                    "expected_revision": bases[cid],
+                    "outdated": bases[cid] != (current["revision"] if current else None),
                 }
                 if md is None:
                     item["retired"] = True
                     item["merged_into"] = retired[cid]
                 items.append(item)
-            return {"project_id": project_id, "job_id": job_id, "items": items, "warnings": job["warnings"]}
+            return {
+                "project_id": project_id,
+                "job_id": job_id,
+                "items": items,
+                "warnings": job["warnings"],
+                "outdated": [i["concept_id"] for i in items if i["outdated"]],
+            }
+
+    def _current(self, project_id, cid):
+        try:
+            return self.store.read_page(project_id, cid)
+        except MaceError as exc:
+            if exc.code != "PAGE_NOT_FOUND":
+                raise
+            return None
+
+    def _review_bases(self, job, concept_ids):
+        """The revision of each page when the model saw it; none for a page it did not see.
+
+        Jobs saved before bases were recorded fall back to the current revision, as before.
+        """
+        if "bases" not in job:
+            return {
+                cid: (page["revision"] if (page := self._current(job["project_id"], cid)) else None)
+                for cid in concept_ids
+            }
+        return {cid: job["bases"].get(cid) for cid in concept_ids}
+
+    def _check_current(self, project_id, bases):
+        changed, unseen = [], []
+        for cid, base in bases.items():
+            page = self._current(project_id, cid)
+            if base != (page and page["revision"]):
+                (changed if base else unseen).append(cid)
+        if changed or unseen:
+            problems = []
+            if changed:
+                problems.append("is based on an older version of " + ", ".join(changed))
+            if unseen:
+                problems.append("would replace " + ", ".join(unseen) + ", which the model did not see")
+            raise MaceError(
+                "REVISION_CONFLICT",
+                "This proposal " + " and ".join(problems) + ". Synthesize it again to use the current pages.",
+                409,
+            )
 
     def resolve(self, project_id, job_id, accept, expected_revisions=None, edited_pages=None):
         with self.store.lock(project_id):
@@ -781,14 +829,13 @@ class Jobs:
                     md, proposed[cid], cid + ".md"
                 )
                 pages[cid] = okf.render(meta, okf.redirect(cid, body, retired))
-            bases = dict(expected_revisions or {})
+            # expected_revisions from the browser is no longer trusted for this: the check uses the
+            # revisions the model worked from, which are never newer than what the browser saw.
+            bases = self._review_bases(job, [*pages, *retired])
+            self._check_current(project_id, bases)
             if retired:
                 # Retired pages are removed, and every link to one now points to the page it merged into.
                 for cid in retired:
-                    if cid not in bases:
-                        raise MaceError(
-                            "VALIDATION_ERROR", f"Review must include the current revision of {cid!r}."
-                        )
                     pages[cid] = None
                 linked, linked_bases = self.store.redirect_links(project_id, retired, skip=set(pages))
                 pages.update(linked)

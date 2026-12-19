@@ -2540,6 +2540,35 @@ function App() {
               Compare against the current pages. You can edit each proposal
               before accepting.
             </p>
+            {review.outdated?.length > 0 && (
+              <div className="banner error" role="alert">
+                <p>
+                  This proposal is based on an older version of{" "}
+                  {review.outdated.join(", ")}. Accepting it would undo the
+                  changes made since, so synthesize it again against the current
+                  pages.
+                </p>
+                <button
+                  className="primary"
+                  disabled={busy || project?.archived}
+                  onClick={() =>
+                    void run(async () => {
+                      await api(
+                        prefix + "/jobs/" + review.job_id + "/retry",
+                        "POST",
+                      );
+                      setReview(null);
+                      setJobs(await allItems(prefix + "/jobs"));
+                      setNotice(
+                        "Synthesizing again against the current pages. The new proposal will wait for your review.",
+                      );
+                    })
+                  }
+                >
+                  Synthesize again
+                </button>
+              </div>
+            )}
             {review.warnings.map((w: string, i: number) => (
               <p className="warning" key={i}>
                 {w}
@@ -2605,7 +2634,9 @@ function App() {
               </button>
               <button
                 className="primary"
-                disabled={busy || project?.archived}
+                disabled={
+                  busy || project?.archived || review.outdated?.length > 0
+                }
                 onClick={() =>
                   void run(async () => {
                     await api(
