@@ -805,6 +805,94 @@ test("pages are grouped by topic folder and search explains its results", async 
   ).toBeVisible();
 });
 
+test("tags are picked with counts, filter as chips, and merge when duplicated", async ({
+  page,
+}) => {
+  await openWorkspace(page);
+  const session = await (await page.request.get("/api/session")).json();
+  const headers = {
+    Origin: "http://127.0.0.1:7821",
+    "X-Mace-CSRF": session.csrf,
+  };
+  const project = await (
+    await page.request.post("/api/projects", {
+      headers,
+      data: { name: "Tags project" },
+    })
+  ).json();
+  const write = (concept_id: string, title: string, tags: string) =>
+    page.request.post("/api/projects/" + project.id + "/pages", {
+      headers,
+      data: {
+        concept_id,
+        markdown: `---\ntype: Concept\ntitle: ${title}\ntags: ${tags}\n---\n\n# ${title}\n\nText.\n`,
+      },
+    });
+  await write("concepts/ops/runbook", "Runbook", "[ops, release]");
+  await write("concepts/ops/alerts", "Alerts", "[ops]");
+  await write("concepts/ops/deploys", "Deploys", "[Releases]");
+  await page.goto("/#/projects/" + project.id + "/wiki/concepts/ops/runbook");
+  await page.reload();
+  const list = page.getByRole("navigation", { name: "Pages" });
+
+  // The tag picker lists tags with page counts; picking one adds a chip.
+  await page
+    .getByRole("button", { name: "Filter by tag", exact: true })
+    .click();
+  const tagList = page.getByRole("listbox", { name: "Filter by tag" });
+  await expect(tagList.getByRole("option", { name: /#ops/ })).toContainText(
+    "2",
+  );
+  // Tags written by hand are stored normalized: "Releases" became "releases".
+  await expect(
+    tagList.getByRole("option", { name: /#releases/ }),
+  ).toBeVisible();
+  await tagList.getByRole("option", { name: /#ops/ }).click();
+  await expect(list.getByRole("button", { name: /Deploys/ })).toHaveCount(0);
+  await expect(list.getByRole("button", { name: /Alerts/ })).toBeVisible();
+
+  // A tag on the page adds a second filter; both must match.
+  await page
+    .locator(".document")
+    .getByRole("button", { name: "#release", exact: true })
+    .click();
+  await expect(list.getByRole("button", { name: /Alerts/ })).toHaveCount(0);
+  await expect(list.getByRole("button", { name: /Runbook/ })).toBeVisible();
+  await page.getByRole("button", { name: "Remove tag filter ops" }).click();
+  await page.getByRole("button", { name: "Remove tag filter release" }).click();
+  await expect(list.getByRole("button", { name: /Deploys/ })).toBeVisible();
+
+  // The Tags dialog suggests merging "release" and "releases".
+  await page.getByRole("button", { name: "Tags", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Tags" });
+  await expect(dialog).toContainText("singular and plural");
+  await dialog.getByRole("button", { name: /^Merge into #/ }).click();
+  await expect(dialog.getByText("Possible duplicates")).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Close tags" }).click();
+  await page
+    .getByRole("button", { name: "Filter by tag", exact: true })
+    .click();
+  await expect(
+    page.getByRole("listbox", { name: "Filter by tag" }).getByRole("option"),
+  ).toHaveCount(2);
+  await page.keyboard.press("Escape");
+
+  // The editor has a tag field; typed tags are normalized before saving.
+  await page.getByRole("button", { name: "Edit page", exact: true }).click();
+  const field = page.getByLabel("Tags", { exact: true });
+  await field.fill("On Call");
+  await field.press("Enter");
+  await expect(page.getByLabel("Markdown editor")).toHaveValue(/"on-call"/);
+  await page.getByRole("button", { name: "Remove tag ops" }).click();
+  await page.getByRole("button", { name: "Save page", exact: true }).click();
+  await expect(
+    page.locator(".document").getByRole("button", { name: "#on-call" }),
+  ).toBeVisible();
+  await expect(
+    page.locator(".document").getByRole("button", { name: "#ops" }),
+  ).toHaveCount(0);
+});
+
 test("the header shows MACE's work and the bell opens what waits for review", async ({
   page,
 }) => {
