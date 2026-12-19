@@ -1,6 +1,7 @@
 """Authoritative files, recoverable publication, and rebuildable SQLite retrieval."""
 
 import base64
+import copy
 import difflib
 import fcntl
 import json
@@ -30,6 +31,11 @@ def trim_log(entries):
     return "".join(recent[: LOG_ENTRIES - 1]).rstrip("\n") + "\n\n" + LOG_TRIMMED
 
 
+def check_verification_filter(verification):
+    if verification is not None and verification not in okf.VERIFICATION_STATES:
+        raise MaceError("VALIDATION_ERROR", "verification must be verified, stale, or unverified.")
+
+
 class Store:
     def __init__(self, data_dir: Path):
         self.root = data_dir.expanduser().resolve()
@@ -56,7 +62,7 @@ class Store:
             PRAGMA synchronous=FULL;
             CREATE TABLE IF NOT EXISTS pages (
                 project TEXT, id TEXT, revision TEXT, markdown TEXT, metadata TEXT, body TEXT,
-                links TEXT, diagnostic TEXT, PRIMARY KEY(project,id));
+                links TEXT, diagnostic TEXT, verification TEXT, PRIMARY KEY(project,id));
             CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(project UNINDEXED, id UNINDEXED,
                 title, tags, body, tokenize='unicode61');
             CREATE TABLE IF NOT EXISTS edges (project TEXT, source TEXT, target TEXT, PRIMARY KEY(project,source,target));
@@ -74,6 +80,14 @@ class Store:
         if "projects" not in {row["name"] for row in self.db.execute("PRAGMA table_info(clients)")}:
             # Connections made before project scopes keep access to every project.
             self.db.execute("ALTER TABLE clients ADD COLUMN projects TEXT")
+        if "verification" not in {row["name"] for row in self.db.execute("PRAGMA table_info(pages)")}:
+            # Derived from each page's Markdown, so listings need not load every body.
+            self.db.execute("ALTER TABLE pages ADD COLUMN verification TEXT")
+            for row in self.db.execute(
+                "SELECT rowid,metadata,body FROM pages WHERE diagnostic IS NULL"
+            ).fetchall():
+                state = okf.verification(json.loads(row["metadata"]), row["body"])["status"]
+                self.db.execute("UPDATE pages SET verification=? WHERE rowid=?", (state, row["rowid"]))
         if self.db.execute("PRAGMA user_version").fetchone()[0] < 1:
             self.db.execute("DELETE FROM search")
             for row in self.db.execute("SELECT rowid,* FROM pages WHERE diagnostic IS NULL").fetchall():
@@ -386,8 +400,19 @@ class Store:
                 if diagnostic is not None:
                     meta, body, links, encoded_meta, encoded_links = {}, "", [], "{}", "[]"
                 inserted = db.execute(
-                    "INSERT INTO pages VALUES (?,?,?,?,?,?,?,?)",
-                    (project_id, cid, digest(data), markdown, encoded_meta, body, encoded_links, diagnostic),
+                    "INSERT INTO pages(project,id,revision,markdown,metadata,body,links,diagnostic,verification)"
+                    " VALUES (?,?,?,?,?,?,?,?,?)",
+                    (
+                        project_id,
+                        cid,
+                        digest(data),
+                        markdown,
+                        encoded_meta,
+                        body,
+                        encoded_links,
+                        diagnostic,
+                        None if diagnostic is not None else okf.verification(meta, body)["status"],
+                    ),
                 )
                 if diagnostic is None:
                     db.executemany(
@@ -493,15 +518,17 @@ class Store:
             "tags": m.get("tags", []),
             "protected": m.get("mace", {}).get("protected", False),
             "status": m.get("status", "stable"),
+            "verification": r["verification"] or "unverified",
         }
 
-    def pages(self, project_id, cursor=None, limit=100, path="", type=None, tag=None):
+    def pages(self, project_id, cursor=None, limit=100, path="", type=None, tag=None, verification=None):
+        check_verification_filter(verification)
         with self.lock(project_id):
             self.project(project_id)
             with self.sql() as db:
                 # Summaries need metadata only. Do not load every page body for a listing.
                 rows = db.execute(
-                    "SELECT project,id,revision,metadata FROM pages WHERE project=? AND diagnostic IS NULL ORDER BY id",
+                    "SELECT project,id,revision,metadata,verification FROM pages WHERE project=? AND diagnostic IS NULL ORDER BY id",
                     (project_id,),
                 ).fetchall()
             items = [self._summary(r) for r in rows]
@@ -511,6 +538,7 @@ class Store:
                 if i["concept_id"].startswith(path)
                 and (not type or i["type"] == type)
                 and (not tag or tag in i["tags"])
+                and (not verification or i["verification"] == verification)
             ]
             return {"project_id": project_id, **paginate(items, cursor, limit)}
 
@@ -550,6 +578,7 @@ class Store:
                 raise MaceError("VALIDATION_ERROR", r["diagnostic"])
             meta = json.loads(r["metadata"])
             links = json.loads(r["links"])
+            state = okf.verification(meta, r["body"])
             freshness = []
             with self.sql() as db:
                 ids = {
@@ -587,7 +616,10 @@ class Store:
                 "sources": meta.get("sources", []),
                 "links": links,
                 "backlinks": backlinks,
-                "warnings": okf.warnings(meta)
+                "verified_by": state["by"],
+                "verified_at": state["at"],
+                "verification_asserted": state["asserted"],
+                "warnings": okf.warnings(meta, r["body"])
                 + freshness
                 + [f"Broken link: {i}" for i in links if i not in ids],
                 "read_only": okf.reserved(concept_id + ".md") or concept_id.startswith("references/"),
@@ -702,21 +734,20 @@ class Store:
                         raise MaceError("REVISION_CONFLICT", "Idempotency key already used.", 409)
                     return self.read_page(project_id, concept_id)
             meta, body = okf.parse(markdown, rel)
-            if "verified" in meta:
-                verifiers = meta["verified"] if isinstance(meta["verified"], list) else [meta["verified"]]
-                meta["verified"] = [v for v in verifiers if not v.get("by", "").startswith("mace/")]
-                meta.setdefault("mace", {})["verification_stale"] = True
+            current = None
+            if not create:
+                current_path = safe_path(self.project_dir(project_id) / "wiki", rel)
+                if current_path.exists():
+                    current = okf.parse(current_path.read_text(), rel)[0]
+            # Every write, by anyone, ends a verification: only the owner's explicit act renews it,
+            # and no writer can carry a MACE-issued verification in its text.
+            okf.expire_verification(meta, current)
             if actor == "human:owner":
                 # Only the owner's own writing is protected from automatic replacement.
                 meta.setdefault("mace", {})["protected"] = True
             else:
                 # An agent neither protects a page nor lifts the owner's protection: the page keeps
                 # the state it had, and a new page stays under automatic management.
-                current = None
-                if not create:
-                    current_path = safe_path(self.project_dir(project_id) / "wiki", rel)
-                    if current_path.exists():
-                        current = okf.parse(current_path.read_text(), rel)[0]
                 was = bool((current or {}).get("mace", {}).get("protected", False))
                 meta.setdefault("mace", {})["protected"] = was
                 # A token may assert imported metadata, but cannot impersonate an authenticated verifier.
@@ -854,6 +885,27 @@ class Store:
                 )
             return self.history(project_id, concept_id)
 
+    def verify_page(self, project_id, concept_id, expected_revision):
+        """Record the owner's verification of the page as it is at `expected_revision`.
+
+        Verification is a judgement about content, not writing: it neither protects the page nor
+        lifts its protection, and it does not change what the page says.
+        """
+        with self.lock(project_id):
+            page = self.read_page(project_id, concept_id)
+            if page["read_only"]:
+                raise MaceError("FORBIDDEN", "Source versions and generated pages cannot be verified.", 403)
+            meta, body = okf.parse(page["markdown"], concept_id + ".md")
+            okf.mark_verified(meta, body, now())
+            self.publish(
+                project_id,
+                {concept_id: okf.render(meta, body)},
+                {concept_id: expected_revision},
+                "human:owner",
+                "Mark as verified",
+            )
+            return self.read_page(project_id, concept_id)
+
     def set_protection(self, project_id, concept_id, expected_revision, protected):
         with self.lock(project_id):
             page = self.read_page(project_id, concept_id)
@@ -889,6 +941,7 @@ class Store:
                 meta, body = okf.parse(row["markdown"], cid + ".md")
                 changed = okf.redirect(cid, body, redirects)
                 if changed != body:
+                    okf.relinked(meta, body, meta, changed)
                     pages[cid], bases[cid] = okf.render(meta, changed), row["revision"]
         return pages, bases
 
@@ -911,6 +964,7 @@ class Store:
                 if okf.reserved(cid + ".md") or cid.startswith("references/"):
                     continue
                 meta, body = okf.parse(row["markdown"], cid + ".md")
+                before = copy.deepcopy(meta)
 
                 def replace(match, cid=cid):
                     href = match.group(1)
@@ -929,6 +983,8 @@ class Store:
                     target = okf.target_id(cid + ".md", source["resource"])
                     if target == concept_id or (cid == concept_id and target):
                         source["resource"] = "/" + (new_id if target == concept_id else target) + ".md"
+                # Rewritten links do not change what a page says: a verification still holds.
+                okf.relinked(before, body, meta, changed)
                 md = okf.render(meta, changed)
                 if cid == concept_id:
                     pages[new_id], bases[new_id] = md, None
@@ -946,7 +1002,9 @@ class Store:
         include_inactive=False,
         cursor=None,
         include_sources=True,
+        verification=None,
     ):
+        check_verification_filter(verification)
         with self.lock(project_id):
             self.project(project_id)
             paginate([], cursor, limit)
@@ -964,12 +1022,16 @@ class Store:
             if tag:
                 clauses.append("EXISTS (SELECT 1 FROM json_each(pages.metadata, '$.tags') WHERE value=?)")
                 params.append(tag)
+            if verification:
+                clauses.append("coalesce(pages.verification,'unverified')=?")
+                params.append(verification)
             if not include_inactive:
                 clauses.append(
                     "coalesce(json_extract(pages.metadata, '$.status'),'stable') NOT IN ('draft','deprecated')"
                 )
             sql = (
-                """SELECT pages.project,pages.id,pages.revision,pages.metadata,search.rowid AS search_rowid,
+                """SELECT pages.project,pages.id,pages.revision,pages.metadata,pages.verification,
+                search.rowid AS search_rowid,
                 bm25(search,0,0,8,5,1) AS rank
                 FROM search JOIN pages ON pages.rowid=search.rowid
                 WHERE """
