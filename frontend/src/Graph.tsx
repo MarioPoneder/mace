@@ -244,6 +244,8 @@ export function Graph({
   onOpenPage,
   onOpenHealth,
   version,
+  scope = "project",
+  onScope,
 }: {
   prefix: string;
   projectName?: string;
@@ -252,8 +254,10 @@ export function Graph({
   onOpenPage: (cid: string, projectId?: string) => void;
   onOpenHealth?: () => void;
   version?: unknown;
+  // Kept in the address by the app, so a reload reopens the same graph.
+  scope?: "project" | "workspace";
+  onScope: (scope: "project" | "workspace") => void;
 }) {
-  const [scope, setScope] = useState<"project" | "workspace">("project");
   const load = connected && scope === "workspace" ? loadWorkspace : undefined;
   const colorBy = load ? "project" : "folder";
   const title = load ? "Workspace graph" : "Graph";
@@ -912,7 +916,7 @@ export function Graph({
                 <button
                   key={k}
                   aria-pressed={scope === k}
-                  onClick={() => setScope(k)}
+                  onClick={() => onScope(k)}
                 >
                   {label}
                 </button>

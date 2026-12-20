@@ -509,6 +509,9 @@ function App() {
     "captured",
   );
   const [review, setReview] = useState<any | null>(null);
+  const [graphScope, setGraphScope] = useState<"project" | "workspace">(
+    "project",
+  );
   const [diagnostics, setDiagnostics] = useState<any[]>([]);
   const [settings, setSettings] = useState<any | null>(null);
   const [apiKey, setApiKey] = useState("");
@@ -693,6 +696,28 @@ function App() {
   }
   // Opens what an address names: on startup, and when the back or forward button changes it.
   async function openRoute(route: Route, list = projects) {
+    await openRouteView(route, list);
+    // What the address adds to the screen: the open review and the graph's scope.
+    setGraphScope(route.graphScope === "workspace" ? "workspace" : "project");
+    if (route.jobId && route.projectId) {
+      if (review?.job_id !== route.jobId)
+        try {
+          setReview(
+            await api(
+              "/projects/" +
+                route.projectId +
+                "/jobs/" +
+                route.jobId +
+                "/review",
+            ),
+          );
+        } catch {
+          setReview(null);
+          setNotice("That review is no longer waiting.");
+        }
+    } else setReview(null);
+  }
+  async function openRouteView(route: Route, list = projects) {
     if (!route.projectId) {
       setEditing(false);
       setView(route.view);
@@ -720,28 +745,61 @@ function App() {
     else setView(route.view);
   }
   const routed = useRef(false);
+  // An open review shows over any screen; its address is the review's, so a reload reopens it.
   const currentHash = formatRoute({
-    view,
+    view: review && project ? "reviews" : view,
     projectId: project?.id,
     pageId: creating ? undefined : page?.concept_id,
+    jobId: review && project ? review.job_id : undefined,
+    graphScope: graphScope === "workspace" ? "workspace" : undefined,
   });
+  // While the app opens an address, its in-between screens replace that history entry
+  // instead of adding their own, so Back returns to where the owner was.
+  const following = useRef(false);
+  // An address the owner went to while an action ran: opened once the action ends.
+  const pendingHash = useRef<string | null>(null);
+  async function follow(hash: string) {
+    following.current = true;
+    try {
+      await run(() => openRoute(parseRoute(hash)));
+    } finally {
+      setTimeout(() => {
+        following.current = false;
+      }, 0);
+    }
+  }
   useEffect(() => {
-    // Each screen, project, or page the user opens becomes a browser history entry.
-    if (routed.current && location.hash !== currentHash)
-      history.pushState(null, "", currentHash);
+    // Each screen, project, page, or review the user opens becomes a browser history entry.
+    if (!routed.current || pendingHash.current || location.hash === currentHash)
+      return;
+    if (following.current) history.replaceState(null, "", currentHash);
+    else history.pushState(null, "", currentHash);
   }, [currentHash]);
   useEffect(() => {
     function changed() {
       if (location.hash === currentHash) return;
-      if (busy || !canLeave()) {
+      if (busy) {
+        // Not lost: opened when the running action ends.
+        pendingHash.current = location.hash;
+        return;
+      }
+      if (!canLeave()) {
         history.pushState(null, "", currentHash);
         return;
       }
-      void run(() => openRoute(parseRoute(location.hash)));
+      void follow(location.hash);
     }
     window.addEventListener("hashchange", changed);
     return () => window.removeEventListener("hashchange", changed);
   });
+  useEffect(() => {
+    const hash = pendingHash.current;
+    if (busy || !hash) return;
+    pendingHash.current = null;
+    if (hash === location.hash && hash !== currentHash) void follow(hash);
+    else if (location.hash !== currentHash)
+      history.replaceState(null, "", currentHash);
+  }, [busy]);
   useEffect(() => {
     api("/session")
       .then((d) => {
@@ -762,9 +820,13 @@ function App() {
         const list = await refreshProjects();
         setLimits(await api("/limits"));
         if (!routed.current) {
+          following.current = true;
           try {
             await openRoute(parseRoute(location.hash), list);
           } finally {
+            setTimeout(() => {
+              following.current = false;
+            }, 0);
             routed.current = true;
             if (!location.hash) history.replaceState(null, "", "#/projects");
           }
@@ -2865,6 +2927,8 @@ function App() {
             projectName={project.name}
             version={activity?.version}
             connected={!!project.connected}
+            scope={graphScope}
+            onScope={setGraphScope}
             onOpenPage={(cid, pid) =>
               pid && pid !== project.id ? openCross(pid, cid) : openLinked(cid)
             }

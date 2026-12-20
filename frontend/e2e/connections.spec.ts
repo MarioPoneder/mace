@@ -100,6 +100,12 @@ test("connect two projects, accept a connection, and resolve a conflict", async 
   await expect(
     page.getByRole("heading", { name: "Workspace graph" }),
   ).toBeVisible();
+  // The address keeps the workspace graph across a reload.
+  await expect(page).toHaveURL(/\/graph\/workspace$/);
+  await page.reload();
+  await expect(
+    page.getByRole("heading", { name: "Workspace graph" }),
+  ).toBeVisible();
   await expect(page.locator(".graph-legend")).toContainText("Other project");
   await expect(page.locator(".graph-legend")).toContainText("Fleet Ops");
 

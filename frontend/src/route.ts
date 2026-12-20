@@ -15,6 +15,10 @@ export type Route = {
   view: RouteView;
   projectId?: string;
   pageId?: string;
+  // An open review: #/projects/<id>/reviews/<job>.
+  jobId?: string;
+  // The graph across connected projects: #/projects/<id>/graph/workspace.
+  graphScope?: "workspace";
 };
 
 const projectViews: Record<string, RouteView> = {
@@ -53,6 +57,9 @@ export function parseRoute(hash: string): Route {
     const route: Route = { view, projectId: parts[1] };
     const pageId = parts.slice(3).join("/");
     if (view === "wiki" && pageId) route.pageId = pageId;
+    if (view === "reviews" && parts[3]) route.jobId = parts[3];
+    if (view === "graph" && parts[3] === "workspace")
+      route.graphScope = "workspace";
     return route;
   }
   return { view: "projects" };
@@ -64,6 +71,10 @@ export function formatRoute(route: Route): string {
     let hash = "#/projects/" + encodeURIComponent(route.projectId) + "/" + path;
     if (route.view === "wiki" && route.pageId)
       hash += "/" + route.pageId.split("/").map(encodeURIComponent).join("/");
+    if (route.view === "reviews" && route.jobId)
+      hash += "/" + encodeURIComponent(route.jobId);
+    if (route.view === "graph" && route.graphScope === "workspace")
+      hash += "/workspace";
     return hash;
   }
   if (route.view === "settings" || route.view === "vault")

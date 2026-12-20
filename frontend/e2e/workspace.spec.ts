@@ -1642,6 +1642,18 @@ test("a page folded into another shows in the review as deleted", async ({
   });
   await expect(gone).toContainText("Only duplicate says this.");
   await expect(gone.locator(".removed").first()).toContainText("−");
+
+  // The open review is in the address: a reload reopens it, and Back closes it.
+  await expect(page).toHaveURL(/\/reviews\/[0-9a-f-]+$/);
+  await page.reload();
+  await expect(
+    page.getByRole("heading", { name: "Review proposed changes" }),
+  ).toBeVisible();
+  await page.goBack();
+  await expect(
+    page.getByRole("heading", { name: "Review proposed changes" }),
+  ).toHaveCount(0);
+  await expect(page).toHaveURL(/\/reviews$/);
 });
 
 test("finding evidence proposes citations for review and lists what nothing backs", async ({
