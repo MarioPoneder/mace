@@ -5,6 +5,7 @@ import os
 
 import uvicorn
 from test_ingestion import FakeProvider
+from workspace_fakes import WorkspaceProvider
 
 import mace.jobs
 from mace.api import create_app
@@ -20,9 +21,13 @@ class BrowserProvider(FakeProvider):
     It finds no duplicates, and a folder reorganised in one call needs no change, so those runs finish
     cleanly. Each part of a folder reorganised in parts revises its first page, so the parts end in review.
     Finding evidence backs every paragraph that has a passage with that passage's opening words.
+    Find connections runs answer like the Python tests' WorkspaceProvider.
     """
 
     async def structured(self, content, instructions, schema):
+        if schema.__name__ in ("ConnectionJudgments", "ConflictReport"):
+            # Same titles are one topic; pages naming different "Rate:" figures conflict.
+            return await WorkspaceProvider().structured(content, instructions, schema)
         if schema.__name__ == "PageClusters":
             return {"clusters": []}, {"total_tokens": 5}
         if schema.__name__ == "EvidenceFindings":

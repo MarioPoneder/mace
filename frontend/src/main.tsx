@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { formatRoute, parseRoute, type Route } from "./route";
-import Markdown from "react-markdown";
+import Markdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
   ArrowUpRight,
@@ -23,6 +23,7 @@ import {
   History,
   Layers3,
   Link2,
+  Network,
   LockKeyhole,
   FolderInput,
   LockKeyholeOpen,
@@ -52,6 +53,13 @@ import { WikiHealth, topicFolder } from "./WikiHealth";
 import { usePageEvidence } from "./FindEvidence";
 import { Reviews } from "./Reviews";
 import {
+  ConnectionReviews,
+  ConnectionsHealth,
+  OtherProjects,
+} from "./Connections";
+// The graph and its drawing libraries load only when the Graph view opens.
+const Graph = React.lazy(() => import("./Graph"));
+import {
   ActivityStatus,
   NotificationBell,
   useActivity,
@@ -75,6 +83,7 @@ type Project = {
   name: string;
   description: string;
   archived: boolean;
+  connected?: boolean;
   page_count: number;
   source_count: number;
   updated_at: string;
@@ -100,10 +109,24 @@ type Page = {
   support?: "supported" | "partial" | "unsupported";
   uncited_blocks?: number;
   uncited?: Uncited[];
+  cross_links?: CrossLink[];
 };
+// A mace:// link to a page of another project, as the server resolved it.
+type CrossLink = {
+  href: string;
+  state: "linked" | "outside" | "unknown";
+  project_id?: string;
+  project_name?: string;
+  concept_id?: string;
+  title?: string;
+};
+// Markdown links keep mace:// so that links to other projects can be resolved.
+const keepMaceLinks = (url: string) =>
+  url.startsWith("mace://") ? url : defaultUrlTransform(url);
 type View =
   | "projects"
   | "wiki"
+  | "graph"
   | "ingest"
   | "sources"
   | "health"
@@ -202,11 +225,15 @@ function Reader({
   prefix,
   onOpenPage,
   highlight = [],
+  crossLinks = [],
+  onOpenCross,
 }: {
   markdown: string;
   cid: string;
   prefix: string;
   onOpenPage: (cid: string) => void;
+  crossLinks?: CrossLink[];
+  onOpenCross?: (projectId: string, cid: string) => void;
   // Lines of the rendered body whose blocks are marked as lacking evidence.
   highlight?: [number, number][];
 }) {
@@ -244,6 +271,7 @@ function Reader({
       <Markdown
         remarkPlugins={[remarkGfm]}
         skipHtml
+        urlTransform={keepMaceLinks}
         components={{
           ...blocks,
           img: ({ src, alt }) => (
@@ -258,6 +286,35 @@ function Reader({
           ),
           a: ({ href, children, ...props }) => {
             if (!href) return <span>{children}</span>;
+            if (href.startsWith("mace://")) {
+              const link = crossLinks.find((l) => l.href === href);
+              if (link?.state === "linked" && onOpenCross)
+                return (
+                  <a
+                    href={href}
+                    className="cross-link"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      onOpenCross(link.project_id!, link.concept_id!);
+                    }}
+                  >
+                    {children}
+                    <span className="project-chip">{link.project_name}</span>
+                  </a>
+                );
+              return (
+                <span className="cross-link outside">
+                  {children}{" "}
+                  <small>
+                    (
+                    {link?.state === "unknown"
+                      ? "outside this bundle"
+                      : "outside this project"}
+                    )
+                  </small>
+                </span>
+              );
+            }
             if (href.startsWith("#"))
               return (
                 <a href={href} {...props}>
@@ -593,6 +650,17 @@ function App() {
   }
   function openLinked(cid: string) {
     if (canLeave()) void run(() => loadPage(cid));
+  }
+  // A page of another project, from a mace:// link, a connection, or the workspace graph.
+  function openCross(projectId: string, cid: string) {
+    if (projectId === project?.id) return openLinked(cid);
+    const target = projects.find((p) => p.id === projectId);
+    if (!target) {
+      setNotice("That project is no longer available.");
+      return;
+    }
+    if (canLeave())
+      void run(() => openProject(target, { view: "wiki", pageId: cid }));
   }
   async function selectProject(p: Project) {
     if (canLeave()) await openProject(p);
@@ -1245,46 +1313,48 @@ function App() {
             },
           ]}
         />
-        {(["wiki", "reviews", "ingest", "sources", "health"] as View[]).map(
-          (v, i) => (
-            <button
-              key={v}
-              disabled={!project || busy}
-              className={"nav-item " + (view === v ? "active" : "")}
-              onClick={() => {
-                if (v === "health") setHealthFocus(null);
-                navigate(v);
-              }}
-            >
-              {
-                [
-                  <BookOpen size={18} />,
-                  <Inbox size={18} />,
-                  <Upload size={18} />,
-                  <Database size={18} />,
-                  <HeartPulse size={18} />,
-                ][i]
-              }
-              {
-                [
-                  "Knowledge wiki",
-                  "Reviews",
-                  "Add knowledge",
-                  "Source library",
-                  "Wiki health",
-                ][i]
-              }
-              {v === "reviews" && projectReviews > 0 && (
-                <span
-                  className="nav-count pending"
-                  aria-label={projectReviews + " proposals waiting for review"}
-                >
-                  {projectReviews}
-                </span>
-              )}
-            </button>
-          ),
-        )}
+        {(
+          ["wiki", "graph", "reviews", "ingest", "sources", "health"] as View[]
+        ).map((v, i) => (
+          <button
+            key={v}
+            disabled={!project || busy}
+            className={"nav-item " + (view === v ? "active" : "")}
+            onClick={() => {
+              if (v === "health") setHealthFocus(null);
+              navigate(v);
+            }}
+          >
+            {
+              [
+                <BookOpen size={18} />,
+                <Network size={18} />,
+                <Inbox size={18} />,
+                <Upload size={18} />,
+                <Database size={18} />,
+                <HeartPulse size={18} />,
+              ][i]
+            }
+            {
+              [
+                "Knowledge wiki",
+                "Graph",
+                "Reviews",
+                "Add knowledge",
+                "Source library",
+                "Wiki health",
+              ][i]
+            }
+            {v === "reviews" && projectReviews > 0 && (
+              <span
+                className="nav-count pending"
+                aria-label={projectReviews + " proposals waiting for review"}
+              >
+                {projectReviews}
+              </span>
+            )}
+          </button>
+        ))}
         <button
           className={"nav-item " + (view === "vault" ? "active" : "")}
           disabled={busy}
@@ -2100,12 +2170,22 @@ function App() {
                       cid={page.concept_id}
                       prefix={prefix}
                       onOpenPage={openLinked}
+                      crossLinks={page.cross_links}
+                      onOpenCross={openCross}
                       highlight={
                         showUncited && page.uncited?.length
                           ? bodyRanges(page.markdown, page.uncited)
                           : []
                       }
                     />
+                    {!page.read_only && (
+                      <OtherProjects
+                        projectId={project.id}
+                        conceptId={page.concept_id}
+                        version={page.revision}
+                        onOpenCross={openCross}
+                      />
+                    )}
                     {page.read_only && (
                       <p className="readonly-note">
                         <LockKeyhole size={14} />
@@ -2742,6 +2822,41 @@ function App() {
             onOpenPage={openLinked}
           />
         )}
+        {view === "reviews" && project && (
+          <ConnectionReviews
+            projectId={project.id}
+            readOnly={project.archived}
+            version={activity?.version}
+            onOpenCross={openCross}
+            onChanged={setNotice}
+            onError={setError}
+          />
+        )}
+        {view === "graph" && project && (
+          <React.Suspense
+            fallback={
+              <section className="content">
+                <p className="muted">Loading the graph…</p>
+              </section>
+            }
+          >
+            <Graph
+              key={project.id}
+              prefix={prefix}
+              version={activity?.version}
+              connected={!!project.connected}
+              onOpenPage={(cid, pid) =>
+                pid && pid !== project.id
+                  ? openCross(pid, cid)
+                  : openLinked(cid)
+              }
+              onOpenHealth={() => {
+                setHealthFocus(null);
+                navigate("health");
+              }}
+            />
+          </React.Suspense>
+        )}
         {view === "health" && project && (
           <WikiHealth
             prefix={prefix}
@@ -2767,7 +2882,21 @@ function App() {
             }
             onAddSource={() => navigate("ingest")}
             onChanged={() => refreshProject()}
-          />
+          >
+            <ConnectionsHealth
+              project={project}
+              readOnly={project.archived}
+              version={activity?.version}
+              onProject={(p) => {
+                setProject({ ...project, ...p });
+                setProjects(
+                  projects.map((q) => (q.id === p.id ? { ...q, ...p } : q)),
+                );
+              }}
+              onOpenReviews={() => navigate("reviews")}
+              onError={setError}
+            />
+          </WikiHealth>
         )}
         {view === "settings" && (
           <section className="content settings-content">
