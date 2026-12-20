@@ -214,6 +214,7 @@ export function Combobox({
                       (i === active ? " active" : "") +
                       (o.value === value ? " selected" : "")
                     }
+                    title={o.label}
                     onMouseEnter={() => setActive(i)}
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => choose(i)}

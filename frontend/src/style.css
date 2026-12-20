@@ -3893,3 +3893,27 @@ tr.diff-del td {
 .pinned-index.active {
   border-color: var(--text);
 }
+
+/* In the sidebar the list keeps the picker's width; a long project name shortens
+   with an ellipsis (the full name is in its tooltip) instead of widening the list. */
+.project-switcher .combobox-panel {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+.project-switcher .combobox-text > span,
+.project-switcher .combobox-value > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.project-switcher .combobox-value {
+  min-width: 0;
+  overflow: hidden;
+}
+.combobox-trigger > svg {
+  flex: none;
+}
+.pinned-index {
+  justify-content: flex-start;
+}
