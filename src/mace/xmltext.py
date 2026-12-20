@@ -84,23 +84,52 @@ def xml_text(data):
 
     from .errors import MaceError
 
+    warnings = []
     try:
         root = ElementTree.fromstring(data)
+    except ParseError as exc:
+        # Filings often declare UTF-8 but carry Windows-1252 bytes, such as curly apostrophes.
+        # Read those bytes as Windows-1252 rather than refuse the whole document.
+        repaired = _recode(data)
+        if repaired is None:
+            raise MaceError("EXTRACTION_FAILED", f"This XML is not well-formed: {_where(exc)}.") from None
+        try:
+            root = ElementTree.fromstring(repaired)
+        except DefusedXmlException:
+            raise MaceError(
+                "UNSUPPORTED_FORMAT",
+                "This XML declares entities or external references, which MACE refuses to expand.",
+            ) from None
+        except ParseError:
+            raise MaceError("EXTRACTION_FAILED", f"This XML is not well-formed: {_where(exc)}.") from None
+        warnings.append("The file declares one text encoding but uses another; it was read as Windows-1252.")
     except DefusedXmlException:
         raise MaceError(
             "UNSUPPORTED_FORMAT",
             "This XML declares entities or external references, which MACE refuses to expand.",
         ) from None
-    except ParseError as exc:
-        raise MaceError("EXTRACTION_FAILED", f"This XML is not well-formed ({exc}).") from None
     if root.tag == XBRLI + "xbrl":
         # ElementTree keeps namespaces but not their prefixes; concept IDs read as prefix:name.
         prefixes = {
             uri.decode("utf-8", "replace"): prefix.decode("utf-8", "replace")
             for prefix, uri in re.findall(rb'xmlns:([\w.\-]+)\s*=\s*["\']([^"\']+)["\']', data[:65536])
         }
-        return xbrl_text(root, prefixes)
-    return outline(root)
+        return xbrl_text(root, prefixes), warnings
+    return outline(root), warnings
+
+
+def _recode(data):
+    """The document as UTF-8 when its bytes are not valid in the encoding it declares, else None."""
+    match = re.match(rb'\s*<\?xml[^>]*encoding\s*=\s*["\']([\w.\-]+)["\']', data.lstrip(b"\xef\xbb\xbf"))
+    declared = match.group(1).decode("ascii", "replace") if match else "utf-8"
+    try:
+        data.decode(declared)
+        return None  # The bytes match their declaration: the error is in the markup itself.
+    except (UnicodeDecodeError, LookupError):
+        pass
+    text = data.decode("cp1252", errors="replace")
+    text = re.sub(r'(<\?xml[^>]*encoding\s*=\s*["\'])[\w.\-]+(["\'])', r"\1utf-8\2", text, count=1)
+    return text.encode("utf-8")
 
 
 def outline(root):
@@ -147,7 +176,10 @@ def _dimensions(ctx):
                     value = squash(" ".join(member.itertext()))
                     dims.append(f"{words(member.get('dimension', ''))}: {value}")
                 else:
-                    dims.append(f"{words(member.tag)}: {squash(' '.join(member.itertext()))}")
+                    value = squash(" ".join(member.itertext()))
+                    if re.fullmatch(r"[\w.\-]+:[\w.\-]+", value):
+                        value = words(value)
+                    dims.append(f"{words(member.tag)}: {value}")
     return dims
 
 
@@ -233,3 +265,10 @@ def xbrl_text(root, prefixes=None):
     if not groups and not texts:
         out.append("The filing reports no values.")
     return "\n".join(out).strip()
+
+
+def _where(exc):
+    """`invalid token at line 133, column 460` from the parser's message."""
+    text = str(exc)
+    text = re.sub(r"^not well-formed \((.*)\)", r"\1", text)
+    return re.sub(r": line (\d+), column (\d+)$", r" at line \1, column \2", text)

@@ -86,7 +86,24 @@ async def test_html_is_not_mistaken_for_xml_and_bad_xml_says_why():
     assert err.value.code == "UNSUPPORTED_FORMAT"
     with pytest.raises(MaceError) as err:
         await extract(b"<a><b></a>", "broken.xml")
-    assert "not well-formed" in str(err.value)
+    assert "This XML is not well-formed: mismatched tag at line 1" in str(err.value)
     with pytest.raises(MaceError) as err:
         await extract(b'<!DOCTYPE x [<!ENTITY e "boom">]><x>&e;</x>', "entities.xbrl")
     assert "refuses to expand" in str(err.value)
+
+
+async def test_filing_that_declares_utf8_but_uses_windows_1252_is_read_with_a_warning():
+    # As Infocamere filings do: a UTF-8 declaration, then a curly apostrophe saved as one byte.
+    data = (
+        b'<?xml version="1.0" encoding="UTF-8"?>'
+        b'<xbrl xmlns="http://www.xbrl.org/2003/instance" xmlns:itcc-ci="http://www.infocamere.it/itnn/fr/itcc/ci/2018-11-04">'
+        b'<context id="c"><entity><identifier scheme="s">1</identifier></entity>'
+        b"<period><instant>2024-12-31</instant></period>"
+        b"<scenario><itcc-ci:scen>itcc-ci:depositato</itcc-ci:scen></scenario></context>"
+        b'<itcc-ci:DichiarazioneConformita contextRef="c">dell\x92art. 2086 c.c.</itcc-ci:DichiarazioneConformita>'
+        b"</xbrl>"
+    )
+    result = await extract(data, "Bilancio.xbrl")
+    assert "dell\u2019art. 2086 c.c." in result["text"]
+    assert "## at 2024-12-31 \u2014 Scen: Depositato" in result["text"]
+    assert any("read as Windows-1252" in w for w in result["warnings"])

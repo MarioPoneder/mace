@@ -166,7 +166,7 @@ Use real evidence and replace the example reference. `create_page` takes `projec
 | Excel | `.xlsx`; sheet rows; formulas retained as text, never evaluated; one million cells per sheet maximum |
 | CSV | `.csv`; rows and cells |
 | JSON | `.json`; validates and keeps the structure as formatted JSON |
-| XML | `.xml` and any XML vocabulary (`.xbrl`, `.rss`, `.atom`, `.gpx`, `.kml`, `.svg`, `.xsd`, `.xliff`, …), also under an unknown name when its type ends in `+xml` or its content opens like XML. XBRL filings read as tables of reported values grouped by period and dimensions (item, value, unit, concept ID), with text blocks such as the notes as prose; other XML reads as an outline of elements, attributes and text. The declared encoding is honoured; entity declarations and external references are refused |
+| XML | `.xml` and any XML vocabulary (`.xbrl`, `.rss`, `.atom`, `.gpx`, `.kml`, `.svg`, `.xsd`, `.xliff`, …), also under an unknown name when its type ends in `+xml` or its content opens like XML. XBRL filings read as tables of reported values grouped by period and dimensions (item, value, unit, concept ID), with text blocks such as the notes as prose; other XML reads as an outline of elements, attributes and text. The declared encoding is honoured; a file whose bytes don't match it (common in Infocamere filings, which declare UTF-8 but carry Windows-1252 apostrophes) is read as Windows-1252 with a warning on the job; entity declarations and external references are refused |
 | XHTML | `.xhtml`; read as HTML |
 | EPUB | `.epub`; chapters in reading order |
 | Images | `.png`, `.jpg`, `.jpeg`, `.tif`, `.tiff`; Tesseract OCR, including multipage TIFF |
