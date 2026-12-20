@@ -299,7 +299,20 @@ test("stale browser draft stays intact and protected ingestion opens review", as
     exact: true,
   });
   await expect(acceptButton).toBeDisabled();
+  const again = page.waitForResponse((r) => r.url().endsWith("/retry"));
   await page.getByRole("button", { name: "Synthesize again" }).click();
+  expect((await again).ok()).toBe(true);
+  // The new proposal is written in the background: wait for it before opening it.
+  await expect
+    .poll(
+      async () =>
+        (
+          await (await page.request.get(`/api/projects/${pid}/jobs`)).json()
+        ).items.some((j: any) => j.state === "needs_review"),
+      { timeout: 30000 },
+    )
+    .toBe(true);
+  await page.reload();
 
   await reviewButton.click({ timeout: 20000 });
   await expect(
@@ -815,10 +828,11 @@ test("pages are grouped by topic folder and search explains its results", async 
   await page.reload();
   const pages = page.getByRole("navigation", { name: "Pages" });
 
-  // Each topic folder is a group with a count; its generated index is its overview.
+  // Each topic folder is a group with a count of its pages; its generated index is not one of them.
   const ops = pages.getByRole("button", { name: /^Ops/ });
   await expect(ops).toHaveAttribute("aria-expanded", "true");
-  await expect(ops).toContainText("4");
+  await expect(ops).toContainText("3");
+  await expect(pages.getByRole("link", { name: /^Ops$/ })).toHaveCount(0);
   await expect(pages.getByRole("button", { name: /Invoices/ })).toBeVisible();
   await expect(pages.locator(".page-link.inactive")).toContainText(
     "Old runbook",

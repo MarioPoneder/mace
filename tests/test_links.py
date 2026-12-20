@@ -150,7 +150,8 @@ store.close()
 """
     assert completes(code, 30, str(tmp_path / "data"), FRONT)
     store = Store(tmp_path / "data")
-    assert store.projects()["items"][0]["page_count"] == 3
+    # The page itself; the generated index and log are not counted as pages.
+    assert store.projects()["items"][0]["page_count"] == 1
     store.close()
 
 
