@@ -16,13 +16,20 @@ test("dropping a file on the drop zone highlights it and queues the file", async
   const project = await (
     await page.request.post("/api/projects", {
       headers,
-      data: { name: "Drop" },
+      data: { name: "Drop target project" },
     })
   ).json();
-  await page.goto("/#/projects/" + project.id + "/add");
+  expect(project.id).toBeTruthy();
+  // Open it the way a person does: from the project list, then Add knowledge.
   await page.reload();
+  await page
+    .getByRole("heading", { name: "Drop target project", exact: true })
+    .click({ timeout: 30000 });
+  await page
+    .getByRole("button", { name: "Add knowledge", exact: true })
+    .click({ timeout: 30000 });
   const zone = page.locator(".dropzone .drop-target");
-  await zone.waitFor();
+  await zone.waitFor({ timeout: 30000 });
   const dt = await page.evaluateHandle(() => {
     const d = new DataTransfer();
     d.items.add(
