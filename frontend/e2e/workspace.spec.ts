@@ -534,10 +534,15 @@ test("OAuth pairs locally, asks for consent, and creates a revocable connection"
   await expect(
     page.getByText("Browser OAuth agent", { exact: true }),
   ).toBeVisible();
-  await expect(page.getByLabel("Access level")).toHaveAttribute(
-    "data-value",
-    "read",
-  );
+  // Reading only, until the owner ticks more; the client asked for no vault access.
+  await expect(page.getByLabel("Add sources")).not.toBeChecked();
+  await expect(page.getByLabel("Propose page changes")).not.toBeChecked();
+  await expect(page.getByLabel("Request vault access")).toHaveCount(0);
+  await expect(
+    page.getByText("Client name supplied by the agent — unverified", {
+      exact: false,
+    }),
+  ).toBeVisible();
   // The owner limits the connection to one project. No selection cannot be approved.
   const session = await (await page.request.get("/api/session")).json();
   const scoped = await page.request.post("/api/projects", {
@@ -564,7 +569,8 @@ test("OAuth pairs locally, asks for consent, and creates a revocable connection"
       () => document.documentElement.scrollWidth <= innerWidth,
     ),
   ).toBe(true);
-  await choose(page, "Access level", "Read and write");
+  await page.getByLabel("Add sources").check();
+  await page.getByLabel("Propose page changes").check();
   await page.route("**/oauth-test-callback?*", (route) =>
     route.fulfill({ contentType: "text/plain", body: "Connected" }),
   );
@@ -593,7 +599,9 @@ test("OAuth pairs locally, asks for consent, and creates a revocable connection"
   const connection = page
     .locator(".client")
     .filter({ hasText: "Browser OAuth agent" });
-  await expect(connection).toContainText("OAuth · Read and write");
+  await expect(connection).toContainText(
+    "OAuth · Read, add sources, propose page changes",
+  );
   await expect(connection).toContainText("Only OAuth scope project");
   const listProjects = () =>
     page.request.post("/mcp", {
@@ -615,7 +623,7 @@ test("OAuth pairs locally, asks for consent, and creates a revocable connection"
     );
   expect(await names()).toEqual(["OAuth scope project"]);
   await connection
-    .getByRole("button", { name: "Change projects for Browser OAuth agent" })
+    .getByRole("button", { name: "Change access for Browser OAuth agent" })
     .click();
   await choose(
     connection,
@@ -623,7 +631,7 @@ test("OAuth pairs locally, asks for consent, and creates a revocable connection"
     "All projects, including new ones",
   );
   await connection
-    .getByRole("button", { name: "Save projects", exact: true })
+    .getByRole("button", { name: "Save access", exact: true })
     .click();
   await expect(connection).toContainText("All projects");
   expect((await names()).length).toBeGreaterThan(1);

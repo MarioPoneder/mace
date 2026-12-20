@@ -1,3 +1,4 @@
+import type { ConnectionInfo } from "./AgentAccess";
 import { api } from "./api";
 import {
   addDocument,
@@ -19,6 +20,8 @@ export type AccessRequest = {
   vault_id?: string;
   vault_name?: string;
   unknown_vault_name?: string;
+  // The connection as Settings shows it; absent in responses from older services.
+  connection?: ConnectionInfo;
   import_preview?: {
     filename: string;
     title: string;
