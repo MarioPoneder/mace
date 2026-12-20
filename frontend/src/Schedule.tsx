@@ -112,15 +112,27 @@ export function runSummary(r: Run): string {
   const parts = [`${n} ${n === 1 ? "project" : "projects"} reorganised`];
   if (r.counts.skipped) parts.push(`${r.counts.skipped} skipped`);
   if (r.counts.failed) parts.push(`${r.counts.failed} failed`);
-  if (r.connections)
-    parts.push(
-      r.connections.outcome === "started"
-        ? "connections checked"
-        : r.connections.outcome === "skipped"
-          ? "connections unchanged"
-          : "connections failed",
-    );
+  if (r.connections) parts.push(connectionsText(r.connections));
   return parts.join(", ");
+}
+
+// What the scheduled connection check did, and for a skip, why.
+export function connectionsText(c: {
+  outcome: string;
+  reason?: string;
+}): string {
+  if (c.outcome === "started") return "connections checked";
+  if (c.outcome === "failed") return "connection check failed";
+  switch (c.reason) {
+    case "too_few_projects":
+      return "connections not checked: fewer than two projects have Connect with other projects turned on (Wiki health)";
+    case "unchanged":
+      return "connections not checked: no connected project changed since the last check";
+    case "unavailable":
+      return "connections not checked: not available";
+    default:
+      return "connections not checked";
+  }
 }
 
 const pick = (s: ScheduleState): ScheduleConfig => ({
