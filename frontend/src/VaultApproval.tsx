@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Combobox } from "./Combobox";
 import { api } from "./api";
 import { sendVaultDecision, type Approval } from "./vault-access";
 import {
@@ -299,27 +300,25 @@ export function VaultApproval({ requestId }: { requestId: string }) {
         )}
         {pending && (
           <>
-            <label>
-              Vault
-              <select
-                aria-label="Vault"
+            <div className="field">
+              <span className="field-label">Vault</span>
+              <Combobox
+                label="Vault"
+                className="input-sized"
                 value={vaultId}
+                placeholder="Choose a vault"
+                searchPlaceholder="Find a vault…"
                 disabled={busy || !!request.vault_id}
-                onChange={(e) => {
-                  lock();
-                  setVaultId(e.target.value);
-                }}
-              >
-                <option value="">Choose a vault</option>
-                {vaults
+                options={vaults
                   .filter((v) => !request.vault_id || v.id === request.vault_id)
-                  .map((v) => (
-                    <option key={v.id} value={v.id}>
-                      {v.name}
-                    </option>
-                  ))}
-              </select>
-            </label>
+                  .map((v) => ({ value: v.id, label: v.name }))}
+                onChange={(v) => {
+                  if (v === vaultId) return;
+                  lock();
+                  setVaultId(v);
+                }}
+              />
+            </div>
             {!vaults.length && (
               <p>
                 Create a vault in the workspace before approving this request.
@@ -406,22 +405,22 @@ export function VaultApproval({ requestId }: { requestId: string }) {
                   </>
                 ) : (
                   <>
-                    <label>
-                      Document to share
-                      <select
-                        aria-label="Document to share"
+                    <div className="field">
+                      <span className="field-label">Document to share</span>
+                      <Combobox
+                        label="Document to share"
+                        className="input-sized"
                         value={selected}
-                        onChange={(e) => setSelected(e.target.value)}
+                        placeholder="Choose a document"
+                        searchPlaceholder="Find a document…"
                         disabled={busy}
-                      >
-                        <option value="">Choose a document</option>
-                        {entries.map((e) => (
-                          <option key={e.id} value={e.id}>
-                            {e.title}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+                        options={entries.map((e) => ({
+                          value: e.id,
+                          label: e.title,
+                        }))}
+                        onChange={setSelected}
+                      />
+                    </div>
                     {entries.length === 0 && (
                       <p>No documents are stored in this vault.</p>
                     )}

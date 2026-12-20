@@ -531,24 +531,31 @@ small,
 .project-card {
   border: 1px solid var(--line);
   background: var(--surface);
-  border-radius: 10px;
+  border-radius: var(--radius-card);
   overflow: hidden;
   transition:
-    box-shadow 0.15s,
+    border-color 0.15s,
     transform 0.15s;
 }
 .project-card:hover {
   transform: translateY(-2px);
-  box-shadow: none;
+  border-color: var(--line-strong);
 }
+/* Content starts at the top; counts and footer sit at the bottom so cards in a row line up. */
 .project-open {
   border: 0;
+  border-radius: 0;
   background: transparent;
   text-align: left;
   width: 100%;
   height: 100%;
-  display: block;
-  padding: 23px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 0;
+  padding: 24px;
+  font-weight: 400;
 }
 .project-open:hover {
   background: var(--surface);
@@ -556,46 +563,56 @@ small,
 .card-top {
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  align-items: flex-start;
   color: var(--faint);
-  margin-bottom: 23px;
+  margin-bottom: 18px;
 }
 .folder-icon {
   background: var(--inset);
   border: 1px solid var(--line);
-  width: 43px;
-  height: 43px;
+  width: 36px;
+  height: 36px;
   display: grid;
   place-items: center;
   color: var(--muted);
   border-radius: 10px;
 }
 .project-card h2 {
-  font-size: 18px;
-  margin-bottom: 9px;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.3;
+  margin-bottom: 8px;
+  overflow-wrap: anywhere;
 }
-.project-card p {
-  min-height: 43px;
-  font-size: 12px;
+.project-card .card-description {
+  font-size: 14px;
+  line-height: 1.5;
   font-weight: 400;
+  color: var(--muted);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
 }
 .card-counts {
   display: flex;
-  gap: 20px;
-  font-size: 11px;
+  gap: 18px;
+  font-size: 12px;
   color: var(--muted);
-  margin: 23px 0 18px;
+  margin: auto 0 0;
+  padding: 20px 0 14px;
 }
 .card-counts span {
   display: flex;
-  gap: 5px;
+  gap: 6px;
   align-items: center;
 }
 .project-card footer {
   border-top: 1px solid var(--line);
-  padding-top: 15px;
+  padding-top: 14px;
   color: var(--faint);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 400;
 }
 .principles {
@@ -1105,20 +1122,30 @@ code {
 .vault {
   max-width: 1060px;
 }
-.vault-switcher {
-  display: flex;
-  gap: 12px;
-  align-items: flex-end;
-  padding-bottom: 0;
+/* The vault switcher sits in the page heading, beside Lock vault. */
+.vault .page-heading {
   flex-wrap: wrap;
 }
-.vault-switcher label {
-  min-width: 180px;
-  max-width: 100%;
-  flex: 1;
+.vault-heading-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
 }
-.vault-switcher select {
-  width: 100%;
+.vault-switcher {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.vault-switcher .combobox {
+  width: 280px;
+}
+.vault-switcher .combobox-trigger {
+  min-height: 40px;
+}
+.vault-switcher > button {
+  white-space: nowrap;
 }
 .vault form {
   display: grid;
@@ -1793,6 +1820,16 @@ code {
   }
 }
 @media (max-width: 780px) {
+  .vault-heading-actions,
+  .vault-switcher {
+    width: 100%;
+    justify-content: flex-start;
+  }
+  .vault-switcher .combobox {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+  }
   .sidebar {
     position: static;
     width: 100%;
@@ -2046,6 +2083,15 @@ code {
 }
 
 /* Combobox: a button that opens a searchable list. */
+/* Sized like the text inputs it sits beside in a form row. */
+.combobox.input-sized .combobox-trigger {
+  min-height: 0;
+  border-radius: 6px;
+  border-color: var(--line);
+  padding: 9px 11px;
+  font-weight: 400;
+  line-height: normal;
+}
 .combobox {
   position: relative;
   width: 100%;

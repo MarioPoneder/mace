@@ -1023,18 +1023,22 @@ function App() {
                 Return to
                 <code className="endpoint">{oauthRequest.redirect_uri}</code>
               </label>
-              <label>
-                Access level
-                <select
+              <div className="field">
+                <span className="field-label">Access level</span>
+                <Combobox
+                  label="Access level"
+                  className="input-sized"
                   value={oauthWritable ? "write" : "read"}
-                  onChange={(e) => setOauthWritable(e.target.value === "write")}
-                >
-                  <option value="read">Read-only</option>
-                  {oauthRequest.requested_scopes.includes("mace:write") && (
-                    <option value="write">Read and write</option>
-                  )}
-                </select>
-              </label>
+                  searchable={false}
+                  options={[
+                    { value: "read", label: "Read-only" },
+                    ...(oauthRequest.requested_scopes.includes("mace:write")
+                      ? [{ value: "write", label: "Read and write" }]
+                      : []),
+                  ]}
+                  onChange={(v) => setOauthWritable(v === "write")}
+                />
+              </div>
               <ProjectScope
                 label="Project access"
                 projects={projects}
@@ -1452,26 +1456,30 @@ function App() {
                     >
                       <div className="card-top">
                         <span className="folder-icon">
-                          <Folder size={22} />
+                          <Folder size={18} />
                         </span>
-                        <ArrowUpRight size={20} />
+                        <ArrowUpRight size={18} />
                       </div>
                       <h2>
                         {p.name}{" "}
                         {p.archived && <span className="pill">Archived</span>}
                       </h2>
-                      <p>
+                      <p
+                        className="card-description"
+                        title={p.description || undefined}
+                      >
                         {p.description ||
                           "A shared knowledge base for this project."}
                       </p>
                       <div className="card-counts">
                         <span>
                           <FileText size={14} />
-                          {p.page_count} pages
+                          {p.page_count} {p.page_count === 1 ? "page" : "pages"}
                         </span>
                         <span>
                           <Database size={14} />
-                          {p.source_count} sources
+                          {p.source_count}{" "}
+                          {p.source_count === 1 ? "source" : "sources"}
                         </span>
                       </div>
                       <footer>Updated {fmtDate(p.updated_at)}</footer>
@@ -2952,16 +2960,20 @@ function App() {
                       maxLength={100}
                     />
                   </label>
-                  <label>
-                    Capability
-                    <select
+                  <div className="field">
+                    <span className="field-label">Capability</span>
+                    <Combobox
+                      label="Capability"
+                      className="input-sized"
                       value={writable ? "write" : "read"}
-                      onChange={(e) => setWritable(e.target.value === "write")}
-                    >
-                      <option value="read">Read-only</option>
-                      <option value="write">Read and write</option>
-                    </select>
-                  </label>
+                      searchable={false}
+                      options={[
+                        { value: "read", label: "Read-only" },
+                        { value: "write", label: "Read and write" },
+                      ]}
+                      onChange={(v) => setWritable(v === "write")}
+                    />
+                  </div>
                 </div>
                 <ProjectScope
                   label="Project access"

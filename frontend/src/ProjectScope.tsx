@@ -1,3 +1,5 @@
+import { Combobox } from "./Combobox";
+
 type ScopeProject = { id: string; name: string; archived: boolean };
 
 export function scopeSummary(
@@ -27,18 +29,23 @@ export function ProjectScope({
 }) {
   return (
     <div className="project-scope">
-      <label>
-        {label}
-        <select
+      <div className="field">
+        <span className="field-label">{label}</span>
+        <Combobox
+          label={label}
+          className="input-sized"
           value={value ? "selected" : "all"}
-          onChange={(e) => onChange(e.target.value === "all" ? null : [])}
-        >
-          <option value="all">All projects, including new ones</option>
-          <option value="selected" disabled={!projects.length}>
-            Selected projects only
-          </option>
-        </select>
-      </label>
+          searchable={false}
+          options={[
+            { value: "all", label: "All projects, including new ones" },
+            // Only offered once there is a project to pick.
+            ...(projects.length
+              ? [{ value: "selected", label: "Selected projects only" }]
+              : []),
+          ]}
+          onChange={(v) => onChange(v === "all" ? null : value || [])}
+        />
+      </div>
       {value && (
         <fieldset>
           <legend>Projects this agent can use</legend>
