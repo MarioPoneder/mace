@@ -5,6 +5,7 @@ import contextlib
 import json
 import logging
 import mimetypes
+import os
 import re
 import threading
 import uuid
@@ -867,11 +868,15 @@ class Jobs:
 
     def _discard_proposal(self, job, keep_parts=False):
         """Remove a job's saved reply; for a folder improved in parts, every part's too unless kept."""
-        stage = self.store.project_dir(job["project_id"]) / "staging" / job["id"]
+        staging = os.path.realpath(self.store.project_dir(job["project_id"]) / "staging")
+        stage = Path(staging) / job["id"]
         (stage / "proposal.json").unlink(missing_ok=True)
         if not keep_parts:
             for k in range(1, len(job.get("part_pages") or []) + 1):
-                (stage / f"part-{k}.json").unlink(missing_ok=True)
+                # Only ever a file inside this project's staging folder.
+                part = os.path.realpath(stage / f"part-{k}.json")
+                if part.startswith(staging + os.sep) and os.path.exists(part):
+                    os.unlink(part)
         job.pop("proposal", None)
 
     def request_changes(self, project_id, job_id, note):
