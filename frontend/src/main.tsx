@@ -23,6 +23,8 @@ import {
   Layers3,
   Link2,
   LockKeyhole,
+  FolderInput,
+  LockKeyholeOpen,
   Plus,
   RefreshCw,
   Search,
@@ -41,6 +43,7 @@ import { ProjectScope, scopeSummary } from "./ProjectScope";
 import { Vault } from "./Vault";
 import { VaultApproval } from "./VaultApproval";
 import { Combobox } from "./Combobox";
+import { MoreMenu } from "./MoreMenu";
 import { isWikiPage, PageList, SUPPORT_LABEL, supportHint } from "./PageList";
 import { Review } from "./Review";
 import { WikiHealth, topicFolder } from "./WikiHealth";
@@ -1046,18 +1049,22 @@ function App() {
                 Return to
                 <code className="endpoint">{oauthRequest.redirect_uri}</code>
               </label>
-              <label>
-                Access level
-                <select
+              <div className="field">
+                <span className="field-label">Access level</span>
+                <Combobox
+                  label="Access level"
+                  className="input-sized"
                   value={oauthWritable ? "write" : "read"}
-                  onChange={(e) => setOauthWritable(e.target.value === "write")}
-                >
-                  <option value="read">Read-only</option>
-                  {oauthRequest.requested_scopes.includes("mace:write") && (
-                    <option value="write">Read and write</option>
-                  )}
-                </select>
-              </label>
+                  searchable={false}
+                  options={[
+                    { value: "read", label: "Read-only" },
+                    ...(oauthRequest.requested_scopes.includes("mace:write")
+                      ? [{ value: "write", label: "Read and write" }]
+                      : []),
+                  ]}
+                  onChange={(v) => setOauthWritable(v === "write")}
+                />
+              </div>
               <ProjectScope
                 label="Project access"
                 projects={projects}
@@ -1492,26 +1499,30 @@ function App() {
                     >
                       <div className="card-top">
                         <span className="folder-icon">
-                          <Folder size={22} />
+                          <Folder size={18} />
                         </span>
-                        <ArrowUpRight size={20} />
+                        <ArrowUpRight size={18} />
                       </div>
                       <h2>
                         {p.name}{" "}
                         {p.archived && <span className="pill">Archived</span>}
                       </h2>
-                      <p>
+                      <p
+                        className="card-description"
+                        title={p.description || undefined}
+                      >
                         {p.description ||
                           "A shared knowledge base for this project."}
                       </p>
                       <div className="card-counts">
                         <span>
                           <FileText size={14} />
-                          {p.page_count} pages
+                          {p.page_count} {p.page_count === 1 ? "page" : "pages"}
                         </span>
                         <span>
                           <Database size={14} />
-                          {p.source_count} sources
+                          {p.source_count}{" "}
+                          {p.source_count === 1 ? "source" : "sources"}
                         </span>
                       </div>
                       <footer>Updated {fmtDate(p.updated_at)}</footer>
@@ -1756,9 +1767,12 @@ function App() {
               ) : page ? (
                 <>
                   <div className="document-toolbar">
-                    <div className="breadcrumb">
-                      <FileText size={15} />
-                      {page.concept_id}.md
+                    <div
+                      className="breadcrumb page-path"
+                      title={page.concept_id + ".md"}
+                    >
+                      <FileText size={15} aria-hidden="true" />
+                      <span>{page.concept_id}.md</span>
                     </div>
                     <div className="actions">
                       {!page.read_only && (
@@ -1769,32 +1783,8 @@ function App() {
                           >
                             <History size={15} /> History
                           </button>
-                          {page.concept_id.startsWith("concepts/") &&
-                            page.sources?.length > 0 && (
-                              <button
-                                disabled={busy || project.archived}
-                                title="Rewrite this page from all the sources it cites, in one model call. Other pages are left alone."
-                                onClick={() =>
-                                  void run(async () => {
-                                    await api(
-                                      prefix + "/pages/refresh",
-                                      "POST",
-                                      {
-                                        concept_id: page.concept_id,
-                                      },
-                                    );
-                                    setJobs(await allItems(prefix + "/jobs"));
-                                    setNotice(
-                                      "Refreshing this page from its sources. You'll see the result in Ingestion activity.",
-                                    );
-                                  })
-                                }
-                              >
-                                <RefreshCw size={15} /> Refresh from sources
-                              </button>
-                            )}
-                          {page.verification !== "verified" ||
-                          page.verification_asserted ? (
+                          {(page.verification !== "verified" ||
+                            page.verification_asserted) && (
                             <button
                               disabled={busy || project.archived}
                               title="Confirm that you checked this version of the page"
@@ -1817,35 +1807,7 @@ function App() {
                             >
                               <ShieldCheck size={15} /> Mark as verified
                             </button>
-                          ) : null}
-                          <button
-                            disabled={busy || project.archived}
-                            onClick={() =>
-                              void run(async () => {
-                                setPage(
-                                  await api(prefix + "/protection", "POST", {
-                                    concept_id: page.concept_id,
-                                    expected_revision: page.revision,
-                                    protected: !page.protected,
-                                  }),
-                                );
-                                await refreshProject();
-                              })
-                            }
-                          >
-                            {page.protected
-                              ? "Allow automatic edits"
-                              : "Protect page"}
-                          </button>
-                          <button
-                            disabled={busy || project.archived}
-                            onClick={() => {
-                              setName(page.concept_id);
-                              setModal("move");
-                            }}
-                          >
-                            Move
-                          </button>
+                          )}
                           <button
                             className="primary"
                             disabled={busy || project.archived}
@@ -1859,6 +1821,82 @@ function App() {
                           >
                             Edit page
                           </button>
+                          <MoreMenu
+                            label="More page actions"
+                            disabled={busy || project.archived}
+                            items={[
+                              ...(page.concept_id.startsWith("concepts/") &&
+                              page.sources?.length > 0
+                                ? [
+                                    {
+                                      label: "Refresh from sources",
+                                      icon: (
+                                        <RefreshCw
+                                          size={15}
+                                          aria-hidden="true"
+                                        />
+                                      ),
+                                      hint: "Rewrite this page from all the sources it cites, in one model call. Other pages are left alone.",
+                                      run: () =>
+                                        void run(async () => {
+                                          await api(
+                                            prefix + "/pages/refresh",
+                                            "POST",
+                                            { concept_id: page.concept_id },
+                                          );
+                                          setJobs(
+                                            await allItems(prefix + "/jobs"),
+                                          );
+                                          setNotice(
+                                            "Refreshing this page from its sources. You'll see the result in Ingestion activity.",
+                                          );
+                                        }),
+                                    },
+                                  ]
+                                : []),
+                              {
+                                label: page.protected
+                                  ? "Allow automatic edits"
+                                  : "Protect page",
+                                icon: page.protected ? (
+                                  <LockKeyholeOpen
+                                    size={15}
+                                    aria-hidden="true"
+                                  />
+                                ) : (
+                                  <LockKeyhole size={15} aria-hidden="true" />
+                                ),
+                                hint: page.protected
+                                  ? "Let synthesis update this page without waiting for your review"
+                                  : "Make every automatic change to this page wait for your review",
+                                run: () =>
+                                  void run(async () => {
+                                    setPage(
+                                      await api(
+                                        prefix + "/protection",
+                                        "POST",
+                                        {
+                                          concept_id: page.concept_id,
+                                          expected_revision: page.revision,
+                                          protected: !page.protected,
+                                        },
+                                      ),
+                                    );
+                                    await refreshProject();
+                                  }),
+                              },
+                              {
+                                label: "Move or rename",
+                                icon: (
+                                  <FolderInput size={15} aria-hidden="true" />
+                                ),
+                                run: () => {
+                                  setName(page.concept_id);
+                                  setModal("move");
+                                },
+                              },
+                            ]}
+                          />
                         </>
                       )}
                     </div>
@@ -3032,16 +3070,20 @@ function App() {
                       maxLength={100}
                     />
                   </label>
-                  <label>
-                    Capability
-                    <select
+                  <div className="field">
+                    <span className="field-label">Capability</span>
+                    <Combobox
+                      label="Capability"
+                      className="input-sized"
                       value={writable ? "write" : "read"}
-                      onChange={(e) => setWritable(e.target.value === "write")}
-                    >
-                      <option value="read">Read-only</option>
-                      <option value="write">Read and write</option>
-                    </select>
-                  </label>
+                      searchable={false}
+                      options={[
+                        { value: "read", label: "Read-only" },
+                        { value: "write", label: "Read and write" },
+                      ]}
+                      onChange={(v) => setWritable(v === "write")}
+                    />
+                  </div>
                 </div>
                 <ProjectScope
                   label="Project access"

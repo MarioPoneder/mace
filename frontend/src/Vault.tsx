@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { ShieldCheck } from "lucide-react";
+import { Combobox } from "./Combobox";
 import { api, ApiError } from "./api";
 import {
   sendVaultDecision,
@@ -71,41 +73,40 @@ export function Vault() {
       </section>
     );
   const name = vaults.find((v) => v.id === selected)?.name || "";
+  const switcher = (
+    <div className="vault-switcher">
+      <Combobox
+        label="Vault"
+        value={selected}
+        searchPlaceholder="Find a vault…"
+        options={[
+          { value: "", label: "Create a new vault" },
+          ...vaults.map((v) => ({ value: v.id, label: v.name })),
+        ]}
+        onChange={(v) => {
+          if (v === selected) return;
+          setSelected(v);
+          setEditorKey((k) => k + 1);
+        }}
+      />
+      <button
+        disabled={vaults.length >= 32}
+        onClick={() => {
+          setSelected("");
+          setEditorKey((k) => k + 1);
+        }}
+      >
+        New vault
+      </button>
+    </div>
+  );
   return (
     <>
-      <div className="content vault-switcher">
-        <label>
-          Vault
-          <select
-            aria-label="Vault"
-            value={selected}
-            onChange={(e) => {
-              setSelected(e.target.value);
-              setEditorKey((k) => k + 1);
-            }}
-          >
-            <option value="">Create a new vault</option>
-            {vaults.map((v) => (
-              <option key={v.id} value={v.id}>
-                {v.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <button
-          disabled={vaults.length >= 32}
-          onClick={() => {
-            setSelected("");
-            setEditorKey((k) => k + 1);
-          }}
-        >
-          New vault
-        </button>
-      </div>
       <VaultEditor
         key={editorKey}
         vaultId={selected || null}
         name={name}
+        switcher={switcher}
         onCreated={(v) => {
           setVaults((items) => [...(items || []), v]);
           setSelected(v.id);
@@ -126,12 +127,14 @@ export function Vault() {
 function VaultEditor({
   vaultId,
   name,
+  switcher,
   onCreated,
   onChanged,
   onDeleted,
 }: {
   vaultId: string | null;
   name: string;
+  switcher: React.ReactNode;
   onCreated: (v: NamedVault) => void;
   onChanged: () => void;
   onDeleted: () => void;
@@ -532,13 +535,19 @@ function VaultEditor({
           <h1>{name || "New vault"}</h1>
           <p>Encrypted documents, unlocked only in this browser.</p>
         </div>
-        {entries && <button onClick={lock}>Lock vault</button>}
+        <div className="vault-heading-actions">
+          {switcher}
+          {entries && <button onClick={lock}>Lock vault</button>}
+        </div>
       </div>
-      <p className="muted">
-        Locks after five minutes without activity, when this tab is hidden, or
-        when you leave Vault. Downloads and information shared with agents leave
-        vault protection.
-      </p>
+      <div className="privacy-note">
+        <ShieldCheck size={18} />
+        <span>
+          Locks after five minutes without activity, when this tab is hidden, or
+          when you leave Vault. Downloads and information shared with agents
+          leave vault protection.
+        </span>
+      </div>
       {error && (
         <div className="banner error" role="alert">
           {error}
@@ -1155,26 +1164,23 @@ function VaultEditor({
                     </p>
                     {entries ? (
                       <>
-                        <label>
-                          Document to share
-                          <select
-                            aria-label="Document to share"
+                        <div className="field">
+                          <span className="field-label">Document to share</span>
+                          <Combobox
+                            label="Document to share"
+                            className="input-sized"
                             value={selected[request.id] || ""}
-                            onChange={(e) =>
-                              setSelected({
-                                ...selected,
-                                [request.id]: e.target.value,
-                              })
+                            placeholder="Choose a document"
+                            searchPlaceholder="Find a document…"
+                            options={entries.map((entry) => ({
+                              value: entry.id,
+                              label: entry.title,
+                            }))}
+                            onChange={(v) =>
+                              setSelected({ ...selected, [request.id]: v })
                             }
-                          >
-                            <option value="">Choose a document</option>
-                            {entries.map((entry) => (
-                              <option value={entry.id} key={entry.id}>
-                                {entry.title}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
+                          />
+                        </div>
                         {entry && request.mode === "fields" && (
                           <dl>
                             {request.fields.map((f) => (

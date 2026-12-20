@@ -513,7 +513,10 @@ test("OAuth pairs locally, asks for consent, and creates a revocable connection"
   await expect(
     page.getByText("Browser OAuth agent", { exact: true }),
   ).toBeVisible();
-  await expect(page.getByLabel("Access level")).toHaveValue("read");
+  await expect(page.getByLabel("Access level")).toHaveAttribute(
+    "data-value",
+    "read",
+  );
   // The owner limits the connection to one project. No selection cannot be approved.
   const session = await (await page.request.get("/api/session")).json();
   const scoped = await page.request.post("/api/projects", {
@@ -522,8 +525,11 @@ test("OAuth pairs locally, asks for consent, and creates a revocable connection"
   });
   expect(scoped.status()).toBe(200);
   await page.reload();
-  await expect(page.getByLabel("Project access")).toHaveValue("all");
-  await page.getByLabel("Project access").selectOption("selected");
+  await expect(page.getByLabel("Project access")).toHaveAttribute(
+    "data-value",
+    "all",
+  );
+  await choose(page, "Project access", "Selected projects only");
   await expect(
     page.getByRole("button", { name: "Allow access", exact: true }),
   ).toBeDisabled();
@@ -538,7 +544,7 @@ test("OAuth pairs locally, asks for consent, and creates a revocable connection"
       () => document.documentElement.scrollWidth <= innerWidth,
     ),
   ).toBe(true);
-  await page.getByLabel("Access level").selectOption("write");
+  await choose(page, "Access level", "Read and write");
   await page.route("**/oauth-test-callback?*", (route) =>
     route.fulfill({ contentType: "text/plain", body: "Connected" }),
   );
@@ -591,9 +597,11 @@ test("OAuth pairs locally, asks for consent, and creates a revocable connection"
   await connection
     .getByRole("button", { name: "Change projects for Browser OAuth agent" })
     .click();
-  await connection
-    .getByLabel("Project access for Browser OAuth agent")
-    .selectOption("all");
+  await choose(
+    connection,
+    "Project access for Browser OAuth agent",
+    "All projects, including new ones",
+  );
   await connection
     .getByRole("button", { name: "Save projects", exact: true })
     .click();
@@ -1476,5 +1484,10 @@ test("restructuring estimates each folder before it starts", async ({
   await estimate.getByRole("button", { name: "Start", exact: true }).click();
   await expect(page.getByRole("list", { name: "Project runs" })).toContainText(
     "Reorganise · Ops",
+  );
+  // The run finishes: the test model proposes no change.
+  await expect(page.getByRole("list", { name: "Project runs" })).toContainText(
+    "Finished",
+    { timeout: 20000 },
   );
 });

@@ -3,6 +3,15 @@ import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pairContext } from "./pairing";
 
+// Custom dropdowns: the trigger button carries the chosen value in data-value.
+async function choose(page: any, label: string, option: string | RegExp) {
+  await page.getByLabel(label, { exact: true }).click();
+  await page
+    .getByRole("listbox", { name: label })
+    .getByRole("option", { name: option })
+    .click();
+}
+
 test("vault encrypts locally, recovers backups, and discloses only approved information", async ({
   page,
 }) => {
@@ -34,7 +43,9 @@ test("vault encrypts locally, recovers backups, and discloses only approved info
   const recovery = (await page.locator(".vault-secret").textContent())!;
   expect(Buffer.from(recovery, "base64").length).toBe(32);
   await page.getByRole("button", { name: "I saved the recovery key" }).click();
-  const vaultId = await page.getByLabel("Vault", { exact: true }).inputValue();
+  const vaultId = (await page
+    .getByLabel("Vault", { exact: true })
+    .getAttribute("data-value"))!;
   const vaultPath = "/api/vaults/" + vaultId;
   await page
     .getByLabel("Extract fields with the configured model", { exact: true })
@@ -163,9 +174,7 @@ test("vault encrypts locally, recovers backups, and discloses only approved info
     fields: ["__proto__"],
   });
   await expect(page.getByLabel("Document to share")).toBeVisible();
-  await page
-    .getByLabel("Document to share")
-    .selectOption({ label: "Private passport" });
+  await choose(page, "Document to share", "Private passport");
   await expect(
     page.getByText("Field unavailable", { exact: true }),
   ).toBeVisible();
@@ -201,9 +210,7 @@ test("vault encrypts locally, recovers backups, and discloses only approved info
       )
     ).isError,
   ).toBe(true);
-  await page
-    .getByLabel("Document to share")
-    .selectOption({ label: "Private passport" });
+  await choose(page, "Document to share", "Private passport");
   await page
     .getByRole("button", { name: "Share requested fields once" })
     .click();
@@ -223,9 +230,7 @@ test("vault encrypts locally, recovers backups, and discloses only approved info
     mode: "document",
   });
   await expect(page.getByLabel("Document to share")).toBeVisible();
-  await page
-    .getByLabel("Document to share")
-    .selectOption({ label: "Private passport" });
+  await choose(page, "Document to share", "Private passport");
   await page
     .getByRole("button", { name: "Share entire document once" })
     .click();
@@ -259,9 +264,7 @@ test("vault encrypts locally, recovers backups, and discloses only approved info
     20 * 1024 * 1024,
   );
   await expect(page.getByLabel("Document to share")).toBeVisible();
-  await page
-    .getByLabel("Document to share")
-    .selectOption({ label: "Large scan" });
+  await choose(page, "Document to share", "Large scan");
   await page
     .getByRole("button", { name: "Share entire document once" })
     .click();
@@ -313,9 +316,7 @@ test("vault encrypts locally, recovers backups, and discloses only approved info
     mode: "document",
   });
   await expect(page.getByLabel("Document to share")).toBeVisible();
-  await page
-    .getByLabel("Document to share")
-    .selectOption({ label: "Private passport" });
+  await choose(page, "Document to share", "Private passport");
   await page
     .getByRole("button", { name: "Share entire document once" })
     .click();
@@ -547,9 +548,7 @@ test("vault encrypts locally, recovers backups, and discloses only approved info
       })
     ).structuredContent.status,
   ).toBe("pending");
-  await approvalPage
-    .getByLabel("Document to share")
-    .selectOption({ label: "Private passport" });
+  await choose(approvalPage, "Document to share", "Private passport");
   await expect(approvalPage.getByText(number, { exact: true })).toBeVisible();
   await expect(approvalPage.getByText("Jane Doe", { exact: true })).toHaveCount(
     0,
@@ -631,9 +630,7 @@ test("vault encrypts locally, recovers backups, and discloses only approved info
     .getByRole("button", { name: "Unlock vault", exact: true })
     .click();
   await expect(approvalPage.getByLabel("Document to share")).toBeVisible();
-  await approvalPage
-    .getByLabel("Document to share")
-    .selectOption({ label: "Private passport" });
+  await choose(approvalPage, "Document to share", "Private passport");
   await approvalPage
     .getByRole("button", { name: "Share entire document once" })
     .click();
@@ -696,7 +693,9 @@ test("named vaults isolate passphrases, review model fields, and accept agent im
     await page
       .getByRole("button", { name: "I saved the recovery key" })
       .click();
-    return await page.getByLabel("Vault", { exact: true }).inputValue();
+    return (await page
+      .getByLabel("Vault", { exact: true })
+      .getAttribute("data-value"))!;
   }
   const travel = await create("Travel", travelPassword);
   await page.getByLabel("Document file", { exact: true }).setInputFiles({
@@ -731,7 +730,7 @@ test("named vaults isolate passphrases, review model fields, and accept agent im
     page.getByRole("heading", { name: "Travel passport", exact: true }),
   ).toBeVisible();
   const certificates = await create("Certificates", workPassword);
-  await page.getByLabel("Vault", { exact: true }).selectOption(travel);
+  await choose(page, "Vault", "Travel");
   await expect(
     page.getByRole("heading", { name: "Travel passport", exact: true }),
   ).toHaveCount(0);
@@ -768,7 +767,7 @@ test("named vaults isolate passphrases, review model fields, and accept agent im
   await expect(
     page.getByRole("heading", { name: "manual.txt", exact: true }),
   ).toBeVisible();
-  await page.getByLabel("Vault", { exact: true }).selectOption(certificates);
+  await choose(page, "Vault", "Certificates");
   const csrf = (await (await page.request.get("/api/session")).json()).csrf;
   const headers = { Origin: origin, "X-Mace-CSRF": csrf };
   const agent = await (
@@ -822,7 +821,8 @@ test("named vaults isolate passphrases, review model fields, and accept agent im
   await expect(
     approval.getByRole("heading", { name: "Approve document import?" }),
   ).toBeVisible();
-  await expect(approval.getByLabel("Vault", { exact: true })).toHaveValue(
+  await expect(approval.getByLabel("Vault", { exact: true })).toHaveAttribute(
+    "data-value",
     certificates,
   );
   await expect(approval.getByLabel("Vault", { exact: true })).toBeDisabled();
@@ -874,9 +874,7 @@ test("named vaults isolate passphrases, review model fields, and accept agent im
   await approval
     .getByRole("button", { name: "Unlock vault", exact: true })
     .click();
-  await approval
-    .getByLabel("Document to share", { exact: true })
-    .selectOption({ label: "Professional certificate" });
+  await choose(approval, "Document to share", "Professional certificate");
   await expect(
     approval.getByText("CERT-CORRECTED-09", { exact: true }),
   ).toBeVisible();
