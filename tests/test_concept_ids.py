@@ -5,6 +5,7 @@ cannot hold must be refused before the journal commit point: a failure after it 
 project unavailable, and a journal that never replays stops every later start.
 """
 
+import errno
 import io
 import json
 import os
@@ -153,8 +154,13 @@ def test_scan_ignores_folders_named_like_pages_and_names_that_are_not_utf8(tmp_p
     concepts = root / "projects" / project / "wiki/concepts"
     (concepts / "folder.md").mkdir(parents=True)
     (concepts / "folder.md/inside.md").write_text(PAGE.format(title="Inside"))
-    with open(os.fsencode(concepts) + b"/caf\xe9.md", "wb") as file:
-        file.write(PAGE.format(title="Latin-1 name").encode())
+    try:
+        with open(os.fsencode(concepts) + b"/caf\xe9.md", "wb") as file:
+            file.write(PAGE.format(title="Latin-1 name").encode())
+    except OSError as error:
+        # APFS and other Unicode file systems refuse such a name, so it cannot occur there.
+        if error.errno != errno.EILSEQ:
+            raise
     assert store.rescan(project)["items"] == []
     store.write_page(project, "concepts/next", PAGE.format(title="Next"), None, create=True)
     assert [p["concept_id"] for p in store.pages(project)["items"] if p["title"] == "Inside"] == [
