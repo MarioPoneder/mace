@@ -1,8 +1,11 @@
 {
   "name": "mace",
   "description": "Connects Claude Code to your MACE knowledge base: look things up before answering, add knowledge as sources, propose page edits for the owner's review",
-  "version": "0.3.3",
-  "author": { "name": "Mostly Harmless", "url": "https://mhl42.ai" },
+  "version": "0.3.4",
+  "author": {
+    "name": "Mostly Harmless",
+    "url": "https://mhl42.ai"
+  },
   "repository": "https://github.com/mhl42/mace",
   "license": "MIT",
   "userConfig": {
