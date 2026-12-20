@@ -13,6 +13,7 @@ import {
   Clock3,
   Database,
   HeartPulse,
+  ListTree,
   Inbox,
   Download,
   Package,
@@ -701,8 +702,19 @@ function App() {
       window.removeEventListener("drop", block);
     };
   }, []);
-  const projectReviews =
-    waiting?.reviews.filter((r) => r.project_id === project?.id).length ?? 0;
+  // Proposals waiting for review, per project: badges on the cards, the picker and the nav.
+  const reviewsByProject: Record<string, number> = {};
+  for (const r of waiting?.reviews || [])
+    reviewsByProject[r.project_id] = (reviewsByProject[r.project_id] || 0) + 1;
+  const projectReviews = (project && reviewsByProject[project.id]) || 0;
+  const otherReviews = Object.entries(reviewsByProject)
+    .filter(([id]) => id !== project?.id)
+    .reduce((n, [, c]) => n + c, 0);
+  const allReviews = Object.values(reviewsByProject).reduce((a, b) => a + b, 0);
+  const reviewLabel = (n: number) =>
+    n === 1
+      ? "1 proposal waiting for review"
+      : n + " proposals waiting for review";
   const vaultPending = waiting?.counts.vault_requests ?? 0;
   // New waiting items get their own toast, so they never replace a result message.
   const [alert, setAlert] = useState("");
@@ -1167,6 +1179,14 @@ function App() {
           onClick={() => navigate("projects")}
         >
           <Folder size={18} /> All projects{" "}
+          {allReviews > 0 && (
+            <span
+              className="nav-dot"
+              role="img"
+              aria-label={reviewLabel(allReviews) + " across projects"}
+              title={reviewLabel(allReviews) + " across projects"}
+            />
+          )}
           <span className="nav-count">{projects.length}</span>
         </button>
         <div className="nav-heading">WORKSPACE</div>
@@ -1182,6 +1202,8 @@ function App() {
             value: p.id,
             label: p.name,
             description: p.archived ? "Archived" : undefined,
+            badge: reviewsByProject[p.id] || 0,
+            badgeLabel: reviewLabel(reviewsByProject[p.id] || 0),
             leading: (
               <span className="project-initial" aria-hidden="true">
                 {p.name.trim().charAt(0).toUpperCase() || "?"}
@@ -1192,6 +1214,16 @@ function App() {
             const p = projects.find((p) => p.id === id);
             if (p) void run(() => selectProject(p));
           }}
+          triggerExtra={
+            otherReviews > 0 ? (
+              <span
+                className="nav-dot"
+                role="img"
+                aria-label={reviewLabel(otherReviews) + " in other projects"}
+                title={reviewLabel(otherReviews) + " in other projects"}
+              />
+            ) : undefined
+          }
           actions={[
             {
               label: "All projects",
@@ -1505,7 +1537,17 @@ function App() {
                         <span className="folder-icon">
                           <Folder size={18} />
                         </span>
-                        <ArrowUpRight size={18} />
+                        {reviewsByProject[p.id] ? (
+                          <span
+                            className="card-pending"
+                            aria-label={reviewLabel(reviewsByProject[p.id])}
+                          >
+                            <Inbox size={14} aria-hidden="true" />
+                            {reviewsByProject[p.id]} to review
+                          </span>
+                        ) : (
+                          <ArrowUpRight size={18} />
+                        )}
                       </div>
                       <h2>
                         {p.name}{" "}
@@ -1624,6 +1666,26 @@ function App() {
                 {query.trim() ? "SEARCH RESULTS" : "PAGES"}{" "}
                 <span>{(results || visiblePages).length}</span>
               </p>
+              {/* The generated index is hidden from the tree with the other system pages,
+                  so it gets its own entry: the one map of the whole project. */}
+              {!results && pages.some((x) => x.concept_id === "index") && (
+                <button
+                  className={
+                    "pinned-index" +
+                    (!creating && page?.concept_id === "index" ? " active" : "")
+                  }
+                  aria-current={
+                    !creating && page?.concept_id === "index"
+                      ? "page"
+                      : undefined
+                  }
+                  onClick={() => {
+                    if (canLeave()) void run(() => loadPage("index"));
+                  }}
+                >
+                  <ListTree size={15} aria-hidden="true" /> Knowledge index
+                </button>
+              )}
               <PageList
                 key={project.id}
                 projectId={project.id}

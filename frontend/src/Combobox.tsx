@@ -8,6 +8,9 @@ export type Option = {
   meta?: string;
   group?: string;
   leading?: React.ReactNode;
+  // A count of things waiting, shown as a badge on the option.
+  badge?: number;
+  badgeLabel?: string;
 };
 
 export type Action = { label: string; icon?: React.ReactNode; run: () => void };
@@ -28,6 +31,7 @@ export function Combobox({
   trigger,
   className = "",
   emptyText = "Nothing matches.",
+  triggerExtra,
 }: {
   label: string;
   value: string;
@@ -38,6 +42,8 @@ export function Combobox({
   searchable?: boolean;
   actions?: Action[];
   disabled?: boolean;
+  // Shown on the closed button, after the value: e.g. a dot when another option waits.
+  triggerExtra?: React.ReactNode;
   trigger?: React.ReactNode;
   className?: string;
   emptyText?: string;
@@ -163,6 +169,7 @@ export function Combobox({
             <span>{selected?.label || value || placeholder}</span>
           </span>
         )}
+        {triggerExtra}
         <ChevronsUpDown size={15} strokeWidth={1.75} aria-hidden="true" />
       </button>
       {open && (
@@ -217,6 +224,14 @@ export function Combobox({
                       {o.description && <small>{o.description}</small>}
                     </span>
                     {o.meta && <span className="combobox-meta">{o.meta}</span>}
+                    {!!o.badge && (
+                      <span
+                        className="nav-count pending"
+                        aria-label={o.badgeLabel || o.badge + " waiting"}
+                      >
+                        {o.badge}
+                      </span>
+                    )}
                     {o.value === value && (
                       <Check size={15} strokeWidth={2} aria-hidden="true" />
                     )}

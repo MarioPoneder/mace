@@ -3836,3 +3836,60 @@ tr.diff-del td {
     max-width: none;
   }
 }
+
+/* Something waits for review: a dot beside a name, a count on a project card. */
+.nav-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--primary);
+  box-shadow: 0 0 0 2px var(--surface);
+}
+.nav-item .nav-dot {
+  margin-left: auto;
+}
+.nav-item .nav-dot + .nav-count {
+  margin-left: 8px;
+}
+.project-switcher .combobox-trigger .nav-dot {
+  margin-left: auto;
+  margin-right: 8px;
+}
+.combobox-option .nav-count.pending {
+  margin-left: auto;
+}
+.card-pending {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: var(--primary);
+  color: var(--on-primary);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.pinned-index {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  margin: 4px 0 8px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-input);
+  background: var(--surface);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+}
+.pinned-index:hover {
+  border-color: var(--line-strong);
+}
+.pinned-index.active {
+  border-color: var(--text);
+}
