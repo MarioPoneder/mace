@@ -436,7 +436,8 @@ def convert(data, suffix):
         check_zip(data)
     if suffix in XML_SUFFIXES:
         # The bytes, not decoded text: the XML declaration names the encoding.
-        text = xml_text(data)
+        text, xml_warnings = xml_text(data)
+        warnings.extend(xml_warnings)
     elif suffix in (".txt", ".md", ".csv", ".json"):
         text = data.decode("utf-8-sig")
         if suffix == ".json":
