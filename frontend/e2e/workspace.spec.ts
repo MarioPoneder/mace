@@ -791,10 +791,10 @@ test("pages are grouped by topic folder and search explains its results", async 
   await expect(pages.locator(".page-link.inactive")).toContainText(
     "Old runbook",
   );
-  // Sources and the log start collapsed.
+  // Sources and the log are not wiki pages: they live in the Source library.
   await expect(
     pages.getByRole("button", { name: /Sources & log/ }),
-  ).toHaveAttribute("aria-expanded", "false");
+  ).toHaveCount(0);
   // Folding a group is remembered across reloads.
   await ops.click();
   await expect(pages.getByRole("button", { name: /Alerts/ })).toHaveCount(0);
@@ -1188,4 +1188,276 @@ test("accepting a page in review can mark it verified", async ({ page }) => {
     )
   ).json();
   expect(saved.verification).toBe("verified");
+});
+
+// A project made through the API, opened on one of its screens.
+async function apiProject(page: any, name: string) {
+  await openWorkspace(page);
+  const session = await (await page.request.get("/api/session")).json();
+  const headers = {
+    Origin: "http://127.0.0.1:7821",
+    "X-Mace-CSRF": session.csrf,
+  };
+  const project = await (
+    await page.request.post("/api/projects", { headers, data: { name } })
+  ).json();
+  return { project, headers };
+}
+
+async function ingestText(page: any, id: string, headers: any, title: string) {
+  await page.request.post("/api/projects/" + id + "/ingest/text", {
+    headers,
+    data: {
+      title,
+      text: "Run staging before production. Check release notes.",
+      idempotency_key: crypto.randomUUID(),
+    },
+  });
+  await expect
+    .poll(
+      async () =>
+        (
+          await (await page.request.get("/api/projects/" + id + "/jobs")).json()
+        ).items.map((j: any) => j.state),
+      { timeout: 20000 },
+    )
+    .toEqual(["completed"]);
+}
+
+test("the intake panels read as a pair and one Improve dialog runs project work", async ({
+  page,
+}) => {
+  const { project, headers } = await apiProject(page, "Improve project");
+  await ingestText(page, project.id, headers, "Deployment guide");
+  await page.goto("/#/projects/" + project.id + "/add");
+  await page.reload();
+
+  // The two intake panels share their layout: primary buttons on one line.
+  await expect(
+    page.getByRole("heading", { name: "Drop in your documents" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Capture public URLs" }),
+  ).toBeVisible();
+  await expect(page.getByLabel("URLs, one per line")).toBeVisible();
+  const files = await page
+    .getByRole("button", { name: "Choose files" })
+    .boundingBox();
+  const urls = await page
+    .getByRole("button", { name: /Add URLs/ })
+    .boundingBox();
+  expect(Math.abs(files!.y - urls!.y)).toBeLessThan(2);
+  const [left, right] = await page
+    .locator(".intake-grid > .panel")
+    .evaluateAll((els: Element[]) =>
+      els.map((e) => e.getBoundingClientRect().height),
+    );
+  expect(Math.abs(left - right)).toBeLessThan(2);
+
+  // One entry point replaces the separate rerun and merge buttons.
+  await expect(
+    page.getByRole("button", { name: /Rerun synthesis/ }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: /Suggest merges/ }),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "Improve…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Improve this project" });
+  await expect(dialog).toBeVisible();
+  const rerun = dialog.getByRole("radio", { name: /Synthesize sources again/ });
+  await expect(rerun).toBeChecked();
+  await expect(rerun).toBeFocused();
+  await expect(dialog.getByLabel("All sources")).toBeChecked();
+
+  // Switching options shows each option's own choices.
+  await dialog.getByRole("radio", { name: /Merge duplicates/ }).check();
+  await expect(dialog.getByText("About 2 model calls")).toBeVisible();
+  await expect(dialog.getByLabel("All sources")).toHaveCount(0);
+  await dialog.getByRole("radio", { name: /Restructure and improve/ }).check();
+  await dialog.getByLabel("Selected folders").check();
+  await expect(dialog.getByRole("group", { name: "Folders" })).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: "Estimate cost" }),
+  ).toBeDisabled();
+  await expect(dialog.getByText("Choose at least one folder.")).toBeVisible();
+
+  // The model picker defaults to the model in Settings.
+  await dialog.getByRole("radio", { name: /Synthesize sources again/ }).check();
+  await expect(dialog.getByRole("button", { name: "Model" })).toContainText(
+    "Model in Settings",
+  );
+  await dialog.getByRole("button", { name: "Estimate cost" }).click();
+  const estimate = dialog.getByRole("status", { name: "Estimate" });
+  await expect(estimate).toContainText("1 source");
+  await expect(estimate).toContainText("model call");
+  await dialog.getByRole("button", { name: "Start", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+
+  // The run shows above the activity list, with its progress.
+  const runs = page.getByRole("list", { name: "Project runs" });
+  await expect(runs).toContainText("Synthesize all sources again");
+  await expect(runs).toContainText("published");
+  await expect(
+    runs.getByRole("progressbar", { name: /Synthesize all sources again/ }),
+  ).toBeVisible();
+
+  // Escape closes the dialog and focus returns to the button.
+  await page.getByRole("button", { name: "Improve…" }).click();
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Improve…" })).toBeFocused();
+});
+
+test("the wiki lists knowledge pages, not sources or the log", async ({
+  page,
+}) => {
+  const { project, headers } = await apiProject(page, "Evidence apart");
+  await ingestText(page, project.id, headers, "Deployment guide");
+  await page.goto("/#/projects/" + project.id + "/sources");
+  await page.reload();
+  await expect(
+    page.locator(".source-card").getByRole("heading", {
+      name: "Deployment guide",
+    }),
+  ).toBeVisible();
+
+  await page
+    .getByRole("button", { name: "Knowledge wiki", exact: true })
+    .click();
+  const nav = page.getByRole("navigation", { name: "Pages" });
+  await expect(nav.locator(".page-link").first()).toBeVisible();
+  for (const cid of await nav.locator(".page-link small").allTextContents()) {
+    expect(cid).not.toMatch(/^references\//);
+    expect(["index", "log"]).not.toContain(cid);
+  }
+  await expect(nav.getByText("Deployment guide", { exact: true })).toHaveCount(
+    0,
+  );
+  // Search leaves sources out too.
+  await page.getByLabel("Search knowledge").fill("release notes");
+  const results = page.getByRole("navigation", { name: "Search results" });
+  await expect(results).toBeVisible();
+  for (const cid of await results
+    .locator(".page-link")
+    .evaluateAll((els: Element[]) => els.map((e) => e.textContent || "")))
+    expect(cid).not.toContain("references/");
+
+  // The log stays reachable from Manage project.
+  await page.getByLabel("Search knowledge").fill("");
+  await page.getByRole("button", { name: "Manage project" }).first().click();
+  await page.getByRole("button", { name: "Activity log" }).click();
+  await expect(page).toHaveURL(/\/wiki\/log$/);
+});
+
+// needs feat/improve-backend: pages report their evidence (support, uncited).
+test("pages without supporting evidence are flagged, filtered and explained", async ({
+  page,
+}) => {
+  const { project, headers } = await apiProject(page, "Evidence flags");
+  await ingestText(page, project.id, headers, "Deployment guide");
+  await page.request.post("/api/projects/" + project.id + "/pages", {
+    headers,
+    data: {
+      concept_id: "concepts/ops/hunch",
+      markdown:
+        "---\ntype: Concept\ntitle: Hunch\n---\n\n# Hunch\n\nThe moon is made of cheese.\n\nNobody wrote this down anywhere.\n",
+    },
+  });
+  const items = (
+    await (
+      await page.request.get("/api/projects/" + project.id + "/pages")
+    ).json()
+  ).items;
+  const flagged = items.find(
+    (p: any) =>
+      !p.concept_id.startsWith("references/") &&
+      (p.support === "unsupported" || p.support === "partial"),
+  );
+  test.skip(!flagged, "needs feat/improve-backend");
+  const label =
+    flagged.support === "partial" ? "Partly supported" : "No evidence";
+
+  await page.goto("/#/projects/" + project.id + "/wiki");
+  await page.reload();
+  const nav = page.getByRole("navigation", { name: "Pages" });
+  const row = nav.locator(".page-link", { hasText: flagged.title });
+  await expect(row.locator(".evidence-badge")).toHaveText(label);
+  await expect(row.locator(".evidence-badge")).toHaveAttribute(
+    "title",
+    /no supporting source/,
+  );
+
+  // The Evidence filter keeps only pages with that support.
+  await choose(page, "Filter by evidence", label);
+  await expect(nav.locator(".page-link")).not.toHaveCount(0);
+  for (const badge of await nav
+    .locator(".page-link")
+    .evaluateAll((els: Element[]) =>
+      els.map((e) => e.querySelector(".evidence-badge")?.textContent || ""),
+    ))
+    expect(badge).toBe(label);
+  await page
+    .getByRole("button", { name: "Remove evidence filter " + label })
+    .click();
+
+  await row.click();
+  const read = await (
+    await page.request.get(
+      "/api/projects/" +
+        project.id +
+        "/page?concept_id=" +
+        encodeURIComponent(flagged.concept_id),
+    )
+  ).json();
+  if (read.uncited?.length) {
+    const banner = page.locator(".uncited-banner");
+    await expect(banner).toContainText("no supporting evidence");
+    await banner.getByRole("button", { name: "Show" }).click();
+    await expect(banner.locator(".uncited-list li")).toHaveCount(
+      read.uncited.length,
+    );
+    await expect(page.locator(".prose .uncited-block").first()).toBeVisible();
+    await banner.getByRole("button", { name: /Improve this folder/ }).click();
+    const dialog = page.getByRole("dialog", { name: "Improve this project" });
+    await expect(
+      dialog.getByRole("radio", { name: /Restructure and improve/ }),
+    ).toBeChecked();
+    await expect(dialog.getByLabel("Selected folders")).toBeChecked();
+  }
+});
+
+// needs feat/improve-backend: POST /improve estimates folder by folder.
+test("restructuring estimates each folder before it starts", async ({
+  page,
+}) => {
+  const { project, headers } = await apiProject(page, "Restructure");
+  await page.request.post("/api/projects/" + project.id + "/pages", {
+    headers,
+    data: {
+      concept_id: "concepts/ops/runbook",
+      markdown:
+        "---\ntype: Concept\ntitle: Runbook\n---\n\n# Runbook\n\nRestart the worker.\n",
+    },
+  });
+  const probe = await page.request.post(
+    "/api/projects/" + project.id + "/improve",
+    { headers, data: { scope: "all", confirm: false } },
+  );
+  test.skip(probe.status() === 404, "needs feat/improve-backend");
+  await page.goto("/#/projects/" + project.id + "/add");
+  await page.reload();
+  await page.getByRole("button", { name: "Improve…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Improve this project" });
+  await dialog.getByRole("radio", { name: /Restructure and improve/ }).check();
+  await dialog.getByLabel("Selected folders").check();
+  await dialog
+    .getByRole("group", { name: "Folders" })
+    .getByRole("checkbox")
+    .first()
+    .check();
+  await dialog.getByRole("button", { name: "Estimate cost" }).click();
+  const estimate = dialog.getByRole("status", { name: "Estimate" });
+  await expect(estimate).toContainText("model call");
+  await expect(estimate.getByRole("table")).toBeVisible();
 });

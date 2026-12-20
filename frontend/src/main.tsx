@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { formatRoute, parseRoute, type Route } from "./route";
 import Markdown from "react-markdown";
@@ -9,6 +9,7 @@ import {
   BookOpen,
   Check,
   ChevronRight,
+  ClipboardType,
   Clock3,
   Database,
   Download,
@@ -36,9 +37,16 @@ import { ProjectScope, scopeSummary } from "./ProjectScope";
 import { Vault } from "./Vault";
 import { VaultApproval } from "./VaultApproval";
 import { Combobox } from "./Combobox";
-import { PageList } from "./PageList";
+import {
+  folderOf,
+  isWikiPage,
+  PageList,
+  SUPPORT_LABEL,
+  supportHint,
+} from "./PageList";
 import { Review } from "./Review";
-import { SynthesisActions } from "./SynthesisActions";
+import { ImproveDialog, type ImproveStart } from "./ImproveDialog";
+import { BatchStrip } from "./BatchStrip";
 import {
   ActivityStatus,
   NotificationBell,
@@ -85,6 +93,9 @@ type Page = {
   verified_by?: string | null;
   verified_at?: string | null;
   verification_asserted?: boolean;
+  support?: "supported" | "partial" | "unsupported";
+  uncited_blocks?: number;
+  uncited?: Uncited[];
 };
 type View = "projects" | "wiki" | "ingest" | "sources" | "settings" | "vault";
 type Provider = "openai" | "anthropic" | "local";
@@ -143,24 +154,86 @@ const freshPage =
   "---\ntype: Concept\ntitle: Untitled concept\ndescription: A short description\ntags: []\n---\n\n# Untitled concept\n\nStart writing here.\n";
 
 // Rendered Markdown. Links between pages open in the app; images never load.
+type Uncited = { start_line: number; end_line: number; excerpt?: string };
+const FRONTMATTER_BLOCK = /^---\r?\n[\s\S]*?\r?\n---\r?\n/;
+const squash = (t: string) =>
+  t
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim()
+    .toLowerCase();
+// Uncited ranges as lines of the rendered body. The service counts lines of the whole
+// Markdown file; when an excerpt is not on those lines it is looked up by its text, so a
+// highlight never lands on the wrong paragraph.
+function bodyRanges(markdown: string, uncited: Uncited[]): [number, number][] {
+  const fm = markdown.match(FRONTMATTER_BLOCK)?.[0] || "";
+  const offset = fm ? fm.split("\n").length - 1 : 0;
+  const body = markdown.split("\n").slice(offset).map(squash);
+  const out: [number, number][] = [];
+  for (const u of uncited) {
+    const want = squash(u.excerpt || "").slice(0, 40);
+    const at = (shift: number) =>
+      body.slice(u.start_line - 1 - shift, u.end_line - shift).join(" ");
+    if (!want || at(offset).includes(want))
+      out.push([u.start_line - offset, u.end_line - offset]);
+    else if (at(0).includes(want)) out.push([u.start_line, u.end_line]);
+    else {
+      const i = body.findIndex((l) => l && l.includes(want.slice(0, 24)));
+      if (i >= 0) out.push([i + 1, i + 1 + (u.end_line - u.start_line)]);
+    }
+  }
+  return out;
+}
+
 function Reader({
   markdown,
   cid,
   prefix,
   onOpenPage,
+  highlight = [],
 }: {
   markdown: string;
   cid: string;
   prefix: string;
   onOpenPage: (cid: string) => void;
+  // Lines of the rendered body whose blocks are marked as lacking evidence.
+  highlight?: [number, number][];
 }) {
-  const body = markdown.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "");
+  const body = markdown.replace(FRONTMATTER_BLOCK, "");
+  // Blocks whose source lines overlap a highlighted range are marked.
+  const marked = (Tag: any) =>
+    function Block({ node, className, ...props }: any) {
+      const start = node?.position?.start.line ?? 0;
+      const end = node?.position?.end.line ?? 0;
+      const hit = highlight.some(([a, b]) => start <= b && end >= a);
+      return (
+        <Tag
+          {...props}
+          className={
+            [className, hit ? "uncited-block" : ""].filter(Boolean).join(" ") ||
+            undefined
+          }
+        />
+      );
+    };
+  const highlightKey = JSON.stringify(highlight);
+  const blocks = useMemo(
+    () =>
+      highlight.length
+        ? Object.fromEntries(
+            ["p", "li", "blockquote", "pre", "table", "h2", "h3", "h4"].map(
+              (t) => [t, marked(t)],
+            ),
+          )
+        : {},
+    [highlightKey],
+  );
   return (
     <div className="prose">
       <Markdown
         remarkPlugins={[remarkGfm]}
         skipHtml
         components={{
+          ...blocks,
           img: ({ src, alt }) => (
             <span className="blocked-image">
               Image: {alt || "source media"}{" "}
@@ -332,7 +405,11 @@ function App() {
   const [filterTags, setFilterTags] = useState<string[]>([]);
   const [tagStats, setTagStats] = useState<TagStats>({ tags: [], types: [] });
   const [tagsOpen, setTagsOpen] = useState(false);
-  const [synthOpen, setSynthOpen] = useState<"rerun" | "merges" | null>(null);
+  const [improveOpen, setImproveOpen] = useState<ImproveStart | null>(null);
+  const [batchesVersion, setBatchesVersion] = useState(0);
+  const [filterSupport, setFilterSupport] = useState("");
+  const [showUncited, setShowUncited] = useState(false);
+  const [dragging, setDragging] = useState(false);
   const [serviceVersion, setServiceVersion] = useState("");
   const [filterStatus, setFilterStatus] = useState("");
   const [results, setResults] = useState<any[] | null>(null);
@@ -414,12 +491,30 @@ function App() {
     }
     await refreshProjects();
   }
-  const visiblePages = pages.filter(
+  // The wiki lists knowledge pages only: sources live in the Source library.
+  const wikiPages = pages.filter((p) => isWikiPage(p.concept_id));
+  const hasEvidence = wikiPages.some((p) => p.support);
+  const visiblePages = wikiPages.filter(
     (p) =>
       (!filterType || p.type === filterType) &&
       filterTags.every((t) => p.tags.includes(t)) &&
-      (!filterStatus || p.verification === filterStatus),
+      (!filterStatus || p.verification === filterStatus) &&
+      (!filterSupport || p.support === filterSupport),
   );
+  // Filter counts follow the wiki's own pages, not sources or the log.
+  const wikiStats: TagStats = (() => {
+    const count = (names: string[]) => {
+      const m = new Map<string, number>();
+      for (const n of names) m.set(n, (m.get(n) || 0) + 1);
+      return [...m]
+        .map(([name, count]) => ({ name, count }))
+        .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+    };
+    return {
+      tags: count(wikiPages.flatMap((p) => p.tags || [])),
+      types: count(wikiPages.map((p) => p.type).filter(Boolean)),
+    };
+  })();
   // "/" jumps to search from anywhere outside a text field.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -448,6 +543,7 @@ function App() {
     if (activeProject.current !== pid || request !== pageRequest.current)
       return;
     setPage(loaded);
+    setShowUncited(false);
     setEditing(false);
     setCreating(false);
     setConflict(null);
@@ -729,10 +825,18 @@ function App() {
           "&type=" +
           encodeURIComponent(filterType) +
           filterTags.map((t) => "&tags=" + encodeURIComponent(t)).join("") +
-          (filterStatus ? "&verification=" + filterStatus : ""),
+          (filterStatus ? "&verification=" + filterStatus : "") +
+          (filterSupport ? "&support=" + filterSupport : ""),
       )
         .then((r) => {
-          if (!cancelled) setResults(r);
+          if (!cancelled)
+            setResults(
+              r.filter(
+                (p: any) =>
+                  isWikiPage(p.concept_id) &&
+                  (!filterSupport || !p.support || p.support === filterSupport),
+              ),
+            );
         })
         .catch((e) => {
           if (!cancelled) setError(e.message);
@@ -742,7 +846,14 @@ function App() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [query, project?.id, filterType, filterTags.join(","), filterStatus]);
+  }, [
+    query,
+    project?.id,
+    filterType,
+    filterTags.join(","),
+    filterStatus,
+    filterSupport,
+  ]);
 
   async function savePage() {
     try {
@@ -1434,13 +1545,17 @@ function App() {
                 <kbd aria-hidden="true">/</kbd>
               </label>
               <TagFilters
-                stats={tagStats}
+                stats={wikiStats}
                 type={filterType}
                 tags={filterTags}
                 onType={setFilterType}
                 onTags={setFilterTags}
                 status={filterStatus}
                 onStatus={setFilterStatus}
+                support={filterSupport}
+                onSupport={
+                  hasEvidence || filterSupport ? setFilterSupport : undefined
+                }
               />
               <p className="tree-label">
                 {query.trim() ? "SEARCH RESULTS" : "PAGES"}{" "}
@@ -1724,6 +1839,14 @@ function App() {
                               : "Unverified"}
                         </span>
                       )}
+                      {page.support && SUPPORT_LABEL[page.support] && (
+                        <span
+                          className={"evidence-badge " + page.support}
+                          title={supportHint(page)}
+                        >
+                          {SUPPORT_LABEL[page.support]}
+                        </span>
+                      )}
                       {page.protected && (
                         <span className="pill">
                           <LockKeyhole size={12} /> Protected
@@ -1746,11 +1869,70 @@ function App() {
                         </button>
                       ))}
                     </div>
+                    {!!page.uncited?.length && (
+                      <section
+                        className="uncited-banner"
+                        aria-labelledby="uncited-title"
+                      >
+                        <div className="uncited-head">
+                          <p id="uncited-title">
+                            <strong>
+                              {page.uncited.length} paragraph
+                              {page.uncited.length === 1 ? " has" : "s have"} no
+                              supporting evidence
+                            </strong>
+                          </p>
+                          <div className="actions">
+                            <button
+                              aria-expanded={showUncited}
+                              aria-controls="uncited-list"
+                              onClick={() => setShowUncited(!showUncited)}
+                            >
+                              {showUncited ? "Hide" : "Show"}
+                            </button>
+                            {!page.read_only && (
+                              <button
+                                disabled={busy || project.archived}
+                                onClick={() =>
+                                  setImproveOpen({
+                                    option: "improve",
+                                    folders: [
+                                      folderOf(page.concept_id) || "concepts",
+                                    ],
+                                  })
+                                }
+                              >
+                                <Sparkles size={15} /> Improve this folder
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        {showUncited && (
+                          <ol id="uncited-list" className="uncited-list">
+                            {page.uncited.map((u, i) => (
+                              <li key={i}>
+                                <span className="mono-label">
+                                  {u.start_line === u.end_line
+                                    ? `Line ${u.start_line}`
+                                    : `Lines ${u.start_line}–${u.end_line}`}
+                                </span>
+                                <span>{u.excerpt || "(no excerpt)"}</span>
+                              </li>
+                            ))}
+                          </ol>
+                        )}
+                      </section>
+                    )}
                     <Reader
                       markdown={page.markdown}
                       cid={page.concept_id}
                       prefix={prefix}
                       onOpenPage={openLinked}
+                      highlight={
+                        showUncited && page.uncited?.length
+                          ? bodyRanges(page.markdown, page.uncited)
+                          : []
+                      }
                     />
                     {page.read_only && (
                       <p className="readonly-note">
@@ -1851,10 +2033,21 @@ function App() {
             </details>
             <div className="intake-grid">
               <section
-                className="panel dropzone"
-                onDragOver={(e) => e.preventDefault()}
+                className={
+                  "panel intake-card dropzone" + (dragging ? " over" : "")
+                }
+                aria-labelledby="intake-files-title"
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragging(true);
+                }}
+                onDragLeave={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node))
+                    setDragging(false);
+                }}
                 onDrop={(e) => {
                   e.preventDefault();
+                  setDragging(false);
                   if (project.archived)
                     setError(
                       "This project is archived and read-only. Unarchive it in Manage project to add sources.",
@@ -1865,29 +2058,44 @@ function App() {
                     void run(() => uploadFiles(e.dataTransfer.files));
                 }}
               >
-                <Upload size={30} />
-                <h2>Drop in your documents</h2>
-                <p>PDF, Office, text, HTML, EPUB, and document images.</p>
-                <FilePicker
-                  className="primary"
-                  multiple
-                  disabled={busy || project.archived}
-                  onFiles={(files) => void run(() => uploadFiles(files))}
-                >
-                  Choose files
-                </FilePicker>
-                {project.archived && (
+                <div className="intake-head">
+                  <span className="intake-icon" aria-hidden="true">
+                    <Upload size={18} strokeWidth={1.75} />
+                  </span>
+                  <div>
+                    <h2 id="intake-files-title">Drop in your documents</h2>
+                    <p>PDF, Office, text, HTML, EPUB, and document images.</p>
+                  </div>
+                </div>
+                <div className="intake-body">
+                  <span className="mono-label">Files</span>
+                  <div className="drop-target">
+                    <span>Drag files here</span>
+                    <small>
+                      {limits.max_input_mib} MiB per file · {limits.batch_items}{" "}
+                      per batch
+                    </small>
+                  </div>
+                </div>
+                <div className="intake-foot">
+                  <FilePicker
+                    className="primary"
+                    multiple
+                    disabled={busy || project.archived}
+                    onFiles={(files) => void run(() => uploadFiles(files))}
+                  >
+                    Choose files
+                  </FilePicker>
                   <small>
-                    This project is archived, so it takes no sources.
+                    {project.archived
+                      ? "This project is archived, so it takes no sources."
+                      : "Scanned images need Tesseract for OCR."}
                   </small>
-                )}
-                <small>
-                  {limits.max_input_mib} MiB per file · {limits.batch_items}{" "}
-                  items per batch · OCR requires Tesseract
-                </small>
+                </div>
               </section>
               <form
-                className="panel"
+                className="panel intake-card"
+                aria-labelledby="intake-urls-title"
                 onSubmit={(e) => {
                   e.preventDefault();
                   void run(async () => {
@@ -1908,27 +2116,55 @@ function App() {
                   });
                 }}
               >
-                <h2>
-                  <Link2 size={18} /> Capture public URLs
-                </h2>
-                <p>One page or downloadable document per URL.</p>
-                <label>
-                  URLs, one per line
+                <div className="intake-head">
+                  <span className="intake-icon" aria-hidden="true">
+                    <Link2 size={18} strokeWidth={1.75} />
+                  </span>
+                  <div>
+                    <h2 id="intake-urls-title">Capture public URLs</h2>
+                    <p>One web page or downloadable document per URL.</p>
+                  </div>
+                </div>
+                <label className="intake-body">
+                  <span className="mono-label">URLs, one per line</span>
                   <textarea
                     value={urls}
                     onChange={(e) => setUrls(e.target.value)}
-                    placeholder="https://example.com/documentation"
+                    placeholder={
+                      "https://example.com/documentation\nhttps://example.com/guide.pdf"
+                    }
                     rows={4}
                     required
                   />
                 </label>
-                <button className="primary" disabled={busy || project.archived}>
-                  Add URLs <ChevronRight size={16} />
-                </button>
+                <div className="intake-foot">
+                  <button
+                    className="primary"
+                    disabled={busy || project.archived}
+                  >
+                    Add URLs <ChevronRight size={16} />
+                  </button>
+                  <small>
+                    Each page is captured once and kept as a source.
+                  </small>
+                </div>
               </form>
             </div>
             <details className="panel text-intake">
-              <summary>Or paste source text</summary>
+              <summary>
+                <span className="intake-icon" aria-hidden="true">
+                  <ClipboardType size={18} strokeWidth={1.75} />
+                </span>
+                <span>
+                  <strong>Or paste source text</strong>
+                  <small>Notes, transcripts or anything without a file.</small>
+                </span>
+                <ChevronRight
+                  size={16}
+                  className="summary-chevron"
+                  aria-hidden="true"
+                />
+              </summary>
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -1962,9 +2198,14 @@ function App() {
                     required
                   />
                 </label>
-                <button className="primary" disabled={busy || project.archived}>
-                  Synthesize text
-                </button>
+                <div className="intake-foot">
+                  <button
+                    className="primary"
+                    disabled={busy || project.archived}
+                  >
+                    Synthesize text
+                  </button>
+                </div>
               </form>
             </details>
             <div className="section-heading">
@@ -1974,16 +2215,11 @@ function App() {
               <div className="actions">
                 <button
                   disabled={busy || project.archived}
-                  onClick={() => setSynthOpen("rerun")}
+                  aria-haspopup="dialog"
+                  title="Synthesize sources again, merge duplicate pages, or restructure the wiki. You see the cost first."
+                  onClick={() => setImproveOpen({})}
                 >
-                  <RefreshCw size={15} /> Rerun synthesis…
-                </button>
-                <button
-                  disabled={busy || project.archived}
-                  title="Find pages that cover the same topic and propose merging them. Nothing changes until you accept the review."
-                  onClick={() => setSynthOpen("merges")}
-                >
-                  Suggest merges…
+                  <Sparkles size={15} /> Improve…
                 </button>
                 <button
                   disabled={busy}
@@ -1993,6 +2229,12 @@ function App() {
                 </button>
               </div>
             </div>
+            <BatchStrip
+              prefix={prefix}
+              version={[batchesVersion, activity?.version].join(":")}
+              readOnly={project.archived}
+              onError={setError}
+            />
             {jobs.length === 0 ? (
               <div className="quiet-empty">
                 <Clock3 size={24} />
@@ -2179,7 +2421,13 @@ function App() {
                     <h2>{s.title}</h2>
                   </div>
                   <p className="muted">
-                    {s.origin || "Local document or pasted text"}
+                    {s.kind === "page" && (
+                      <span className="pill source-kind">Page snapshot</span>
+                    )}{" "}
+                    {s.origin ||
+                      (s.kind === "page"
+                        ? "A wiki page kept as evidence"
+                        : "Local document or pasted text")}
                   </p>
                   <FilePicker
                     className="subtle"
@@ -2916,6 +3164,24 @@ function App() {
             </div>
           </form>
           {modal === "rename" && (
+            <div className="manage-links">
+              <button
+                type="button"
+                className="subtle"
+                disabled={busy}
+                title="Everything MACE recorded for this project: ingestion, edits and reviews"
+                onClick={() =>
+                  void run(async () => {
+                    await loadPage("log");
+                    setModal(null);
+                  })
+                }
+              >
+                <Clock3 size={15} /> Activity log
+              </button>
+            </div>
+          )}
+          {modal === "rename" && (
             <button
               className="archive-button"
               disabled={busy}
@@ -3034,13 +3300,18 @@ function App() {
           }}
         />
       )}
-      {synthOpen && project && (
-        <SynthesisActions
+      {improveOpen && project && (
+        <ImproveDialog
           prefix={prefix}
           readOnly={project.archived}
-          focus={synthOpen}
-          onClose={() => setSynthOpen(null)}
+          start={improveOpen}
+          pages={wikiPages}
+          hostedModels={Object.fromEntries(
+            Object.entries(providers).map(([id, p]) => [id, p.models]),
+          )}
+          onClose={() => setImproveOpen(null)}
           onStarted={async (message) => {
+            setBatchesVersion((v) => v + 1);
             setJobs(await allItems(prefix + "/jobs"));
             setNotice(message);
           }}
