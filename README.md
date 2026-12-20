@@ -24,7 +24,7 @@ Linux or macOS with Python 3.11+. OCR of scanned PDFs and images needs Tesseract
 ```bash
 # macOS:          brew install python@3.14 tesseract   (then use python3.14 below)
 # Ubuntu/Debian:  sudo apt-get install python3-venv tesseract-ocr tesseract-ocr-eng libseccomp2
-VERSION=0.3.1
+VERSION=0.3.2
 URL=https://github.com/mhl42/mace/releases/download/v$VERSION
 python3 -m venv ~/.local/share/mace-app
 ~/.local/share/mace-app/bin/pip install --require-hashes -r "$URL/requirements.lock"
