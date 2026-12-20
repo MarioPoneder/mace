@@ -12,6 +12,7 @@ from mace.auth import Principal
 from mace.errors import MaceError
 from mace.fetch import public_ip
 from mace.jobs import Jobs
+from mace.oauth import MAX_CLIENTS, MAX_PENDING, PENDING_PER_CLIENT, RATE_LIMIT
 from mace.service import Service
 from mace.util import exact_case, page_path
 
@@ -149,21 +150,16 @@ def test_owner_edits_keep_existing_system_metadata_but_cannot_add_it(store, proj
     assert "generated" not in meta and not {"managed", "model", "source_hash"} & set(meta["mace"])
 
 
-def test_wrong_pairing_guesses_spend_only_the_current_code(paired):
+def test_wrong_pairing_guesses_never_spend_the_code(paired):
     client, app = paired
     client.cookies.clear()
     credentials = app.state.credentials
     code = credentials.new_pairing_code()
-    for _ in range(4):
+    for _ in range(10):
         assert client.post("/api/pair", json={"code": "guess"}).status_code == 401
+    # A guesser is slowed down, but the right code is compared first and still pairs.
+    assert client.post("/api/pair", json={"code": "guess"}).status_code == 429
     assert client.post("/api/pair", json={"code": code}).status_code == 200
-    client.cookies.clear()
-    spent = credentials.new_pairing_code()
-    for _ in range(5):
-        assert client.post("/api/pair", json={"code": "guess"}).status_code == 401
-    assert client.post("/api/pair", json={"code": spent}).status_code == 401
-    # No lockout: the owner's next code pairs at once.
-    assert client.post("/api/pair", json={"code": credentials.new_pairing_code()}).status_code == 200
 
 
 def test_full_registration_evicts_the_oldest_unapproved_clients(paired):
@@ -171,7 +167,8 @@ def test_full_registration_evicts_the_oldest_unapproved_clients(paired):
     with app.state.store.sql() as db:
         for i in range(256):
             db.execute(
-                "INSERT INTO oauth_clients VALUES (?,?,?)", (f"filler-{i:03}", "{}", int(time.time()) + i)
+                "INSERT INTO oauth_clients VALUES (?,?,?)",
+                (f"filler-{i:03}", "{}", int(time.time()) - 1000 + i),
             )
     registered = register(client)
     with app.state.store.sql() as db:
@@ -194,14 +191,45 @@ def test_full_approval_queue_drops_the_oldest_request(paired):
     assert len(hashes) == 100 and "old-000" not in hashes
 
 
-def test_registration_is_rate_limited_per_address(paired):
-    client, _ = paired
-    for _ in range(30):
-        register(client)
+def test_registration_is_rate_limited_for_the_whole_service(paired):
+    client, app = paired
+    oauth = app.state.oauth
+    for _ in range(RATE_LIMIT):
+        assert oauth.allow("/register")
     response = client.post(
         "/register", json={"redirect_uris": [CALLBACK], "token_endpoint_auth_method": "none"}
     )
     assert response.status_code == 429 and response.headers["retry-after"] == "60"
+
+
+def test_recent_clients_and_approvals_are_not_evicted(paired):
+    """A flood cannot push out a client that is connecting or an approval the owner may be reading."""
+    client, app = paired
+    honest = register(client)
+    request_id = begin(client, honest)
+    with app.state.store.sql() as db:
+        for i in range(MAX_CLIENTS):
+            db.execute("INSERT INTO oauth_clients VALUES (?,?,?)", (f"flood-{i:03}", "{}", int(time.time())))
+        for i in range(MAX_PENDING):
+            db.execute(
+                "INSERT INTO oauth_requests VALUES (?,?,?)",
+                (f"flood-{i:03}", '{"client_id":"flood"}', int(time.time()) + 600),
+            )
+    refused = client.post(
+        "/register", json={"redirect_uris": [CALLBACK], "token_endpoint_auth_method": "none"}
+    )
+    assert refused.status_code == 400
+    with app.state.store.sql() as db:
+        assert db.execute("SELECT 1 FROM oauth_clients WHERE id=?", (honest["client_id"],)).fetchone()
+    assert client.get("/api/oauth/requests/" + request_id).status_code == 200
+
+
+def test_one_client_keeps_only_its_newest_pending_approvals(paired):
+    client, app = paired
+    registered = register(client)
+    requests = [begin(client, registered) for _ in range(PENDING_PER_CLIENT + 2)]
+    assert client.get("/api/oauth/requests/" + requests[0]).status_code == 410
+    assert client.get("/api/oauth/requests/" + requests[-1]).status_code == 200
 
 
 def test_client_names_lose_control_and_direction_characters(paired):

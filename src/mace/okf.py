@@ -190,6 +190,23 @@ def expire_verification(meta, current=None):
     return meta
 
 
+def imported_verification(markdown, path):
+    """The page with MACE's verification records turned into assertions, for an imported bundle.
+
+    Anyone can compute a record's content digest, so a record in a bundle proves nothing about
+    who read the page. It is kept, as a claim of the bundle's author, and shown as asserted.
+    """
+    meta, body = parse(markdown, path)
+    entries = verifications(meta)
+    if not any(issued(v) for v in entries):
+        return markdown
+    meta["verified"] = [
+        {**{k: x for k, x in v.items() if k != "content"}, "by": "imported:" + v["by"]} if issued(v) else v
+        for v in entries
+    ]
+    return render(meta, body)
+
+
 def mark_verified(meta, body, at):
     """Record the owner's verification of this exact content, replacing any earlier MACE record."""
     kept = [v for v in verifications(meta) if not issued(v)]

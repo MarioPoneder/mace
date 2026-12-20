@@ -433,3 +433,20 @@ def test_api_combines_tag_and_verification_filters(client, markdown):
     assert [i["concept_id"] for i in found] == ["concepts/launch"]
     unverified = listed(client, url, tags=["release"], verification="unverified")
     assert unverified == {"concepts/other": "unverified"}
+
+
+def test_imported_owner_verification_becomes_an_assertion(store, project):
+    import io
+    import zipfile
+
+    from mace.archives import import_project
+
+    meta, body = {"type": "Concept", "title": "Forged"}, "Never read by this owner.\n"
+    okf.mark_verified(meta, body, "2026-01-01T00:00:00Z")
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr("concepts/forged.md", okf.render(meta, body))
+    imported = import_project(store, archive.getvalue())["project"]["id"]
+    page = store.read_page(imported, "concepts/forged")
+    assert page["verification"] == "verified" and page["verification_asserted"] is True
+    assert page["verified_by"] == "imported:" + okf.OWNER_VERIFIER
