@@ -1158,6 +1158,12 @@ test("accepting a page in review can mark it verified", async ({ page }) => {
     .click({ timeout: 20000 });
   const review = page.getByRole("dialog", { name: "Review proposed changes" });
   await expect(review).toBeVisible();
+  // MACE's own frontmatter bookkeeping is hidden, and a replaced line reads old, then new.
+  await expect(review.getByText(/lines? of MACE bookkeeping/)).toBeVisible();
+  const rows = review.locator(
+    ".diff-table tr.diff-del, .diff-table tr.diff-add",
+  );
+  await expect(rows.first()).toHaveClass(/diff-del/);
   // Tabs move with the arrow keys.
   await review.getByRole("tab", { name: /Pages changed/ }).focus();
   await page.keyboard.press("ArrowLeft");

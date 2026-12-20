@@ -1176,7 +1176,7 @@ function App() {
             </button>
           </div>
         )}
-        {alert && (
+        {alert && !review && (
           <div
             className={
               "banner success alert-toast" + (notice ? " stacked" : "")

@@ -2698,6 +2698,16 @@ button.tag:hover {
 .decision.reject {
   color: var(--danger);
 }
+.review-file-header .viewed {
+  flex-direction: row;
+  margin: 0;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--muted);
+}
 .viewed input {
   margin: 0;
 }
@@ -2710,13 +2720,15 @@ button.tag:hover {
   table-layout: fixed;
 }
 .diff-table td {
-  padding: 0 8px;
+  padding: 0 10px;
   vertical-align: top;
   white-space: pre-wrap;
   word-break: break-word;
 }
 .diff-table .ln {
-  width: 44px;
+  padding: 0 8px;
+  white-space: nowrap;
+  overflow: hidden;
   text-align: right;
   color: var(--faint);
   user-select: none;
@@ -2739,8 +2751,18 @@ tr.diff-add td {
 tr.diff-del td {
   background: color-mix(in srgb, var(--danger) 11%, transparent);
 }
+/* The empty side of a split row: a quiet hatch, not a solid block. */
 .diff-none {
-  background: var(--inset);
+  background: repeating-linear-gradient(
+    -45deg,
+    transparent 0 6px,
+    color-mix(in srgb, var(--line) 55%, transparent) 6px 7px
+  );
+}
+.diff-note {
+  padding: 6px 14px;
+  margin: 0;
+  border-top: 1px solid var(--line);
 }
 .diff-gap td {
   background: var(--inset);
@@ -2847,4 +2869,21 @@ tr.diff-del td {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+@media (max-width: 720px) {
+  .review-file-actions {
+    margin-left: 0;
+    width: 100%;
+    flex-wrap: wrap;
+  }
+  .review-file-actions .segmented {
+    flex: 1 1 100%;
+  }
+  .review-footer {
+    flex-wrap: wrap;
+  }
+  .review-footer > button.primary {
+    flex: 1 1 100%;
+  }
 }
