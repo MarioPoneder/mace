@@ -48,6 +48,7 @@ def test_a_scoped_client_cannot_reach_or_detect_other_projects(client, markdown)
         "search": {"query": "staging"},
         "get_context": {"query": "staging"},
         "list_sources": {},
+        "get_graph": {},
         "read_source": {"source_id": "unknown"},
         "get_job": {"job_id": job["id"]},
         "cancel_job": {"job_id": job["id"]},

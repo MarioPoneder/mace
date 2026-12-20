@@ -76,6 +76,35 @@ Browser API (owner session only):
 
 The once-per-project normalization of existing pages runs at startup after recovery and the scan, and records completion in the SQLite `maintenance` table, so it never runs twice for a project; an archived project is skipped and normalized when it is unarchived. It publishes only the pages whose tags change, as one change with the actor `mace:system` and the message `Normalize tags`, and does not touch `mace.protected`.
 
+## Graph
+
+`GET /api/projects/{id}/graph?sources=0|1&around=<concept_id>&depth=1` (owner) and the MCP tool `get_graph` (read scope, same project scope check as every tool) call `Store.graph`. It reads only the index: the `pages` rows (title, description, tags and status through `json_extract`, and the derived `support`), the `edges` table that `_index_changes` keeps for every write, move, merge redirect and import, and the `retired` map that accepted merges record on their job. No page file is read per request. The answer is
+
+```json
+{"project_id": "…", "truncated": false,
+ "nodes": [{"id": "concepts/ops/deploy", "kind": "page", "title": "Deploy", "folder": "concepts/ops",
+            "tags": ["ops"], "evidence": "partial", "status": "stable", "summary": "…", "degree": 3},
+           {"id": "references/src-…", "kind": "source", "source_id": "src-…", "title": "Guide", "folder": "references",
+            "tags": [], "evidence": null, "degree": 1}],
+ "edges": [{"source": "concepts/ops/deploy", "target": "concepts/gamma", "kind": "link"},
+           {"source": "concepts/ops/deploy", "target": "references/src-…", "kind": "cites"}]}
+```
+
+Nodes are knowledge pages (`knowledge_page`: no generated `index`/`log`, references or assets). Edges are deduplicated page links without self-links or links to missing pages; a link to a page that a merge retired follows the merges' `retired` maps (chains included) to the kept page. With `sources=1`, each captured source cited by a page is one node (`references/<source_id>`, all versions together) with `cites` edges; page snapshots are not evidence and are left out. `around` keeps that page and those within `depth` (1–3) links in either direction (`PAGE_NOT_FOUND` for an unknown page). Above 5,000 nodes the best connected are kept, pages before sources, and `truncated` is true. The browser's Graph view loads `force-graph` (2D) and `3d-force-graph` (3D) with dynamic imports, so neither is in the main bundle; their injected `<style>` tags are refused by the page's CSP, so `style.css` carries the rules they need.
+
+## Connections between projects
+
+`src/mace/workspace.py` holds everything that spans projects; the per-project store and jobs stay as they were. SQLite carries it, never page files:
+
+- `participants(project, since)`: the projects whose owner turned on **Connect with other projects** (`PATCH /api/projects/{id}` with `connected`). `Store.connected_projects()` leaves archived projects out. Every workspace query filters its rows through `Workspace.visible(principal)`: the connected, non-archived projects that the principal may read. A row with one side outside that set is dropped whole, so neither the other project's name, ID nor a count reaches the caller.
+- `xlinks(project, source, target_project, target)`: the `mace://<project-id>/<concept-id>` links of every page, kept by `_index_changes` with the `edges` table. When a page moves (`Store.move`) or an accepted merge retires it (`Jobs._accept`, flushed after the project lock is released), `Store.redirect_cross_links` rewrites the links in the other projects, each under its own lock, as `mace:system`. `read_page` resolves them in `cross_links` (`linked`, or `outside` for a target that is missing, not connected or out of scope).
+- `connections(id, a_project, a_page, b_project, b_page, relation, topic, status, data)`: proposed, accepted and rejected connections, side `a` being the smaller (project, page). Accepted connections form the topic index (`topics`, `get_topic`).
+- `conflicts(id, topic, a_project, a_page, b_project, b_page, status, data)` and `topic_checks(key, fingerprint, at)`: contradictions with both claims, source dates, the suggestion and its rule, and the page revisions each topic was last compared at.
+- `page_proposals(id, project, page, state, data)`: page changes from See also links and conflict resolutions that wait for the owner (protected pages, and every conflict update). Accepting one publishes through the normal page write path as `human:owner`, re-checking the base revision.
+- `workspace_runs(id, state, data)`: Find connections runs (the last 20), executed by one worker task in the app's lifespan. A run calls the configured provider's `structured` with `ConnectionJudgments` (8 pairs a call, at most 120 pairs) and then `ConflictReport` (one call per changed topic). Cross-project calls never hold one project's lock while reading another.
+
+`search` and `get_context` with `projects` (`"all"` or IDs) run without a project lock: the results of each visible connected project, labelled with `project_id` and `project_name`; `get_context` splits `max_tokens` equally between the projects (at least 512 tokens each, `project_id` first) and adds `conflicts`. The graph endpoint adds outlined external nodes (`id` `mace://<project>/<page>`, `external: true`) with `connection` and `conflict` edges for a connected project; `GET /api/workspace/graph` draws every visible connected project, colour by project in the UI. Owner endpoints: `/api/workspace/runs`, `/connections`, `/conflicts`, `/proposals`, `/topics`, `/graph`, and `GET /api/projects/{id}/connections?concept_id=` for the page panel. MCP: `list_connections`, `get_topic`, `list_conflicts` (read scope). Scheduled upkeep's `connections` option starts a run when the connected projects' fingerprints changed since the last scheduled one.
+
 ## Page history
 
 `_index_changes` appends to `revisions` in the transaction that updates the index, for service publications, recovery replays, and external edits that a scan finds. A row holds the exact bytes, their SHA-256, the time, the actor (`human:owner`, `agent:<connection id>`, `external:filesystem`, or `mace:system` for MACE's own maintenance such as tag normalization), and the publication message. A deletion is a row without bytes. A replay does not add a second row, because a state equal to the newest row is skipped. The first change to a page from before this feature also stores the replaced content from the page cache, marked `unknown`. Generated `index.md`/`log.md` and immutable `references/` pages are not versioned.

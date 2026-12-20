@@ -16,8 +16,11 @@ export type PageSummary = {
 
 // Pages the wiki lists: captured sources live in the Source library, and the generated
 // index and log are MACE's own bookkeeping.
+// Sources, and the index and log MACE generates (the root ones and each folder's index), are not
+// knowledge pages: they are not listed or counted with them.
 export function isWikiPage(cid: string): boolean {
-  return !cid.startsWith("references/") && cid !== "index" && cid !== "log";
+  const name = cid.split("/").pop()!.toLowerCase();
+  return !cid.startsWith("references/") && name !== "index" && name !== "log";
 }
 
 export const SUPPORT_LABEL: Record<string, string> = {

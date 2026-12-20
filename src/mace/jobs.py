@@ -43,7 +43,7 @@ ACTIVE = ("capturing", "extracting", "synthesizing", "validating", "publishing")
 MERGE_KINDS = ("suggest_merges", "reorganise")
 MERGE_TITLE = "Merge suggestions"
 # Jobs that work on existing pages and the sources they cite, without a source of their own.
-PAGE_KINDS = (*MERGE_KINDS, "improve")
+PAGE_KINDS = (*MERGE_KINDS, "improve", "find_evidence")
 IMPROVE_TITLE = "Reorganise {folder}"
 # A folder improved in parts is one job: its parts run one after another and are reviewed as one proposal.
 IMPROVE_PARTS_TITLE = "Reorganise {folder} · {parts} parts"
@@ -234,6 +234,7 @@ class Jobs:
         self.store, self.provider = store, provider
         self.stop = asyncio.Event()
         self.tasks = {}
+        self._cross_redirects = []
 
     def _save(self, job):
         job["updated_at"] = now()
@@ -514,6 +515,10 @@ class Jobs:
         job = self.get(project_id, job_id, True)
         if job.get("kind") in MERGE_KINDS:
             return self.enqueue_suggest_merges(project_id, actor)
+        if job.get("kind") == "find_evidence":
+            from . import evidence
+
+            return evidence.again(self, project_id, job, actor)
         if job.get("kind") == "improve":
             return self.enqueue_improve(
                 project_id,
@@ -1388,6 +1393,11 @@ class Jobs:
             if job.get("kind") == "improve":
                 await self._improve(job, stage)
                 return
+            if job.get("kind") == "find_evidence":
+                from . import evidence
+
+                await evidence.run(self, job, stage)
+                return
             await blocking(self._transition, job, "capturing")
             capture = stage / "capture.json"
             if not capture.exists():
@@ -1765,6 +1775,10 @@ class Jobs:
 
         `staged` holds the captures the proposal was built from, the job's own first.
         """
+        if job.get("kind") == "find_evidence":
+            from . import evidence
+
+            return evidence.validate(self, job)
         try:
             # Proposals saved before merging existed have no retired list.
             proposal = Proposal.model_validate({"retired": [], **job["proposal"]}).model_dump()
@@ -2090,9 +2104,14 @@ class Jobs:
             if kind in MERGE_KINDS
             else "Accept improvements"
             if kind == "improve"
+            else "Accept citations"
+            if kind == "find_evidence"
             else "Accept reviewed ingestion"
         )
         self.store.publish(project_id, pages, bases, "human:owner", message, extra=extra, key=key)
+        if chosen_retired:
+            # Links from other projects are rewritten once this project's lock is released.
+            self._cross_redirects.append((project_id, dict(chosen_retired)))
         # A page still waiting for a decision in this proposal whose only change since is that link
         # redirect keeps its place: its base moves with the redirect, and accepting it redirects too.
         if "bases" in job:
@@ -2107,6 +2126,11 @@ class Jobs:
             job["verified"] = list(
                 dict.fromkeys([*job.get("verified", []), *(c for c in chosen if c in verify)])
             )
+
+    def _flush_cross_redirects(self):
+        while self._cross_redirects:
+            project_id, redirects = self._cross_redirects.pop(0)
+            self.store.redirect_cross_links(project_id, redirects)
 
     def _finish_review(self, job):
         accepted = [u for u, d in job["decisions"].items() if d["decision"] == "accepted"]
@@ -2187,6 +2211,7 @@ class Jobs:
             if all(unit in done for unit in units):
                 self._finish_review(job)
             self._save(job)
+        self._flush_cross_redirects()
         self._after(project_id, job_id)
         return self.get(project_id, job_id)
 
@@ -2277,6 +2302,7 @@ class Jobs:
                 rejected = any(d["decision"] == "rejected" for d in done.values())
                 job.update(state="completed", review_outcome="partial" if rejected else "accepted")
                 self._save(job)
+        self._flush_cross_redirects()
         self._after(project_id, job_id)
         return self.get(project_id, job_id)
 

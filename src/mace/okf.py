@@ -296,6 +296,51 @@ def warnings(meta, body=""):
     return result
 
 
+# A link to a page of another project: mace://<project-id>/<concept-id>, optionally with .md and a #fragment.
+CROSS_SCHEME = "mace"
+_PROJECT_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+
+def cross_target(href):
+    """(project ID, concept ID) of a mace:// link, or None for any other link."""
+    try:
+        url = urlsplit(href)
+    except ValueError:
+        return None
+    if url.scheme != CROSS_SCHEME or not _PROJECT_ID.match(url.netloc or ""):
+        return None
+    path = unquote(url.path).strip("/")
+    if path.endswith(".md"):
+        path = path[:-3]
+    if not path or posixpath.normpath(path) != path or path.startswith(".") or "//" in path:
+        return None
+    return url.netloc, path
+
+
+def cross_link(project_id, concept_id, fragment=""):
+    return f"{CROSS_SCHEME}://{project_id}/{concept_id}" + (f"#{fragment}" if fragment else "")
+
+
+def cross_links(body):
+    """Every distinct (project ID, concept ID) that the body links to with mace:// links."""
+    return sorted({t for _, _, href in inline_links(body) if (t := cross_target(href)) is not None})
+
+
+def redirect_cross(body, project_id, redirects):
+    """Point mace:// links at moved or retired pages of `project_id` to their new IDs."""
+    if not redirects:
+        return body
+
+    def replace(link, href):
+        target = cross_target(href)
+        if not target or target[0] != project_id or target[1] not in redirects:
+            return link
+        fragment = href.split("#", 1)[1] if "#" in href else ""
+        return link.replace(href, cross_link(project_id, redirects[target[1]], fragment))
+
+    return rewrite_links(body, replace)
+
+
 def redirect(concept_id, body, redirects):
     """Point links in a page body at retired pages to the pages they merged into."""
     if not redirects:

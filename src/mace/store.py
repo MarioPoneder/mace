@@ -42,6 +42,9 @@ SYSTEM = "mace:system"
 MAX_FILTER_TAGS = 20
 # Spelling suggestions compare tag pairs; only the most used tags take part, to bound the work.
 MAX_SPELLING_TAGS = 1000
+# The graph view and get_graph answer with at most this many nodes, and look this many links out.
+GRAPH_NODES = 5000
+GRAPH_DEPTH = 3
 # Frontmatter only MACE writes: which capture a page is, and that MACE generated it, from what.
 SYSTEM_MACE_KEYS = ("source", "managed", "model", "source_hash")
 
@@ -248,6 +251,10 @@ class Store:
             CREATE TABLE IF NOT EXISTS maintenance (project TEXT, name TEXT, at TEXT,
                 PRIMARY KEY(project,name));
             CREATE TABLE IF NOT EXISTS schedule (id INTEGER PRIMARY KEY CHECK (id=1), data TEXT);
+            CREATE TABLE IF NOT EXISTS participants (project TEXT PRIMARY KEY, since TEXT);
+            CREATE TABLE IF NOT EXISTS xlinks (project TEXT, source TEXT, target_project TEXT, target TEXT,
+                PRIMARY KEY(project,source,target_project,target));
+            CREATE INDEX IF NOT EXISTS xlinks_target ON xlinks(target_project,target);
         """)
         if "projects" not in {row["name"] for row in self.db.execute("PRAGMA table_info(clients)")}:
             # Connections made before project scopes keep access to every project.
@@ -316,6 +323,17 @@ class Store:
                     self.rescan(p.name)
         with self.sql() as db:
             db.execute("PRAGMA user_version=3")
+            if db.execute("SELECT 1 FROM maintenance WHERE project='*' AND name='xlinks'").fetchone() is None:
+                # Links to other projects, indexed from pages written before they were indexed.
+                db.execute("DELETE FROM xlinks")
+                for row in db.execute(
+                    "SELECT project,id,body FROM pages WHERE diagnostic IS NULL AND id NOT GLOB 'references/*'"
+                ).fetchall():
+                    db.executemany(
+                        "INSERT OR IGNORE INTO xlinks VALUES (?,?,?,?)",
+                        [(row["project"], row["id"], tp, t) for tp, t in okf.cross_links(row["body"])],
+                    )
+                db.execute("INSERT INTO maintenance VALUES ('*','xlinks',?)", (now(),))
         for p in (self.root / "projects").iterdir():
             if p.is_dir() and not p.is_symlink() and (p / "project.json").exists():
                 try:
@@ -365,14 +383,81 @@ class Store:
                 raise MaceError("PROJECT_NOT_FOUND", "Project not found.", 404)
             p = json.loads(path.read_text())
             with self.sql() as db:
+                # Knowledge pages only: not sources, nor the index and log MACE generates.
                 p["page_count"] = db.execute(
-                    "SELECT count(*) FROM pages WHERE project=? AND diagnostic IS NULL", (project_id,)
+                    """SELECT count(*) FROM pages WHERE project=? AND diagnostic IS NULL
+                    AND id NOT GLOB 'references/*' AND lower(id) NOT IN ('index','log')
+                    AND lower(id) NOT GLOB '*/index' AND lower(id) NOT GLOB '*/log'""",
+                    (project_id,),
                 ).fetchone()[0]
                 p["source_count"] = db.execute(
                     "SELECT count(DISTINCT json_extract(metadata, '$.mace.source.id')) FROM pages WHERE project=? AND id GLOB 'references/*' AND diagnostic IS NULL",
                     (project_id,),
                 ).fetchone()[0]
+                p["connected"] = (
+                    db.execute("SELECT 1 FROM participants WHERE project=?", (project_id,)).fetchone()
+                    is not None
+                )
             return p
+
+    def set_connected(self, project_id, connected):
+        """Turn "Connect with other projects" on or off. Off hides the project's connections; it keeps them."""
+        with self.lock(project_id):
+            self.project(project_id)
+            with self.sql() as db:
+                if connected:
+                    db.execute("INSERT OR IGNORE INTO participants VALUES (?,?)", (project_id, now()))
+                else:
+                    db.execute("DELETE FROM participants WHERE project=?", (project_id,))
+            return self.project(project_id)
+
+    def connected_projects(self):
+        """IDs of the projects that connect with other projects, archived ones left out."""
+        with self.sql() as db:
+            ids = [r[0] for r in db.execute("SELECT project FROM participants ORDER BY project")]
+        return [i for i in ids if (summary := self.project_summary(i)) and not summary["archived"]]
+
+    def redirect_cross_links(self, project_id, redirects):
+        """Rewrite mace:// links to moved or retired pages of `project_id`, in every project.
+
+        Call it without holding a project lock: it takes the lock of each project it rewrites.
+        """
+        if not redirects:
+            return
+        marks = ",".join("?" * len(redirects))
+        with self.sql() as db:
+            rows = db.execute(
+                f"SELECT DISTINCT project,source FROM xlinks WHERE target_project=? AND target IN ({marks})",
+                (project_id, *redirects),
+            ).fetchall()
+        by_project = {}
+        for row in rows:
+            by_project.setdefault(row["project"], []).append(row["source"])
+        for other, sources in by_project.items():
+            try:
+                with self.lock(other):
+                    pages, bases = {}, {}
+                    with self.sql() as db:
+                        found = db.execute(
+                            f"SELECT id,markdown,revision FROM pages WHERE project=? AND diagnostic IS NULL "
+                            f"AND id IN ({','.join('?' * len(sources))})",
+                            (other, *sources),
+                        ).fetchall()
+                    for row in found:
+                        try:
+                            meta, body = okf.parse(row["markdown"], row["id"] + ".md")
+                        except MaceError:
+                            continue
+                        changed = okf.redirect_cross(body, project_id, redirects)
+                        if changed != body:
+                            okf.relinked(meta, body, meta, changed)
+                            pages[row["id"]], bases[row["id"]] = okf.render(meta, changed), row["revision"]
+                    if pages:
+                        self.publish(
+                            other, pages, bases, SYSTEM, "Redirect links to pages of another project"
+                        )
+            except MaceError:
+                continue  # An archived or unavailable project keeps its links; readers show them as outside.
 
     def project_summary(self, project_id):
         """A project's ID, name and archived flag from project.json alone, or None if it is gone.
@@ -435,6 +520,7 @@ class Store:
             p = self.project(project_id)
             p.pop("page_count", None)
             p.pop("source_count", None)
+            p.pop("connected", None)
             if name is not None:
                 if not name.strip() or len(name) > 120:
                     raise MaceError("VALIDATION_ERROR", "Name must contain 1–120 characters.")
@@ -657,6 +743,7 @@ class Store:
                     continue
                 cid = rel[5:-3]
                 db.execute("DELETE FROM edges WHERE project=? AND source=?", (project_id, cid))
+                db.execute("DELETE FROM xlinks WHERE project=? AND source=?", (project_id, cid))
                 old_row = db.execute(
                     "SELECT rowid,revision,markdown FROM pages WHERE project=? AND id=?", (project_id, cid)
                 ).fetchone()
@@ -709,6 +796,15 @@ class Store:
                     db.executemany(
                         "INSERT INTO edges VALUES (?,?,?)", [(project_id, cid, target) for target in links]
                     )
+                    if not cid.startswith("references/"):
+                        try:
+                            crossing = okf.cross_links(body)
+                        except Exception:
+                            crossing = []  # Never raise after the commit point.
+                        db.executemany(
+                            "INSERT OR IGNORE INTO xlinks VALUES (?,?,?,?)",
+                            [(project_id, cid, tp, t) for tp, t in crossing],
+                        )
                 if diagnostic is None and not okf.reserved(cid + ".md"):
                     db.execute(
                         "INSERT INTO search(rowid,project,id,title,tags,body) VALUES (?,?,?,?,?,?)",
@@ -768,6 +864,19 @@ class Store:
             if changes:
                 # Observe only: never rewrite an external file, including an invalid one.
                 self._index_changes(project_id, changes, "external:filesystem", "External change observed")
+                # The generated indexes are MACE's own: bring them in line with the pages as they are now.
+                generated = {
+                    rel: data
+                    for rel, data in self._index_files(project_id, root, {}).items()
+                    if data is None or not (root / rel).exists() or (root / rel).read_bytes() != data
+                }
+                for rel, data in generated.items():
+                    if data is None:
+                        (root / rel).unlink(missing_ok=True)
+                    else:
+                        atomic_write(root / rel, data)
+                if generated:
+                    self._index_changes(project_id, generated, "system:mace", "Indexes regenerated")
                 p = json.loads((root / "project.json").read_text())
                 p.update(revision=str(uuid.uuid4()), updated_at=now())
                 atomic_write(root / "project.json", dumps(p).encode())
@@ -1082,6 +1191,40 @@ class Store:
                 "read_only": okf.reserved(concept_id + ".md") or concept_id.startswith("references/"),
             }
 
+    def _index_files(self, project_id, root, changes):
+        """{path: bytes or None}: the generated indexes as they must read after `changes`.
+
+        Derived from page metadata, so they always list exactly the pages that exist.
+        """
+        out = {}
+        with self.sql() as db:
+            # The index needs titles and descriptions only; use the stored metadata.
+            existing = {
+                r["id"]: json.loads(r["metadata"])
+                for r in db.execute(
+                    "SELECT id,metadata FROM pages WHERE project=? AND diagnostic IS NULL", (project_id,)
+                )
+                if not okf.reserved(r["id"] + ".md")
+            }
+        for rel, data in changes.items():
+            if rel.startswith("wiki/") and rel.endswith(".md") and not okf.reserved(rel[5:]):
+                if data is None:
+                    existing.pop(rel[5:-3], None)
+                else:
+                    existing[rel[5:-3]] = okf.parse(data.decode(), rel[5:])[0]
+        generated = indexes.build(existing)
+        # A folder that no longer holds pages loses its sub-index.
+        wiki = root / "wiki"
+        for stale in (wiki / "concepts").rglob("index.md") if (wiki / "concepts").exists() else ():
+            rel = stale.relative_to(wiki).as_posix()
+            if rel not in generated:
+                out["wiki/" + rel] = None
+        for rel, text in generated.items():
+            path = wiki / rel
+            if rel == "index.md" or not path.exists() or path.read_text() != text:
+                out["wiki/" + rel] = text.encode()
+        return out
+
     def publish(
         self,
         project_id,
@@ -1139,32 +1282,7 @@ class Store:
                     # Every writer goes through here, so every write gets one spelling per tag.
                     markdown = okf.normalize_page(markdown, rel)
                 changes["wiki/" + rel] = markdown.encode() if markdown is not None else None
-            with self.sql() as db:
-                # The index needs titles and descriptions only; use the stored metadata.
-                existing = {
-                    r["id"]: json.loads(r["metadata"])
-                    for r in db.execute(
-                        "SELECT id,metadata FROM pages WHERE project=? AND diagnostic IS NULL", (project_id,)
-                    )
-                    if not okf.reserved(r["id"] + ".md")
-                }
-            for rel, data in changes.items():
-                if rel.startswith("wiki/") and rel.endswith(".md") and not okf.reserved(rel[5:]):
-                    if data is None:
-                        existing.pop(rel[5:-3], None)
-                    else:
-                        existing[rel[5:-3]] = okf.parse(data.decode(), rel[5:])[0]
-            generated = indexes.build(existing)
-            # A folder that no longer holds pages loses its sub-index.
-            wiki = root / "wiki"
-            for stale in (wiki / "concepts").rglob("index.md") if (wiki / "concepts").exists() else ():
-                rel = stale.relative_to(wiki).as_posix()
-                if rel not in generated:
-                    changes["wiki/" + rel] = None
-            for rel, text in generated.items():
-                path = wiki / rel
-                if rel == "index.md" or not path.exists() or path.read_text() != text:
-                    changes["wiki/" + rel] = text.encode()
+            changes.update(self._index_files(project_id, root, changes))
             old_log = (
                 (root / "wiki/log.md").read_text() if (root / "wiki/log.md").exists() else "# Change log\n"
             )
@@ -1426,6 +1544,12 @@ class Store:
         return pages, bases
 
     def move(self, project_id, concept_id, new_id, expected_revision):
+        result = self._move(project_id, concept_id, new_id, expected_revision)
+        # Links from other projects follow the page, after this project's lock is released.
+        self.redirect_cross_links(project_id, {concept_id: new_id})
+        return result
+
+    def _move(self, project_id, concept_id, new_id, expected_revision):
         with self.lock(project_id):
             old = self.read_page(project_id, concept_id)
             if old["read_only"] or okf.reserved(new_page_path(new_id)) or okf.system_area(new_id):
@@ -1767,6 +1891,138 @@ class Store:
         return {
             "project_id": project_id,
             "items": [{"folder": f, "pages": n} for f, n in sorted(counts.items())],
+        }
+
+    def graph(self, project_id, sources=False, around=None, depth=1, max_nodes=GRAPH_NODES):
+        """The project's knowledge pages as a graph, from the index alone: no page file is read.
+
+        Nodes are knowledge pages (not indexes, logs, references or assets) and, with `sources`,
+        the captured sources they cite (page snapshots are not evidence and are left out). Edges
+        are page links, deduplicated, without self-links or links to missing pages; a link to a
+        page that a merge retired counts as a link to the page it merged into. With `around`,
+        only that page and the pages within `depth` links of it, in either direction.
+        """
+        if around is not None:
+            page_path(around)
+        if not isinstance(depth, int) or isinstance(depth, bool) or not 1 <= depth <= GRAPH_DEPTH:
+            raise MaceError("VALIDATION_ERROR", f"depth must be from 1 to {GRAPH_DEPTH}.")
+        with self.lock(project_id):
+            self.project(project_id)
+            with self.sql() as db:
+                rows = db.execute(
+                    """SELECT id, json_extract(metadata,'$.title') AS title,
+                    json_extract(metadata,'$.description') AS description,
+                    json_extract(metadata,'$.tags') AS tags, json_extract(metadata,'$.status') AS status,
+                    json_extract(metadata,'$.mace.source.id') AS source_id,
+                    json_extract(metadata,'$.mace.source.kind') AS source_kind,
+                    support FROM pages WHERE project=? AND diagnostic IS NULL ORDER BY id""",
+                    (project_id,),
+                ).fetchall()
+                links = db.execute(
+                    "SELECT source,target FROM edges WHERE project=? ORDER BY source,target", (project_id,)
+                ).fetchall()
+                # Accepted merges record {retired page: page it merged into} on their job.
+                merges = db.execute(
+                    "SELECT json_extract(data,'$.retired') FROM jobs WHERE project=? "
+                    "AND json_type(data,'$.retired')='object'",
+                    (project_id,),
+                ).fetchall()
+        redirects = {}
+        for (encoded,) in merges:
+            for retired, into in json.loads(encoded).items():
+                if isinstance(retired, str) and isinstance(into, str):
+                    redirects[retired] = into
+
+        def text(value, limit):
+            return value[:limit] if isinstance(value, str) else ""
+
+        pages, cited = {}, {}
+        for r in rows:
+            cid = r["id"]
+            if knowledge_page(cid):
+                try:
+                    tags = json.loads(r["tags"]) if r["tags"] else []
+                except ValueError:
+                    tags = []
+                pages[cid] = {
+                    "id": cid,
+                    "kind": "page",
+                    "title": text(r["title"], 300) or cid.split("/")[-1],
+                    "folder": topic_folder(cid) or (cid.rsplit("/", 1)[0] if "/" in cid else ""),
+                    "tags": [t for t in tags if isinstance(t, str)] if isinstance(tags, list) else [],
+                    "evidence": r["support"],
+                    "status": text(r["status"], 40) or "stable",
+                    "summary": text(r["description"], 300),
+                    "degree": 0,
+                }
+            elif cid.startswith("references/") and r["source_id"] and r["source_kind"] != SNAPSHOT_KIND:
+                parts = cid.split("/")
+                if len(parts) == 3 and parts[1] == r["source_id"]:
+                    # The latest captured title wins; versions of one source are one node.
+                    cited["references/" + parts[1]] = text(r["title"], 300) or parts[1]
+
+        def resolve(target):
+            seen = set()
+            while target not in pages and target in redirects and target not in seen:
+                seen.add(target)
+                target = redirects[target]
+            return target if target in pages else None
+
+        edges = set()
+        for row in links:
+            source, target = row["source"], row["target"]
+            if source not in pages:
+                continue
+            if target.startswith("references/"):
+                key = "/".join(target.split("/")[:2])
+                if sources and key in cited:
+                    edges.add((source, key, "cites"))
+                continue
+            target = resolve(target)
+            if target and target != source:
+                edges.add((source, target, "link"))
+        if around is not None:
+            if around not in pages:
+                raise MaceError("PAGE_NOT_FOUND", "Page not found.", 404)
+            neighbours = {}
+            for source, target, kind in edges:
+                if kind == "link":
+                    neighbours.setdefault(source, set()).add(target)
+                    neighbours.setdefault(target, set()).add(source)
+            keep, frontier = {around}, {around}
+            for _ in range(depth):
+                frontier = {n for cid in frontier for n in neighbours.get(cid, ())} - keep
+                keep |= frontier
+            pages = {cid: node for cid, node in pages.items() if cid in keep}
+            edges = {e for e in edges if e[0] in pages and (e[2] == "cites" or e[1] in pages)}
+        nodes = dict(pages)
+        for _source, target, kind in edges:
+            if kind == "cites" and target not in nodes:
+                sid = target.split("/")[1]
+                nodes[target] = {
+                    "id": target,
+                    "kind": "source",
+                    "title": cited[target],
+                    "source_id": sid,
+                    "folder": "references",
+                    "tags": [],
+                    "evidence": None,
+                    "degree": 0,
+                }
+        for source, target, _ in edges:
+            nodes[source]["degree"] += 1
+            nodes[target]["degree"] += 1
+        truncated = len(nodes) > max_nodes
+        if truncated:
+            # Keep the best connected nodes, pages before sources, so the shape of the wiki survives.
+            ranked = sorted(nodes.values(), key=lambda n: (n["kind"] != "page", -n["degree"], n["id"]))
+            nodes = {n["id"]: n for n in ranked[:max_nodes]}
+            edges = {e for e in edges if e[0] in nodes and e[1] in nodes}
+        return {
+            "project_id": project_id,
+            "nodes": sorted(nodes.values(), key=lambda n: n["id"]),
+            "edges": [{"source": s, "target": t, "kind": k} for s, t, k in sorted(edges)],
+            "truncated": truncated,
         }
 
     def read_source(self, project_id, source_id, version=None, section=None):
