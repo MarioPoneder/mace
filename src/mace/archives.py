@@ -95,7 +95,11 @@ def import_project(store, payload, name="Imported knowledge"):
         ids = {p[:-3] for p in wiki if p.endswith(".md")}
         for rel, data in wiki.items():
             if rel.endswith(".md"):
-                meta, body = okf.parse(data.decode("utf-8"), rel)
+                try:
+                    meta, body = okf.parse(data.decode("utf-8"), rel)
+                except MaceError as exc:
+                    # Name the page, so that the owner can repair it and import again.
+                    raise MaceError(exc.code, f"{rel}: {exc.message}", exc.status) from None
                 warnings += [f"{rel}: broken link {i}" for i in okf.links(rel, body, meta) if i not in ids]
                 source = meta.get("mace", {}).get("source")
                 if source and rel.startswith("references/"):

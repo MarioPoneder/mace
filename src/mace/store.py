@@ -317,20 +317,17 @@ class Store:
             "updated_at": now(),
             "revision": str(uuid.uuid4()),
         }
+        # Encode before the first directory exists: a name that is not Unicode text fails here.
+        changes = {
+            "project.json": dumps(p).encode(),
+            "wiki/index.md": b'---\nokf_version: "0.2"\n---\n\n# Knowledge index\n\nNo pages yet.\n',
+            "wiki/log.md": b"# Change log\n",
+        }
         root = self.project_dir(project_id)
         with self.lock(project_id):
             for d in ("wiki", "journal", "staging"):
                 (root / d).mkdir(parents=True, mode=0o700, exist_ok=True)
-            self._transaction(
-                project_id,
-                {
-                    "project.json": dumps(p).encode(),
-                    "wiki/index.md": b'---\nokf_version: "0.2"\n---\n\n# Knowledge index\n\nNo pages yet.\n',
-                    "wiki/log.md": b"# Change log\n",
-                },
-                "human:owner",
-                "Create project",
-            )
+            self._transaction(project_id, changes, "human:owner", "Create project")
         return self.project(project_id)
 
     def ensure_writable(self, project_id):
@@ -379,7 +376,12 @@ class Store:
             for row in self._rows(project_id):
                 if okf.reserved(row["id"] + ".md"):
                     continue
-                normalized = okf.normalize_page(row["markdown"], row["id"] + ".md")
+                try:
+                    normalized = okf.normalize_page(row["markdown"], row["id"] + ".md")
+                except MaceError:
+                    # A page that no longer passes validation keeps its text. One page must not
+                    # stop this for the project at every start; its next write normalizes it.
+                    continue
                 if normalized != row["markdown"]:
                     pages[row["id"]], bases[row["id"]] = normalized, row["revision"]
             if pages:
@@ -648,7 +650,9 @@ class Store:
             ]
 
     def _summary(self, r):
-        m = json.loads(r["metadata"])
+        # A page from an earlier version can hold NaN or infinity. Readers get strict JSON, so
+        # these values leave as the strings "NaN" and "Infinity".
+        m = json.loads(r["metadata"], parse_constant=str)
         return {
             "project_id": r["project"],
             "concept_id": r["id"],
@@ -787,7 +791,11 @@ class Store:
                     continue
                 path = page_path(cid)
                 current = safe_path(self.project_dir(project_id) / "wiki", path).read_bytes()
-                meta, body = okf.parse(current.decode(), path)
+                try:
+                    meta, body = okf.parse(current.decode(), path)
+                except MaceError as exc:
+                    # Name the page, so that the owner can repair it and merge again.
+                    raise MaceError(exc.code, f"{cid}: {exc.message}", exc.status) from None
                 before = copy.deepcopy(meta)
                 meta["tags"] = [target if t == source else t for t in okf.normalize_tags(meta["tags"])]
                 # Merging two spellings of one tag relabels the page; it does not change its claims.
@@ -834,7 +842,7 @@ class Store:
                 raise MaceError("PAGE_NOT_FOUND", "Page not found.", 404)
             if r["diagnostic"]:
                 raise MaceError("VALIDATION_ERROR", r["diagnostic"])
-            meta = json.loads(r["metadata"])
+            meta = json.loads(r["metadata"], parse_constant=str)
             links = json.loads(r["links"])
             state = okf.verification(meta, r["body"])
             freshness = []
@@ -1006,7 +1014,7 @@ class Store:
             if not create:
                 current_path = safe_path(self.project_dir(project_id) / "wiki", rel)
                 if current_path.exists():
-                    current = okf.parse(current_path.read_text(), rel)[0]
+                    current = okf.parse(current_path.read_text(), rel, stored=True)[0]
             # A writer cannot claim a page is a source capture or that MACE generated it.
             keep_system_metadata(meta, current)
             # Every write, by anyone, ends a verification: only the owner's explicit act renews it,
@@ -1209,7 +1217,10 @@ class Store:
                     or cid.startswith("references/")
                 ):
                     continue
-                meta, body = okf.parse(row["markdown"], cid + ".md")
+                try:
+                    meta, body = okf.parse(row["markdown"], cid + ".md")
+                except MaceError:
+                    continue  # As in a move: a page that no longer passes validation keeps its text.
                 changed = okf.redirect(cid, body, redirects)
                 if changed != body:
                     okf.relinked(meta, body, meta, changed)
@@ -1230,7 +1241,14 @@ class Store:
                 cid = row["id"]
                 if okf.reserved(cid + ".md") or cid.startswith("references/"):
                     continue
-                meta, body = okf.parse(row["markdown"], cid + ".md")
+                try:
+                    meta, body = okf.parse(row["markdown"], cid + ".md")
+                except MaceError:
+                    if cid == concept_id:
+                        raise
+                    # A page that no longer passes validation keeps its text. Its links are
+                    # not rewritten; one page must not stop every move in the project.
+                    continue
                 before = copy.deepcopy(meta)
 
                 def replace(match, cid=cid):
