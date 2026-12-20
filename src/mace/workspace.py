@@ -817,6 +817,33 @@ class Workspace:
                 project_id, {concept_id: okf.render(meta, body)}, {concept_id: base}, actor, message
             )
 
+    def owner_summary(self):
+        """For the owner's header and bell: the run in progress, the last run if it failed, and the
+        proposed connections and page proposals waiting in each connected project."""
+        runs = self.runs()
+        active = [r for r in runs if r["state"] in ("queued", "running")]
+        latest_done = next((r for r in runs if r["state"] in ("completed", "failed")), None)
+        failed = latest_done if latest_done and latest_done["state"] == "failed" and not active else None
+        connected = set(self.store.connected_projects())
+        counts = {}
+        with self.store.sql() as db:
+            for a, b in db.execute("SELECT a_project, b_project FROM connections WHERE status='proposed'"):
+                for pid in {a, b} & connected:
+                    counts[pid] = counts.get(pid, 0) + 1
+        for proposal in self.proposals():
+            pid = proposal["project_id"]
+            counts[pid] = counts.get(pid, 0) + 1
+        reviews = []
+        for pid, count in counts.items():
+            project = self.store.project_summary(pid)
+            if project and not project["archived"]:
+                reviews.append({"project_id": pid, "project_name": project["name"], "count": count})
+        return {
+            "active": active[0] if active else None,
+            "failed": failed,
+            "reviews": sorted(reviews, key=lambda r: r["project_name"].lower()),
+        }
+
     def proposals(self, project_id=None):
         with self.store.sql() as db:
             rows = db.execute(

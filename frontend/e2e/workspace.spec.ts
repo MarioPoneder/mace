@@ -984,8 +984,15 @@ test("the header shows MACE's work and the bell opens what waits for review", as
   });
   await page.reload();
   await expect(page.getByText("Idle", { exact: true })).toBeVisible();
+  // Earlier tests can leave connections waiting; count from what waits already.
+  const before = (await (await page.request.get("/api/waiting")).json())
+    .total as number;
+  const items = (n: number) =>
+    n === 0
+      ? "Nothing waits for you"
+      : n + (n === 1 ? " item waits" : " items wait") + " for you";
   await expect(
-    page.getByRole("button", { name: "Nothing waits for you" }),
+    page.getByRole("button", { name: items(before), exact: true }),
   ).toBeVisible();
 
   await page.request.post("/api/projects/" + project.id + "/ingest/text", {
@@ -996,9 +1003,12 @@ test("the header shows MACE's work and the bell opens what waits for review", as
     },
   });
   // The bell counts the review, the tab title too, and a toast says what arrived.
-  const bell = page.getByRole("button", { name: "1 item waits for you" });
+  const bell = page.getByRole("button", {
+    name: items(before + 1),
+    exact: true,
+  });
   await expect(bell).toBeVisible({ timeout: 20000 });
-  await expect(page).toHaveTitle("(1) MACE");
+  await expect(page).toHaveTitle(`(${before + 1}) MACE`);
   await expect(page.locator(".alert-toast")).toContainText(
     "A review is waiting: Deployment guide",
   );
@@ -1019,9 +1029,9 @@ test("the header shows MACE's work and the bell opens what waits for review", as
     .getByRole("button", { name: "Accept reviewed changes", exact: true })
     .click();
   await expect(
-    page.getByRole("button", { name: "Nothing waits for you" }),
+    page.getByRole("button", { name: items(before), exact: true }),
   ).toBeVisible({ timeout: 10000 });
-  await expect(page).toHaveTitle("MACE");
+  await expect(page).toHaveTitle(before ? `(${before}) MACE` : "MACE");
 });
 
 test("the owner verifies a page, edits make it stale, and the list filters by status", async ({

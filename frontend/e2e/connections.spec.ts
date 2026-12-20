@@ -51,12 +51,18 @@ test("connect two projects, accept a connection, and resolve a conflict", async 
   await expect(toggle).toBeChecked();
   await expect(page.getByText("Connected with 1 other project.")).toBeVisible();
 
-  // An estimate first, then the run.
-  await page.getByRole("button", { name: "Find connections…" }).click();
-  await expect(page.getByRole("status")).toContainText("1 candidate pair");
-  await page.getByRole("button", { name: "Start", exact: true }).click();
-  await page
-    .getByRole("button", { name: "1 connection to review" })
+  // The run covers every connected project, so it starts from All projects:
+  // an estimate first, then the run, and a link to where its proposals wait.
+  await page.getByRole("button", { name: "Run it from All projects" }).click();
+  const across = page.getByRole("region", {
+    name: "Connections across projects",
+  });
+  await across.getByRole("button", { name: "Find connections…" }).click();
+  await expect(across.getByRole("status")).toContainText("1 candidate pair");
+  await expect(across.getByRole("status")).toContainText("tokens (");
+  await across.getByRole("button", { name: "Start", exact: true }).click();
+  await across
+    .getByRole("button", { name: "Harbor Ltd (1)" })
     .click({ timeout: 30000 });
 
   // Reviews: accept the connection with See also links.
@@ -100,12 +106,14 @@ test("connect two projects, accept a connection, and resolve a conflict", async 
   // A second run compares the claims on the topic and finds the conflict.
   await page.goto("about:blank");
   await page.goto(`/#/projects/${harbor}/health`);
-  await page.getByRole("button", { name: "Find connections…" }).click();
-  await expect(page.getByRole("status")).toContainText("1 topic");
-  await page.getByRole("button", { name: "Start", exact: true }).click();
-  await page
-    .getByRole("button", { name: "1 open conflict" })
-    .click({ timeout: 30000 });
+  await page.getByRole("button", { name: "Run it from All projects" }).click();
+  await across.getByRole("button", { name: "Find connections…" }).click();
+  await expect(across.getByRole("status")).toContainText("1 topic");
+  await across.getByRole("button", { name: "Start", exact: true }).click();
+  await expect(across).toContainText("1 conflict found", { timeout: 30000 });
+  await page.goto("about:blank");
+  await page.goto(`/#/projects/${harbor}/health`);
+  await page.getByRole("button", { name: "1 open conflict" }).click();
   const conflict = page.getByRole("article", { name: "Conflict: VAT" });
   await expect(conflict).toContainText("Rate: 20%");
   await expect(conflict).toContainText("newer dated source wins");

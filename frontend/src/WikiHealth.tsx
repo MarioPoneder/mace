@@ -11,6 +11,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { api, ApiError } from "./api";
+import { tokensText } from "./estimate";
 import {
   EVIDENCE_STARTED,
   EvidenceEstimate,
@@ -378,7 +379,7 @@ export function WikiHealth({
       );
     const usage = (d: ImproveEstimate | RerunEstimate) => (
       <p className="muted small">
-        Up to about {fmt(d.approx_input_tokens)} input tokens
+        Input up to {tokensText(d.approx_input_tokens)}
         {d.max_output_tokens
           ? ` and at most ${fmt(d.max_output_tokens)} output tokens`
           : ""}

@@ -55,6 +55,7 @@ import { Reviews } from "./Reviews";
 import {
   ConnectionReviews,
   ConnectionsHealth,
+  WorkspaceConnections,
   OtherProjects,
 } from "./Connections";
 // The graph and its drawing libraries load only when the Graph view opens.
@@ -787,6 +788,10 @@ function App() {
   const reviewsByProject: Record<string, number> = {};
   for (const r of waiting?.reviews || [])
     reviewsByProject[r.project_id] = (reviewsByProject[r.project_id] || 0) + 1;
+  // Proposed connections are reviewed on the same screen.
+  for (const c of waiting?.connection_reviews || [])
+    reviewsByProject[c.project_id] =
+      (reviewsByProject[c.project_id] || 0) + c.count;
   const projectReviews = (project && reviewsByProject[project.id]) || 0;
   const otherReviews = Object.entries(reviewsByProject)
     .filter(([id]) => id !== project?.id)
@@ -830,6 +835,10 @@ function App() {
     );
   }, [activeIds.join(), project?.id]);
   useEffect(() => () => clearTimeout(refreshTimer.current), []);
+  // Find connections runs across projects: its controls are on All projects.
+  function openConnections() {
+    navigate("projects");
+  }
   async function openFromBell(
     projectId: string,
     then: (pid: string) => Promise<void> = async () => {},
@@ -1420,6 +1429,7 @@ function App() {
             <ActivityStatus
               activity={activity}
               onOpenJob={(pid) => void run(() => openFromBell(pid))}
+              onOpenConnections={openConnections}
             />
             <NotificationBell
               waiting={waiting}
@@ -1439,6 +1449,14 @@ function App() {
               }
               onVault={() => navigate("vault")}
               onFailed={(pid) => void run(() => openFromBell(pid))}
+              onConnections={(pid) =>
+                void run(() =>
+                  openFromBell(pid, async () => {}, {
+                    view: "reviews",
+                  } as Route),
+                )
+              }
+              onOpenConnections={openConnections}
               onDismiss={async (pid, jid) => {
                 try {
                   await api(
@@ -1660,6 +1678,17 @@ function App() {
                 ))}
               </div>
             )}
+            <WorkspaceConnections
+              version={activity?.version}
+              onOpenProjectReviews={(pid) =>
+                void run(() =>
+                  openFromBell(pid, async () => {}, {
+                    view: "reviews",
+                  } as Route),
+                )
+              }
+              onError={setError}
+            />
             <div className="principles">
               <div>
                 <FileText />
@@ -2894,6 +2923,7 @@ function App() {
                 );
               }}
               onOpenReviews={() => navigate("reviews")}
+              onOpenWorkspace={openConnections}
               onError={setError}
             />
           </WikiHealth>

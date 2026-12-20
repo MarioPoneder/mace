@@ -37,7 +37,14 @@ def test_reviews_and_failures_wait_until_resolved_or_dismissed(app):
     client, provider, store = app.state.client, app.state.jobs.provider, app.state.store
     empty = client.get("/api/waiting").json()
     assert empty["total"] == 0
-    assert empty["counts"] == {"reviews": 0, "vault_requests": 0, "failed_jobs": 0, "agent_approvals": 0}
+    assert empty["counts"] == {
+        "reviews": 0,
+        "vault_requests": 0,
+        "failed_jobs": 0,
+        "agent_approvals": 0,
+        "connection_reviews": 0,
+        "failed_runs": 0,
+    }
 
     project = client.post("/api/projects", json={"name": "Ops"}).json()["id"]
     assert ingest(app, project, "guide.txt", "Run staging before production.")["state"] == "completed"
@@ -49,7 +56,14 @@ def test_reviews_and_failures_wait_until_resolved_or_dismissed(app):
     assert failed["state"] == "failed"
 
     waiting = client.get("/api/waiting").json()
-    assert waiting["counts"] == {"reviews": 1, "vault_requests": 0, "failed_jobs": 1, "agent_approvals": 0}
+    assert waiting["counts"] == {
+        "reviews": 1,
+        "vault_requests": 0,
+        "failed_jobs": 1,
+        "agent_approvals": 0,
+        "connection_reviews": 0,
+        "failed_runs": 0,
+    }
     assert waiting["total"] == 2
     [review] = waiting["reviews"]
     assert review["project_id"] == project and review["project_name"] == "Ops"
@@ -120,7 +134,14 @@ def test_vault_requests_and_agent_approvals_wait_with_their_expiry(app):
     begin(client, register(client))
 
     waiting = client.get("/api/waiting").json()
-    assert waiting["counts"] == {"reviews": 0, "vault_requests": 1, "failed_jobs": 0, "agent_approvals": 1}
+    assert waiting["counts"] == {
+        "reviews": 0,
+        "vault_requests": 1,
+        "failed_jobs": 0,
+        "agent_approvals": 1,
+        "connection_reviews": 0,
+        "failed_runs": 0,
+    }
     assert waiting["total"] == 2
     [vault] = waiting["vault_requests"]
     assert vault["id"] == request["request_id"]

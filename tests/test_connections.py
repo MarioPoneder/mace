@@ -148,3 +148,33 @@ def test_see_also_goes_before_the_footnotes():
     twice = add_see_also(once, "p", "concepts/c", "C")
     assert "- [B  x](mace://p/concepts/b)\n- [C](mace://p/concepts/c)\n" in twice
     assert add_see_also(twice, "p", "concepts/c", "C") == twice
+
+
+async def test_the_header_and_bell_show_a_connection_run_and_its_proposals(client, setup):
+    from mace import waiting
+
+    ids, workspace = setup
+    jobs = client.app.state.service.jobs
+    run = workspace.start()
+    active = waiting.active(jobs, workspace)
+    item = next(i for i in active["items"] if i["kind"] == "connections")
+    assert item["job_id"] == run["id"] and item["project_id"] is None
+    assert active["counts"]["queued"] >= 1
+
+    await workspace.run(run["id"])
+    active = waiting.active(jobs, workspace)
+    assert not any(i["kind"] == "connections" for i in active["items"])
+    summary = workspace.owner_summary()
+    names = {r["project_name"]: r["count"] for r in summary["reviews"]}
+    assert names.get("North") and names.get("South") and "Away" not in names
+    assert summary["failed"] is None
+
+
+def test_a_failed_connection_run_waits_in_the_bell_until_the_next_one(client, setup):
+    _, workspace = setup
+    run = workspace.start()
+    run.update(state="failed", error="The model was unavailable.", finished_at=run["created_at"])
+    workspace._save_run(run)
+    assert workspace.owner_summary()["failed"]["error"] == "The model was unavailable."
+    workspace.start()
+    assert workspace.owner_summary()["failed"] is None

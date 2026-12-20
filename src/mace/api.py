@@ -1019,11 +1019,11 @@ def create_app(
 
     @app.get("/api/waiting")
     def waiting_for_owner():
-        return waiting.waiting(jobs, vault, oauth)
+        return waiting.waiting(jobs, vault, oauth, workspace)
 
     @app.get("/api/jobs/active")
     def active_jobs():
-        return waiting.active(jobs)
+        return waiting.active(jobs, workspace)
 
     @app.get("/api/projects/{project_id}/jobs/{job_id}/review")
     def review(project_id: str, job_id: str):
