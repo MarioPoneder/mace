@@ -24,6 +24,7 @@ from . import __version__
 from .errors import MaceError
 from .limits import CONVERTER_ENV, EXTRACT_SECONDS, PDF_PAGES
 from .util import dumps
+from .xmltext import XML_SUFFIXES, is_xml_mime, looks_like_xml, xml_text
 from .zipsafe import read_entry
 
 SUPPORTED = {
@@ -31,6 +32,7 @@ SUPPORTED = {
     ".md",
     ".html",
     ".htm",
+    ".xhtml",
     ".pdf",
     ".docx",
     ".pptx",
@@ -44,6 +46,7 @@ SUPPORTED = {
     ".jpeg",
     ".tif",
     ".tiff",
+    *XML_SUFFIXES,
 }
 MAX_RENDER_PIXELS = 40_000_000
 MIMES = {
@@ -54,6 +57,8 @@ MIMES = {
     "application/json": ".json",
     "text/csv": ".csv",
     "application/xml": ".xml",
+    "text/xml": ".xml",
+    "application/xhtml+xml": ".xhtml",
     "image/png": ".png",
     "image/jpeg": ".jpg",
     "image/tiff": ".tiff",
@@ -429,19 +434,17 @@ def convert(data, suffix):
     readable_text = None
     if suffix in (".docx", ".pptx", ".xlsx", ".epub"):
         check_zip(data)
-    if suffix in (".txt", ".md", ".csv", ".json", ".xml"):
+    if suffix in XML_SUFFIXES:
+        # The bytes, not decoded text: the XML declaration names the encoding.
+        text = xml_text(data)
+    elif suffix in (".txt", ".md", ".csv", ".json"):
         text = data.decode("utf-8-sig")
         if suffix == ".json":
             text = "```json\n" + json.dumps(json.loads(text), ensure_ascii=False, indent=2) + "\n```"
-        elif suffix == ".xml":
-            from defusedxml import ElementTree
-
-            ElementTree.fromstring(text)
-            text = "```xml\n" + text + "\n```"
         elif suffix == ".csv":
             rows = list(csv.reader(io.StringIO(text)))
             text = "\n".join(" | ".join(cell.replace("|", "\\|") for cell in row) for row in rows)
-    elif suffix in (".html", ".htm"):
+    elif suffix in (".html", ".htm", ".xhtml"):
         text = html_text(data)
     elif suffix == ".docx":
         from docx import Document
@@ -552,6 +555,9 @@ async def extract(data, filename, mime="", confidential=False):
     suffix = Path(filename).suffix.lower()
     if suffix not in SUPPORTED:
         suffix = MIMES.get(mime, suffix)
+    if suffix not in SUPPORTED and (is_xml_mime(mime) or looks_like_xml(data)):
+        # Any XML vocabulary, whatever its file name.
+        suffix = ".xml"
     if suffix not in SUPPORTED:
         raise MaceError("UNSUPPORTED_FORMAT", "Unsupported file format.")
     # Prefer memory-backed conversion for confidential documents on Linux. Other

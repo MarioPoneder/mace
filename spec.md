@@ -185,7 +185,7 @@ Verification is the owner's statement that a page's content is correct. Only the
 | Plain text, Markdown, HTML | Extract text and document structure; preserve the original. |
 | PDF | Text PDFs plus OCR fallback for scanned pages; surface low-confidence or empty extraction. |
 | Office documents | DOCX, PPTX, XLSX: paragraphs, slides/notes, sheets/tables as applicable. No macros or formula execution. |
-| Structured text | CSV, JSON, XML: preserve useful table/field structure and identifiers. |
+| Structured text | CSV, JSON, XML of any vocabulary (recognised by name, type or content): preserve useful table/field structure and identifiers. XBRL filings become tables of reported values with period, unit and concept ID. |
 | EPUB | Extract ordered text and headings. |
 | Images | PNG, JPEG, TIFF: OCR of document text; do not present speculative visual descriptions as extracted facts. |
 | Public URLs | Fetch a single HTTP(S) page or downloadable supported document. Capture final URL, retrieval time, content hash, title, and source bytes. |

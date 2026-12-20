@@ -24,7 +24,10 @@ test("vault encrypts locally, recovers backups, and discloses only approved info
   page.on("pageerror", (e) => errors.push(e.message));
   await pairContext(page.context());
   await page.goto("/");
-  await page.getByRole("button", { name: "Vault", exact: true }).click();
+  await page
+    .locator(".sidebar")
+    .getByRole("button", { name: "Vault", exact: true })
+    .click();
   await page.getByRole("button", { name: "New vault", exact: true }).click();
   await page.getByLabel("Vault name", { exact: true }).fill("Personal");
   const sent: string[] = [];
@@ -391,7 +394,10 @@ test("vault encrypts locally, recovers backups, and discloses only approved info
   await page
     .getByRole("button", { name: "All projects", exact: false })
     .click();
-  await page.getByRole("button", { name: "Vault", exact: true }).click();
+  await page
+    .locator(".sidebar")
+    .getByRole("button", { name: "Vault", exact: true })
+    .click();
   await expect(
     page.getByRole("heading", { name: "Unlock your vault" }),
   ).toBeVisible();
@@ -440,7 +446,10 @@ test("vault encrypts locally, recovers backups, and discloses only approved info
     "damaged snapshot",
   );
   await page.reload();
-  await page.getByRole("button", { name: "Vault", exact: true }).click();
+  await page
+    .locator(".sidebar")
+    .getByRole("button", { name: "Vault", exact: true })
+    .click();
   await expect(
     page.getByRole("heading", { name: "Restore a damaged vault" }),
   ).toBeVisible();
@@ -676,7 +685,10 @@ test("named vaults isolate passphrases, review model fields, and accept agent im
   await pairContext(page.context());
   await page.goto("/");
   await expect(page.getByLabel("Pairing code")).toHaveCount(0);
-  await page.getByRole("button", { name: "Vault", exact: true }).click();
+  await page
+    .locator(".sidebar")
+    .getByRole("button", { name: "Vault", exact: true })
+    .click();
   async function create(name: string, password: string) {
     await page.getByRole("button", { name: "New vault", exact: true }).click();
     await page.getByLabel("Vault name", { exact: true }).fill(name);
@@ -950,7 +962,10 @@ test("empty results and extraction errors stay visible beside the import control
   await page.setViewportSize({ width: 390, height: 844 });
   await pairContext(page.context());
   await page.goto("/");
-  await page.getByRole("button", { name: "Vault", exact: true }).click();
+  await page
+    .locator(".sidebar")
+    .getByRole("button", { name: "Vault", exact: true })
+    .click();
   await page.getByRole("button", { name: "New vault", exact: true }).click();
   await page
     .getByLabel("Vault name", { exact: true })
