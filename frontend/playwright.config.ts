@@ -7,6 +7,9 @@ export default defineConfig({
   testDir: "./e2e",
   workers: 1,
   timeout: 45000,
+  // CI's Intel macOS runner is about twice as slow as the others: a check that the
+  // screen reached a state waits up to 15 seconds there rather than 5.
+  expect: { timeout: process.env.CI ? 15000 : 5000 },
   use: {
     actionTimeout: 15000,
     baseURL: "http://127.0.0.1:7821",
