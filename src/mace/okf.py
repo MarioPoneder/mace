@@ -10,7 +10,8 @@ import yaml
 from .errors import MaceError
 
 MAX_PAGE_BYTES = 2 * 1024 * 1024
-LINK = re.compile(r"(?<!!)\[[^\]]*\]\(([^\s)]+)(?:\s+[^)]*)?\)")
+# The destination and the optional title of an inline link, from the "](" after its text.
+DESTINATION = re.compile(r"\]\(([^\s)]+)(?:\s+[^)]*)?\)")
 
 
 # Folders only MACE writes: captured source versions and their assets.
@@ -45,8 +46,15 @@ def check_new_concept_id(concept_id):
         )
 
 
-def parse(markdown: str, path: str):
-    if len(markdown.encode()) > MAX_PAGE_BYTES:
+def parse(markdown: str, path: str, stored: bool = False):
+    # ``stored`` is for the page that a write replaces. An earlier version accepted NaN and
+    # infinity. The state of such a page, its protection and its verification, must stay
+    # readable, or the page could never be repaired.
+    try:
+        size = len(markdown.encode())
+    except UnicodeEncodeError:
+        raise MaceError("VALIDATION_ERROR", "Page text is not valid Unicode.") from None
+    if size > MAX_PAGE_BYTES:
         raise MaceError("LIMIT_EXCEEDED", "A page may contain at most 2 MiB.")
     meta, body = {}, markdown
     if markdown.startswith("---\n") or markdown.startswith("---\r\n"):
@@ -94,10 +102,14 @@ def parse(markdown: str, path: str):
     ):
         raise MaceError("VALIDATION_ERROR", "verified must contain verifier mappings.")
     try:
-        # The index stores metadata as JSON. Reject trees it cannot represent (for example date keys).
-        json.dumps(meta, default=str)
+        # The index stores metadata as UTF-8 JSON, and readers receive it as JSON. Reject trees
+        # that this cannot represent: date keys, NaN and infinity, and strings that are not
+        # Unicode text. A YAML escape for a lone surrogate yields such a string from ASCII input.
+        json.dumps(meta, default=str, ensure_ascii=False, allow_nan=stored).encode()
     except (TypeError, ValueError, RecursionError):
-        raise MaceError("VALIDATION_ERROR", "Frontmatter mappings need plain scalar keys.") from None
+        raise MaceError(
+            "VALIDATION_ERROR", "Frontmatter needs plain scalar keys, finite numbers, and valid Unicode text."
+        ) from None
     return meta, body
 
 
@@ -120,8 +132,42 @@ def target_id(path: str, href: str):
     return target[:-3] if target.endswith(".md") and not target.startswith("../") else None
 
 
+def inline_links(body):
+    """Yield (start, end, href) for each inline link ``[text](href "title")``. Images are skipped.
+
+    One pass over the text. A single pattern for the whole link scans from each "[" to the end
+    of the text when no "]" or ")" follows: quadratic time for text such as "[a](" repeated,
+    and the indexer runs after the commit point.
+    """
+    limit = body.rfind(")") + 1  # Nothing after the last ")" can complete a link.
+    position = floor = 0
+    while True:
+        pivot = body.find("](", position, limit)
+        if pivot < 0:
+            return
+        # The text of a link holds no "]": it starts after the "]" before this one.
+        start = body.find("[", max(floor, body.rfind("]", floor, pivot) + 1), pivot)
+        while start > 0 and body[start - 1] == "!":
+            start = body.find("[", start + 1, pivot)
+        match = DESTINATION.match(body, pivot, limit) if start >= 0 else None
+        if match:
+            yield start, match.end(), match.group(1)
+            position = floor = match.end()
+        else:
+            position = pivot + 2
+
+
+def rewrite_links(body, replace):
+    """Return the body with each inline link replaced by ``replace(link, href)``."""
+    parts, position = [], 0
+    for start, end, href in inline_links(body):
+        parts += [body[position:start], replace(body[start:end], href)]
+        position = end
+    return "".join(parts) + body[position:]
+
+
 def links(path, body, meta):
-    hrefs = LINK.findall(body) + [s["resource"] for s in meta.get("sources", [])]
+    hrefs = [href for _, _, href in inline_links(body)] + [s["resource"] for s in meta.get("sources", [])]
     return sorted({t for href in hrefs if (t := target_id(path, href)) is not None})
 
 
@@ -150,7 +196,13 @@ def fingerprint(meta, body):
     content = {k: v for k, v in meta.items() if k not in ("verified", "mace")}
     if isinstance(content.get("tags"), list):
         content["tags"] = normalize_tags(content["tags"])
-    data = json.dumps(content, sort_keys=True, default=str, ensure_ascii=False) + "\n" + body
+    # Fingerprint the metadata in the form that the index stores: JSON, where every mapping key
+    # is text. The indexer fingerprints the parsed YAML and readers fingerprint the stored copy,
+    # and both must give the same digest. Sorting the keys of the parsed YAML itself raises for
+    # a mapping that mixes key types ({1: a, b: c}), in the indexer and so after the commit
+    # point, and it orders number keys differently from the stored copy.
+    content = json.loads(json.dumps(content, default=str))
+    data = json.dumps(content, sort_keys=True, ensure_ascii=False) + "\n" + body
     return hashlib.sha256(data.encode()).hexdigest()
 
 
@@ -188,6 +240,23 @@ def expire_verification(meta, current=None):
         meta["verified"] = [v for v in verifications(meta) if not issued(v)]
     meta.setdefault("mace", {})["verification_stale"] = True
     return meta
+
+
+def imported_verification(markdown, path):
+    """The page with MACE's verification records turned into assertions, for an imported bundle.
+
+    Anyone can compute a record's content digest, so a record in a bundle proves nothing about
+    who read the page. It is kept, as a claim of the bundle's author, and shown as asserted.
+    """
+    meta, body = parse(markdown, path)
+    entries = verifications(meta)
+    if not any(issued(v) for v in entries):
+        return markdown
+    meta["verified"] = [
+        {**{k: x for k, x in v.items() if k != "content"}, "by": "imported:" + v["by"]} if issued(v) else v
+        for v in entries
+    ]
+    return render(meta, body)
 
 
 def mark_verified(meta, body, at):
@@ -232,15 +301,14 @@ def redirect(concept_id, body, redirects):
     if not redirects:
         return body
 
-    def replace(match):
-        href = match.group(1)
+    def replace(link, href):
         target = target_id(concept_id + ".md", href)
         if target not in redirects:
-            return match.group(0)
+            return link
         suffix = "#" + href.split("#", 1)[1] if "#" in href else ""
-        return match.group(0).replace(href, "/" + redirects[target] + ".md" + suffix)
+        return link.replace(href, "/" + redirects[target] + ".md" + suffix)
 
-    return LINK.sub(replace, body)
+    return rewrite_links(body, replace)
 
 
 MAX_TAGS, MAX_TAG_LENGTH = 64, 64

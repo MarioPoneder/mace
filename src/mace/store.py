@@ -3,6 +3,7 @@
 import base64
 import copy
 import difflib
+import errno
 import fcntl
 import json
 import os
@@ -18,11 +19,15 @@ from .errors import MaceError
 from .limits import PAGE_REVISIONS, REVISION_BYTES
 from .util import (
     atomic_write,
+    check_layout,
     digest,
     dumps,
     exact_case,
     fsync_dir,
+    link_text,
+    new_page_path,
     now,
+    page_link,
     page_path,
     paginate,
     safe_path,
@@ -30,6 +35,7 @@ from .util import (
 )
 
 LOG_ENTRIES = 1000
+MAX_QUERY = 32000  # Characters. The largest context budget, which the query must fit in.
 LOG_TRIMMED = "## Older entries\n\n- Earlier entries were removed to keep this log bounded.\n"
 # Changes MACE makes on its own, such as tag normalization. Never the owner's writing.
 SYSTEM = "mace:system"
@@ -121,6 +127,38 @@ def trim_log(entries):
 def check_verification_filter(verification):
     if verification is not None and verification not in okf.VERIFICATION_STATES:
         raise MaceError("VALIDATION_ERROR", "verification must be verified, stale, or unverified.")
+
+
+def query_words(query):
+    """The words that a search uses: the first 30 different ones, in lower case.
+
+    A repeated word adds nothing to the result, and the full-text index pays for each one.
+    """
+    return list(dict.fromkeys(word.lower() for word in re.findall(r"\w+", query, re.UNICODE)))[:30]
+
+
+def excerpt(body, words):
+    """About 40 words of a page around the first query word, in one pass over the text.
+
+    The snippet function of FTS5 takes time that grows with the square of the matches in a
+    page: two seconds for one page in which the words of the query occur 21,600 times.
+    """
+    # Match case-insensitively on the text itself: lower() can change the length of a string
+    # ("\u0130" becomes two characters), so an index into body.lower() can point elsewhere in body.
+    # Only the first 256 KiB are searched, which bounds the work for each result.
+    match = re.compile("|".join(map(re.escape, words)), re.I).search(body, 0, 262144) if words else None
+    start = match.start() if match else 0
+    for _ in range(80):  # The match can begin inside a word. Go back to the start of that word.
+        if not start or body[start - 1].isspace():
+            break
+        start -= 1
+    lead = body[max(0, start - 200) : start].split()
+    tail = body[start : start + 2000].split()
+    before = lead[-5:]
+    after = tail[: 40 - len(before)]
+    begins = start > 200 or len(lead) > len(before)
+    ends = len(tail) > len(after) or start + 2000 < len(body)
+    return (chr(0x2026) if begins else "") + " ".join(before + after) + (chr(0x2026) if ends else "")
 
 
 class Store:
@@ -317,20 +355,17 @@ class Store:
             "updated_at": now(),
             "revision": str(uuid.uuid4()),
         }
+        # Encode before the first directory exists: a name that is not Unicode text fails here.
+        changes = {
+            "project.json": dumps(p).encode(),
+            "wiki/index.md": b'---\nokf_version: "0.2"\n---\n\n# Knowledge index\n\nNo pages yet.\n',
+            "wiki/log.md": b"# Change log\n",
+        }
         root = self.project_dir(project_id)
         with self.lock(project_id):
             for d in ("wiki", "journal", "staging"):
                 (root / d).mkdir(parents=True, mode=0o700, exist_ok=True)
-            self._transaction(
-                project_id,
-                {
-                    "project.json": dumps(p).encode(),
-                    "wiki/index.md": b'---\nokf_version: "0.2"\n---\n\n# Knowledge index\n\nNo pages yet.\n',
-                    "wiki/log.md": b"# Change log\n",
-                },
-                "human:owner",
-                "Create project",
-            )
+            self._transaction(project_id, changes, "human:owner", "Create project")
         return self.project(project_id)
 
     def ensure_writable(self, project_id):
@@ -379,7 +414,12 @@ class Store:
             for row in self._rows(project_id):
                 if okf.reserved(row["id"] + ".md"):
                     continue
-                normalized = okf.normalize_page(row["markdown"], row["id"] + ".md")
+                try:
+                    normalized = okf.normalize_page(row["markdown"], row["id"] + ".md")
+                except MaceError:
+                    # A page that no longer passes validation keeps its text. One page must not
+                    # stop this for the project at every start; its next write normalizes it.
+                    continue
                 if normalized != row["markdown"]:
                     pages[row["id"]], bases[row["id"]] = normalized, row["revision"]
             if pages:
@@ -407,6 +447,7 @@ class Store:
 
     def _transaction(self, project_id, changes, actor, message, key=None, request_hash=None):
         root = self.project_dir(project_id)
+        check_layout(root, changes)
         txid = str(uuid.uuid4())
         before = {}
         for rel in changes:
@@ -453,9 +494,20 @@ class Store:
                     record.get("message"),
                     record.get("at"),
                 )
-            except OSError:
-                raise  # Storage is unavailable. Keep the journal and try again on the next start.
-            except Exception:
+            except Exception as exc:
+                # Storage is unavailable: keep the journal and try again on the next start. A
+                # path that the filesystem can never hold (a file where a folder must be, a
+                # name that is too long) is not such an error.
+                impossible = (FileExistsError, NotADirectoryError, IsADirectoryError)
+                # EINVAL is left out: SMB, FUSE and other network file systems also answer it
+                # for a directory fsync, and a journal that can still finish must not be dropped.
+                refused_name = (errno.ENAMETOOLONG, errno.EILSEQ)
+                if (
+                    isinstance(exc, OSError)
+                    and not isinstance(exc, impossible)
+                    and exc.errno not in refused_name
+                ):
+                    raise
                 # A record that can never replay must not stop the service. Keep it for
                 # inspection; the startup rescan indexes the files that are on disk.
                 os.replace(journal, journal.with_suffix(".failed"))
@@ -583,7 +635,13 @@ class Store:
             changes = {}
             for path in (root / "wiki").rglob("*.md"):
                 rel = path.relative_to(root / "wiki").as_posix()
+                try:
+                    rel.encode()
+                except UnicodeEncodeError:
+                    continue  # A file name that is not UTF-8 cannot be a concept ID.
                 safe_path(root / "wiki", rel)
+                if not path.is_file():
+                    continue  # A folder named like a page.
                 old = previous.pop(rel[:-3], None)
                 stat = path.stat()
                 signature = (stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino)
@@ -648,7 +706,9 @@ class Store:
             ]
 
     def _summary(self, r):
-        m = json.loads(r["metadata"])
+        # A page from an earlier version can hold NaN or infinity. Readers get strict JSON, so
+        # these values leave as the strings "NaN" and "Infinity".
+        m = json.loads(r["metadata"], parse_constant=str)
         return {
             "project_id": r["project"],
             "concept_id": r["id"],
@@ -787,7 +847,11 @@ class Store:
                     continue
                 path = page_path(cid)
                 current = safe_path(self.project_dir(project_id) / "wiki", path).read_bytes()
-                meta, body = okf.parse(current.decode(), path)
+                try:
+                    meta, body = okf.parse(current.decode(), path)
+                except MaceError as exc:
+                    # Name the page, so that the owner can repair it and merge again.
+                    raise MaceError(exc.code, f"{cid}: {exc.message}", exc.status) from None
                 before = copy.deepcopy(meta)
                 meta["tags"] = [target if t == source else t for t in okf.normalize_tags(meta["tags"])]
                 # Merging two spellings of one tag relabels the page; it does not change its claims.
@@ -834,7 +898,7 @@ class Store:
                 raise MaceError("PAGE_NOT_FOUND", "Page not found.", 404)
             if r["diagnostic"]:
                 raise MaceError("VALIDATION_ERROR", r["diagnostic"])
-            meta = json.loads(r["metadata"])
+            meta = json.loads(r["metadata"], parse_constant=str)
             links = json.loads(r["links"])
             state = okf.verification(meta, r["body"])
             freshness = []
@@ -899,6 +963,8 @@ class Store:
             self.ensure_writable(project_id)
             root = self.project_dir(project_id)
             self.rescan(project_id)
+            with self.sql() as db:
+                known = {r["id"] for r in db.execute("SELECT id FROM pages WHERE project=?", (project_id,))}
             changes = {
                 rel: okf.normalize_page(data.decode(), rel[5:]).encode()
                 if data is not None
@@ -910,6 +976,9 @@ class Store:
             }
             for cid, markdown in pages.items():
                 rel = page_path(cid)
+                if markdown is not None and cid not in known:
+                    # An ID that is not yet a page. A page that exists keeps the ID it has.
+                    new_page_path(cid)
                 current_path = safe_path(root / "wiki", rel)
                 current = current_path.read_bytes() if current_path.exists() else None
                 actual = digest(current) if current is not None else None
@@ -964,9 +1033,11 @@ class Store:
             old_log = (
                 (root / "wiki/log.md").read_text() if (root / "wiki/log.md").exists() else "# Change log\n"
             )
-            entries = ", ".join(f"[{c}](/{c}.md)" for c in pages)
+            # The message and the labels repeat concept IDs. Without brackets they cannot
+            # open a link around the real ones.
+            entries = ", ".join(f"[{link_text(c)}]({page_link(c)})" for c in pages)
             changes["wiki/log.md"] = (
-                f"# Change log\n\n## {now()[:10]}\n\n- {now()} · {actor}: {message} {entries}\n\n"
+                f"# Change log\n\n## {now()[:10]}\n\n- {now()} · {actor}: {link_text(message)} {entries}\n\n"
                 + trim_log(old_log.removeprefix("# Change log").lstrip())
             ).encode()
             p = json.loads((root / "project.json").read_text())
@@ -1006,7 +1077,7 @@ class Store:
             if not create:
                 current_path = safe_path(self.project_dir(project_id) / "wiki", rel)
                 if current_path.exists():
-                    current = okf.parse(current_path.read_text(), rel)[0]
+                    current = okf.parse(current_path.read_text(), rel, stored=True)[0]
             # A writer cannot claim a page is a source capture or that MACE generated it.
             keep_system_metadata(meta, current)
             # Every write, by anyone, ends a verification: only the owner's explicit act renews it,
@@ -1209,7 +1280,10 @@ class Store:
                     or cid.startswith("references/")
                 ):
                     continue
-                meta, body = okf.parse(row["markdown"], cid + ".md")
+                try:
+                    meta, body = okf.parse(row["markdown"], cid + ".md")
+                except MaceError:
+                    continue  # As in a move: a page that no longer passes validation keeps its text.
                 changed = okf.redirect(cid, body, redirects)
                 if changed != body:
                     okf.relinked(meta, body, meta, changed)
@@ -1219,7 +1293,7 @@ class Store:
     def move(self, project_id, concept_id, new_id, expected_revision):
         with self.lock(project_id):
             old = self.read_page(project_id, concept_id)
-            if old["read_only"] or okf.reserved(page_path(new_id)) or okf.system_area(new_id):
+            if old["read_only"] or okf.reserved(new_page_path(new_id)) or okf.system_area(new_id):
                 raise MaceError("FORBIDDEN", "Only knowledge concepts can move.", 403)
             # Moving is also how a page created elsewhere joins concepts/.
             okf.check_new_concept_id(new_id)
@@ -1230,22 +1304,28 @@ class Store:
                 cid = row["id"]
                 if okf.reserved(cid + ".md") or cid.startswith("references/"):
                     continue
-                meta, body = okf.parse(row["markdown"], cid + ".md")
+                try:
+                    meta, body = okf.parse(row["markdown"], cid + ".md")
+                except MaceError:
+                    if cid == concept_id:
+                        raise
+                    # A page that no longer passes validation keeps its text. Its links are
+                    # not rewritten; one page must not stop every move in the project.
+                    continue
                 before = copy.deepcopy(meta)
 
-                def replace(match, cid=cid):
-                    href = match.group(1)
+                def replace(link, href, cid=cid):
                     target = okf.target_id(cid + ".md", href)
                     if target is None:
-                        return match.group(0)
+                        return link
                     target = new_id if target == concept_id else target
                     # Canonicalize all links on a moved page so relative links keep their meaning.
                     if cid == concept_id or target == new_id:
                         suffix = "#" + href.split("#", 1)[1] if "#" in href else ""
-                        return match.group(0).replace(href, "/" + target + ".md" + suffix)
-                    return match.group(0)
+                        return link.replace(href, "/" + target + ".md" + suffix)
+                    return link
 
-                changed = okf.LINK.sub(replace, body)
+                changed = okf.rewrite_links(body, replace)
                 for source in meta.get("sources", []):
                     target = okf.target_id(cid + ".md", source["resource"])
                     if target == concept_id or (cid == concept_id and target):
@@ -1271,13 +1351,16 @@ class Store:
         include_sources=True,
         tags=None,
         verification=None,
+        excerpts=True,
     ):
         wanted = filter_tags(tag, tags)
         check_verification_filter(verification)
+        if len(query) > MAX_QUERY:
+            raise MaceError("LIMIT_EXCEEDED", f"A search query holds at most {MAX_QUERY:,} characters.")
         with self.lock(project_id):
             self.project(project_id)
             paginate([], cursor, limit)
-            words = re.findall(r"\w+", query, re.UNICODE)[:30]
+            words = query_words(query)
             if not words:
                 return {"project_id": project_id, "items": [], "next_cursor": None}
             expr = " OR ".join('"' + w + '"' for w in words)
@@ -1315,11 +1398,12 @@ class Store:
             items = []
             with self.sql() as db:
                 for row in rows[:limit]:
-                    excerpt = db.execute(
-                        "SELECT snippet(search,4,'','','…',40) FROM search WHERE rowid=? AND search MATCH ?",
-                        (row["search_rowid"], expr),
-                    ).fetchone()[0]
-                    items.append({**self._summary(row), "excerpt": excerpt, "rank": row["rank"]})
+                    body = ""
+                    if excerpts:
+                        body = db.execute(
+                            "SELECT body FROM pages WHERE rowid=?", (row["search_rowid"],)
+                        ).fetchone()[0]
+                    items.append({**self._summary(row), "excerpt": excerpt(body, words), "rank": row["rank"]})
             return {
                 "project_id": project_id,
                 "items": items,
@@ -1339,10 +1423,19 @@ class Store:
                 "token_count": 0,
                 "truncated": False,
             }
+            if token_count(result) > max_tokens:
+                # The result repeats the query, and it is serialised again for each passage.
+                # Refuse a query that cannot fit before the search and the page reads.
+                raise MaceError("LIMIT_EXCEEDED", "Query and context envelope exceed the token budget.")
             if len(seed_pages or []) > 200:
                 raise MaceError("LIMIT_EXCEEDED", "Provide at most 200 seed pages.")
             search_result = self.search(
-                project_id, query, 200, include_inactive=include_inactive, include_sources=False
+                project_id,
+                query,
+                200,
+                include_inactive=include_inactive,
+                include_sources=False,
+                excerpts=False,
             )
             result["truncated"] = search_result["next_cursor"] is not None
             ids = list(dict.fromkeys((seed_pages or []) + [i["concept_id"] for i in search_result["items"]]))
@@ -1355,6 +1448,14 @@ class Store:
                     )
                     if not row["id"].startswith("references/") and not okf.reserved(row["id"] + ".md")
                 }
+            # Sections are ranked with the words that the search used: the first 30 different
+            # ones. Every word of a long query, counted in every section, held the lock for minutes.
+            words = query_words(query)
+
+            def relevance(section):
+                text = section.lower()
+                return -sum(text.count(word) for word in words)
+
             for cid in ids:
                 if cid in visited:
                     continue
@@ -1378,8 +1479,7 @@ class Store:
                     notes = "\n".join(
                         line for line in page["body"].splitlines() if re.match(r"^\[\^[^]]+\]:", line)
                     )
-                    words = query.lower().split()
-                    sections.sort(key=lambda s: -sum(s.lower().count(w) for w in words))
+                    sections.sort(key=relevance)
                     for section in sections:
                         passage = {**passage, "markdown": section + "\n\n" + notes}
                         result["passages"].append(passage)

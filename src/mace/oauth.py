@@ -38,8 +38,13 @@ READ, WRITE = "mace:read", "mace:write"
 SCOPES = [READ, WRITE]
 ACCESS_SECONDS, REFRESH_SECONDS = 900, 30 * 86400
 MAX_CLIENTS, MAX_PENDING = 256, 100
-# Unauthenticated registrations and approval requests per remote address and minute.
-RATE_LIMIT, RATE_WINDOW = 30, 60
+# Unauthenticated registrations and approval requests per minute, each kind counted for the whole
+# service. A per-address count means nothing here: every local client shares the loopback address,
+# and every client behind a reverse proxy shares the proxy's. The limit only bounds database churn.
+RATE_LIMIT, RATE_WINDOW = 120, 60
+# A client registered or an approval requested this recently is in the middle of connecting and is
+# never evicted to make room. Each client may have this many pending approvals.
+IN_FLIGHT_SECONDS, PENDING_PER_CLIENT = 300, 3
 
 
 def clean_name(name):
@@ -97,14 +102,11 @@ class OAuth:
             row = db.execute("SELECT data FROM oauth_clients WHERE id=?", (client_id,)).fetchone()
         return OAuthClientInformationFull.model_validate_json(row["data"]) if row else None
 
-    def allow(self, kind, address):
-        """Whether this address may make another unauthenticated request of this kind now."""
+    def allow(self, kind):
+        """Whether the service accepts another unauthenticated request of this kind now."""
         moment = time.monotonic()
         with self.rate_lock:
-            if len(self.attempts) > 4096:
-                # Forget addresses that have been quiet for a window, so the table stays bounded.
-                self.attempts = {k: v for k, v in self.attempts.items() if v and moment - v[-1] < RATE_WINDOW}
-            times = self.attempts.setdefault((kind, address), deque())
+            times = self.attempts.setdefault(kind, deque())
             while times and moment - times[0] >= RATE_WINDOW:
                 times.popleft()
             if len(times) >= RATE_LIMIT:
@@ -115,8 +117,7 @@ class OAuth:
     def limited(self, kind, app):
         async def endpoint(scope, receive, send):
             if scope["type"] == "http" and scope.get("method") != "OPTIONS":
-                address = (scope.get("client") or ("unknown",))[0]
-                if not self.allow(kind, address):
+                if not self.allow(kind):
                     response = JSONResponse(
                         {"error": "slow_down", "error_description": "Too many requests. Wait a minute."},
                         status_code=429,
@@ -171,9 +172,10 @@ class OAuth:
                     r[0]
                     for r in db.execute(
                         """SELECT id FROM oauth_clients WHERE id NOT IN (SELECT client FROM oauth_grants)
+                        AND created < ?
                         ORDER BY id IN (SELECT json_extract(data,'$.client_id') FROM oauth_requests),
                         created, rowid LIMIT ?""",
-                        (excess,),
+                        (int(time.time()) - IN_FLIGHT_SECONDS, excess),
                     )
                 ]
             full = len(stale) < excess
@@ -207,18 +209,30 @@ class OAuth:
         data["params"]["scopes"] = scopes
         with self.store.sql() as db:
             self._cleanup(db)
-            # The oldest pending approvals make room for new ones instead of blocking them.
+            # A client's own older requests make room first, so one client cannot fill the table.
+            db.execute(
+                """DELETE FROM oauth_requests WHERE hash IN (SELECT hash FROM oauth_requests
+                WHERE json_extract(data,'$.client_id')=? ORDER BY expires DESC, rowid DESC LIMIT -1 OFFSET ?)""",
+                (client.client_id, PENDING_PER_CLIENT - 1),
+            )
+            # Then the oldest pending approvals, but never one requested in the last few minutes:
+            # the owner may be about to approve it.
             excess = db.execute("SELECT count(*) FROM oauth_requests").fetchone()[0] - MAX_PENDING + 1
             if excess > 0:
                 db.execute(
-                    "DELETE FROM oauth_requests WHERE hash IN "
-                    "(SELECT hash FROM oauth_requests ORDER BY expires, rowid LIMIT ?)",
-                    (excess,),
+                    "DELETE FROM oauth_requests WHERE hash IN (SELECT hash FROM oauth_requests "
+                    "WHERE expires < ? ORDER BY expires, rowid LIMIT ?)",
+                    (int(time.time()) + 600 - IN_FLIGHT_SECONDS, excess),
                 )
-            db.execute(
-                "INSERT INTO oauth_requests VALUES (?,?,?)",
-                (hashed(request_id), dumps(data), int(time.time()) + 600),
-            )
+            full = db.execute("SELECT count(*) FROM oauth_requests").fetchone()[0] >= MAX_PENDING
+            if not full:
+                db.execute(
+                    "INSERT INTO oauth_requests VALUES (?,?,?)",
+                    (hashed(request_id), dumps(data), int(time.time()) + 600),
+                )
+        # The SDK errors are frozen dataclasses: raise after the database context.
+        if full:
+            raise AuthorizeError("temporarily_unavailable", "Too many pending approvals. Try again later.")
         return self.origin + "/?oauth_request=" + request_id
 
     def _request(self, db, request_id):

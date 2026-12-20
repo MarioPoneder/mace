@@ -229,30 +229,57 @@ class Boundary:
                 principal = OWNER
             scope.setdefault("state", {})["principal"] = principal
             token_context = principal_context.set(principal)
-            received = 0
+            # /api/pair is open to every local process. It takes one short code.
+            if path in ("/authorize", "/token", "/register", "/revoke", "/api/pair"):
+                limit = 65536
+            elif path.startswith("/mcp") and not principal.writable:
+                # Only the vault import of a writable connection carries a document.
+                limit = 1024 * 1024
+            elif (
+                path == "/api/vault"
+                or path.startswith("/api/vaults")
+                or path.startswith("/api/vault/requests/")
+            ):
+                limit = MAX_VAULT + 65536
+            elif path.startswith("/api/vault/"):
+                limit = MAX_DISCLOSURE + 65536
+            else:
+                limit = MAX_ARCHIVE + 1024 * 1024
+            too_large = ("LIMIT_EXCEEDED", "Request exceeds the endpoint body limit.", 413)
+            declared = headers.get("content-length", "")
+            if declared.isascii() and declared.isdigit() and int(declared) > limit:
+                # Refuse a declared size at once, before the application reads any of the body.
+                raise MaceError(*too_large)
+            received, refused, started = 0, False, False
 
             async def bounded_receive():
-                nonlocal received
+                nonlocal received, refused
+                if refused:
+                    return {"type": "http.disconnect"}
                 message = await receive()
                 if message["type"] == "http.request":
                     received += len(message.get("body", b""))
-                    if path in ("/authorize", "/token", "/register", "/revoke"):
-                        limit = 65536
-                    elif (
-                        path == "/api/vault"
-                        or path.startswith("/api/vaults")
-                        or path.startswith("/api/vault/requests/")
-                    ):
-                        limit = MAX_VAULT + 65536
-                    elif path.startswith("/api/vault/"):
-                        limit = MAX_DISCLOSURE + 65536
-                    else:
-                        limit = MAX_ARCHIVE + 1024 * 1024
                     if received > limit:
-                        raise MaceError("LIMIT_EXCEEDED", "Request exceeds the endpoint body limit.", 413)
+                        # A body without Content-Length. End the request for the application as
+                        # a closed connection would, and answer in its place below.
+                        refused = True
+                        return {"type": "http.disconnect"}
                 return message
 
-            await self.app(scope, bounded_receive, secure_send)
+            async def bounded_send(message):
+                nonlocal started
+                if refused and not started:
+                    return  # What the application says about a request that it saw cut off.
+                started = started or message["type"] == "http.response.start"
+                await secure_send(message)
+
+            try:
+                await self.app(scope, bounded_receive, bounded_send)
+            except Exception:
+                if not refused:
+                    raise
+            if refused and not started:
+                raise MaceError(*too_large)
         except MaceError as exc:
             challenge = {}
             if path.startswith("/mcp") and exc.status == 401:
@@ -424,6 +451,14 @@ def create_app(
     @app.exception_handler(MaceError)
     async def error(request, exc):
         return JSONResponse(exc.result(), status_code=exc.status)
+
+    @app.exception_handler(UnicodeEncodeError)
+    async def unicode_error(request, exc):
+        # JSON admits an escape for a lone surrogate. Such a string cannot be stored as UTF-8.
+        return JSONResponse(
+            {"error": {"code": "VALIDATION_ERROR", "message": "Text must be valid Unicode."}},
+            status_code=400,
+        )
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request, exc):

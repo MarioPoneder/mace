@@ -8,7 +8,7 @@ import zipfile
 
 from . import okf
 from .errors import MaceError
-from .util import digest, dumps, now, safe_path
+from .util import check_layout, digest, dumps, now, safe_path
 from .zipsafe import read_entry
 
 MAX_ARCHIVE = 256 * 1024 * 1024
@@ -91,11 +91,20 @@ def import_project(store, payload, name="Imported knowledge"):
         wiki = {p[5:] if full else p: data for p, data in files.items() if not full or p.startswith("wiki/")}
         if not wiki or not any(p.endswith(".md") for p in wiki):
             raise MaceError("VALIDATION_ERROR", "Archive has no Markdown bundle.")
+        # A page inside the file of another page, or a name that is too long, cannot be written.
+        # The check runs before the project exists, at a path of the same length, and with the
+        # two pages that every project has.
+        folder = store.root / "projects" / ("0" * 36) / "wiki"
+        check_layout(folder, {"index.md": b"", "log.md": b"", **wiki})
         warnings = []
         ids = {p[:-3] for p in wiki if p.endswith(".md")}
         for rel, data in wiki.items():
             if rel.endswith(".md"):
-                meta, body = okf.parse(data.decode("utf-8"), rel)
+                try:
+                    meta, body = okf.parse(data.decode("utf-8"), rel)
+                except MaceError as exc:
+                    # Name the page, so that the owner can repair it and import again.
+                    raise MaceError(exc.code, f"{rel}: {exc.message}", exc.status) from None
                 warnings += [f"{rel}: broken link {i}" for i in okf.links(rel, body, meta) if i not in ids]
                 source = meta.get("mace", {}).get("source")
                 if source and rel.startswith("references/"):
@@ -118,7 +127,9 @@ def import_project(store, payload, name="Imported knowledge"):
     with store.lock(p["id"]):
         # Imported pages get the same tag spelling as every other write.
         changes = {
-            "wiki/" + path: okf.normalize_page(data.decode("utf-8"), path).encode()
+            "wiki/" + path: okf.normalize_page(
+                okf.imported_verification(data.decode("utf-8"), path), path
+            ).encode()
             if path.endswith(".md") and not okf.reserved(path)
             else data
             for path, data in wiki.items()
