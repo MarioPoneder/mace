@@ -28,7 +28,7 @@ FRONTMATTER = {
     "type": f'type: "{SURROGATE}"',
     "surrogate pair": 'note: "' + "\\" + "uD83D" + "\\" + 'uDE00"',
 }
-WRITER = Principal("abc123", "agent:abc123", True)
+WRITER = Principal("abc123", "agent:abc123", True, direct_publish=True)
 
 
 def page(extra):
@@ -203,7 +203,10 @@ def test_agent_write_keeps_the_protection_of_a_page_from_an_earlier_version(stor
         ),
         expected_revision=current["revision"],
     )
-    assert repaired["metadata"]["score"] == 1 and repaired["protected"] is True
+    # A protected page: even a connection that publishes directly proposes the change for review.
+    assert repaired["state"] == "needs_review"
+    proposed = Jobs(store, None).review(project, repaired["id"])["items"][0]["after"]
+    assert "score: 1" in proposed and "protected: true" in proposed
 
 
 def test_move_leaves_a_page_that_no_longer_passes_validation(store, project, markdown):

@@ -21,7 +21,7 @@ def setup(client):
     def write(p, cid, md, who=OWNER):
         return service.call("create_page", who, project_id=ids[p], concept_id=cid, markdown=md)
 
-    _, writer = agent(client, writable=True)
+    _, writer = agent(client, writable=True, direct_publish=True)
     write("North", "concepts/acme", page("Acme", "Acme builds rockets. VAT IT12345678901.", True), writer)
     write("North", "concepts/weather", page("Weather", "It rains in spring."))
     write("South", "concepts/acme", page("Acme", "Acme sells rockets abroad. VAT IT 123 456 789 01."))
@@ -98,7 +98,7 @@ async def test_agents_see_connections_only_inside_their_scope(client, setup):
         service.call("list_connections", alone, project_id=ids["North"], concept_id="concepts/acme")["items"]
         == []
     )
-    assert refused(service, alone, "get_topic", topic="acme")["error"]["code"] == "NOT_FOUND"
+    assert refused(service, alone, "get_topic", topic="acme")["error"]["code"] == "TOPIC_NOT_FOUND"
     assert (
         refused(service, alone, "list_connections", project_id=ids["South"], concept_id="concepts/acme")[
             "error"

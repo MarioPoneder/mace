@@ -273,10 +273,19 @@ async def test_accept_and_mark_as_verified(client):
     assert page["verification"] == "verified" and page["protected"] is False
 
 
+def web(title, body=""):
+    """A cited page whose source is a web address: an agent may cite one it has not stored."""
+    return sourced(title, "s1", body).replace(
+        "- id: s1\n  resource: /references/s1/v1.md", "- resource: https://example.com/s1"
+    )
+
+
 @pytest.fixture
 def mcp(client):
     def connect(writable=True):
-        token = client.post("/api/clients", json={"label": "Agent", "writable": writable}).json()["token"]
+        token = client.post(
+            "/api/clients", json={"label": "Agent", "writable": writable, "direct_publish": True}
+        ).json()["token"]
         headers = {
             "Authorization": "Bearer " + token,
             "Accept": "application/json, text/event-stream",
@@ -310,7 +319,7 @@ def test_agent_writes_make_a_verified_page_stale(client, mcp):
         {
             "project_id": p,
             "concept_id": "concepts/alpha",
-            "markdown": sourced("Alpha", "s1"),
+            "markdown": web("Alpha"),
             "idempotency_key": "a",
         },
     )
@@ -339,7 +348,7 @@ def test_agent_writes_make_a_verified_page_stale(client, mcp):
         {
             "project_id": p,
             "concept_id": "concepts/alpha",
-            "markdown": sourced("Alpha", "s1", "Alpha fact, rewritten."),
+            "markdown": web("Alpha", "Alpha fact, rewritten."),
             "expected_revision": page["revision"],
         },
     )
@@ -353,7 +362,7 @@ def test_agents_have_no_way_to_verify(client, mcp):
     assert not any("verif" in name for name in tools)
 
     # A record forged into an agent's text, even with the right fingerprint, is not a verification.
-    markdown = sourced("Beta", "s1")
+    markdown = web("Beta")
     meta, body = okf.parse(markdown, "concepts/beta.md")
     okf.mark_verified(meta, body, "2026-01-01T00:00:00Z")
     forged = call(
@@ -368,7 +377,7 @@ def test_agents_have_no_way_to_verify(client, mcp):
     assert forged["verification"] == "stale"
     assert not any(okf.issued(v) for v in okf.verifications(forged["metadata"]))
     # Nor can an agent assert a verification by hand and have it count as current.
-    asserted = sourced("Gamma", "s1").replace("type: Concept", "type: Concept\nverified:\n- by: human:owner")
+    asserted = web("Gamma").replace("type: Concept", "type: Concept\nverified:\n- by: human:owner")
     gamma = call(
         "create_page",
         {"project_id": p, "concept_id": "concepts/gamma", "markdown": asserted, "idempotency_key": "c"},

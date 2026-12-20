@@ -29,3 +29,9 @@ CONVERTER_ENV = ("MACE_PDF_PAGES", "MACE_EXTRACT_SECONDS")
 # time, and new input stored per hour. Each job can make paid model calls. The owner is not limited.
 AGENT_ACTIVE_JOBS = integer("MACE_AGENT_ACTIVE_JOBS", 20, 1, 1000)
 AGENT_INPUT_BYTES_PER_HOUR = integer("MACE_AGENT_INPUT_MIB_PER_HOUR", 200, 1, 10000) * 1024 * 1024
+# Page changes one agent may have waiting for the owner's review at a time.
+AGENT_OPEN_PROPOSALS = integer("MACE_AGENT_OPEN_PROPOSALS", 50, 1, 1000)
+# MCP calls per agent: a token bucket refilled at this rate per minute, holding at most BURST calls.
+# get_context with a large budget, searches across projects and get_graph count as several calls.
+AGENT_CALLS_PER_MINUTE = integer("MACE_AGENT_CALLS_PER_MINUTE", 120, 1, 100000)
+AGENT_CALL_BURST = integer("MACE_AGENT_CALL_BURST", 30, 5, 100000)

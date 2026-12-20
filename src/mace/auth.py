@@ -8,11 +8,33 @@ import time
 from collections import deque
 from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
-from . import __version__, budgets
+from . import __version__, audit, budgets
 from .errors import MaceError
 from .util import atomic_write, dumps, now
+
+# What a connection may do besides reading, each chosen by the owner per connection:
+# ingest: add sources (ingest_text, ingest_url); pages: propose page changes, moves and deletions,
+# suggest merges, and cancel its own jobs; vault: request vault access or imports, always approved
+# by the owner in the browser.
+CAPABILITIES = ("ingest", "pages", "vault")
+WRITE_CAPABILITIES = frozenset({"ingest", "pages"})
+# Days until a new manual client token expires; None never expires.
+TOKEN_EXPIRY_DAYS = (None, 30, 90, 365)
+DEFAULT_EXPIRY_DAYS = 90
+
+
+def capabilities(values):
+    """Validated capability set, in canonical order. `read` is implied and may be listed."""
+    if values is None:
+        return []
+    if not isinstance(values, (list, tuple, set, frozenset)) or any(
+        v not in (*CAPABILITIES, "read") for v in values
+    ):
+        raise MaceError("VALIDATION_ERROR", "Capabilities are ingest, pages and vault.")
+    return [c for c in CAPABILITIES if c in values]
 
 
 @dataclass(frozen=True)
@@ -23,6 +45,20 @@ class Principal:
     owner: bool = False
     # None: every project, including later ones. Otherwise the only project IDs this client can use.
     projects: frozenset | None = None
+    # Capabilities beyond reading. None derives them from `writable`: ingest and pages.
+    capabilities: frozenset | None = None
+    # Agent page changes publish without review (never on protected pages). Off by default.
+    direct_publish: bool = False
+    # The connection's label as the owner sees it in Settings.
+    name: str = ""
+
+    def __post_init__(self):
+        if self.capabilities is None:
+            derived = CAPABILITIES if self.owner else WRITE_CAPABILITIES if self.writable else ()
+            object.__setattr__(self, "capabilities", frozenset(derived))
+
+    def can(self, capability):
+        return self.owner or capability in self.capabilities
 
 
 principal_context = ContextVar("mace_principal", default=None)
@@ -67,6 +103,53 @@ def project_scope(stored):
     return frozenset(json.loads(stored)) if stored else None
 
 
+capabilities_list = capabilities
+UNSET = object()
+
+
+def stamp(seconds):
+    """An ISO time in UTC for a Unix time, or None."""
+    if not seconds:
+        return None
+    return datetime.fromtimestamp(seconds, timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def touch(store, client_id):
+    """Record that a connection was used, at most once a minute per connection."""
+    cutoff = (datetime.now(timezone.utc) - timedelta(seconds=60)).isoformat().replace("+00:00", "Z")
+    with store.sql() as db:
+        db.execute(
+            "UPDATE clients SET last_used_at=? WHERE id=? AND (last_used_at IS NULL OR last_used_at<?)",
+            (now(), client_id, cutoff),
+        )
+
+
+def principal_of(row, scopes=None):
+    """The principal of a connection's row. OAuth `scopes` further limit what the grant allows."""
+    caps = set(json.loads(row["capabilities"] or "[]"))
+    if scopes is not None and "mace:write" not in scopes:
+        caps -= WRITE_CAPABILITIES
+    return Principal(
+        row["id"],
+        "agent:" + row["id"],
+        bool(caps & WRITE_CAPABILITIES),
+        projects=project_scope(row["projects"]),
+        capabilities=frozenset(caps),
+        direct_publish=bool(row["direct_publish"]),
+        name=row["label"],
+    )
+
+
+def missing_capability(capability):
+    return MaceError(
+        "FORBIDDEN",
+        f"This connection does not have the {capability} capability. The owner can allow it in "
+        "Settings → Agent connections.",
+        403,
+        capability=capability,
+    )
+
+
 def authorize(principal, project_id, action):
     if principal is None:
         raise MaceError("AUTH_REQUIRED", "Pair this browser or provide a client token.", 401)
@@ -76,8 +159,10 @@ def authorize(principal, project_id, action):
         raise MaceError("PROJECT_NOT_FOUND", "Project not found.", 404)
     if action == "admin" and not principal.owner:
         raise MaceError("FORBIDDEN", "Only the paired owner can manage settings.", 403)
-    if action == "write" and not principal.writable:
+    if action == "write" and not (principal.owner or principal.capabilities & WRITE_CAPABILITIES):
         raise MaceError("FORBIDDEN", "This client is read-only.", 403)
+    if action in CAPABILITIES and not principal.can(action):
+        raise missing_capability(action)
     # All clients act for one owner. Project-scoped lookups remain mandatory.
 
 
@@ -90,6 +175,7 @@ class Credentials:
         self.pairing_deadline = 0
         with self.store.sql() as db:
             db.execute("DELETE FROM browser_sessions WHERE expires <= ?", (time.time(),))
+        audit.prune(self.store)
         self.new_pairing_code()
 
     def new_pairing_code(self):
@@ -173,41 +259,145 @@ class Credentials:
             self.store.project(project_id)
         return dumps(ids)
 
-    def create_client(self, label, writable=False, projects=None):
+    def create_client(
+        self,
+        label,
+        writable=False,
+        projects=None,
+        capabilities=None,
+        direct_publish=False,
+        expires_days=DEFAULT_EXPIRY_DAYS,
+    ):
+        """A manual client token. Without capabilities, `writable` grants ingest and pages."""
         if not label.strip() or len(label) > 100:
             raise MaceError("VALIDATION_ERROR", "Client label must contain 1–100 characters.")
+        if expires_days not in TOKEN_EXPIRY_DAYS:
+            raise MaceError("VALIDATION_ERROR", "A token expires after 30, 90 or 365 days, or never.")
+        caps = (
+            capabilities_list(capabilities)
+            if capabilities is not None
+            else (sorted(WRITE_CAPABILITIES) if writable else [])
+        )
         scope = self.scope(projects)
         token, client_id = secrets.token_urlsafe(40), secrets.token_hex(12)
+        expires = int(time.time()) + expires_days * 86400 if expires_days else None
         with self.store.sql() as db:
             db.execute(
-                "INSERT INTO clients(id,label,hash,writable,created,projects) VALUES(?,?,?,?,?,?)",
+                """INSERT INTO clients(id,label,hash,writable,created,projects,capabilities,direct_publish,expires)
+                VALUES(?,?,?,?,?,?,?,?,?)""",
                 (
                     client_id,
                     label.strip(),
                     hashlib.sha256(token.encode()).hexdigest(),
-                    writable,
+                    bool(WRITE_CAPABILITIES.intersection(caps)),
                     now(),
                     scope,
+                    dumps(caps),
+                    bool(direct_publish),
+                    expires,
                 ),
             )
+        audit.record(
+            self.store,
+            "connection.create",
+            client_id=client_id,
+            label=label.strip(),
+            detail={
+                "method": "token",
+                "capabilities": caps,
+                "direct_publish": bool(direct_publish),
+                "projects": "all" if scope is None else len(json.loads(scope)),
+                "expires_days": expires_days,
+            },
+        )
         return {
             "id": client_id,
             "token": token,
             "label": label,
-            "writable": writable,
+            "writable": bool(WRITE_CAPABILITIES.intersection(caps)),
+            "capabilities": caps,
+            "direct_publish": bool(direct_publish),
+            "expires_at": stamp(expires),
             "projects": json.loads(scope) if scope else None,
         }
 
     def set_projects(self, client_id, projects):
         """Narrow or widen a connection. The next request of that client uses the new scope."""
-        scope = self.scope(projects)
+        return self.update_client(client_id, projects=projects)
+
+    def update_client(self, client_id, projects=UNSET, capabilities=None, direct_publish=None):
+        """Change a connection's projects, capabilities or direct publishing. The next request uses them."""
         with self.store.sql() as db:
-            changed = db.execute(
-                "UPDATE clients SET projects=? WHERE id=? AND revoked=0", (scope, client_id)
-            ).rowcount
-        if not changed:
+            row = db.execute("SELECT * FROM clients WHERE id=? AND revoked=0", (client_id,)).fetchone()
+        if not row:
             raise MaceError("CLIENT_NOT_FOUND", "Connection not found or revoked.", 404)
-        return {"id": client_id, "projects": json.loads(scope) if scope else None}
+        changes, detail = {}, {}
+        if projects is not UNSET:
+            changes["projects"] = self.scope(projects)
+            detail["projects"] = "all" if projects is None else len(set(projects))
+        if capabilities is not None:
+            caps = capabilities_list(capabilities)
+            if client_id.startswith("oauth-"):
+                # An OAuth grant keeps to what its client asked for and the owner approved:
+                # the owner may take capabilities away, never add one the token does not carry.
+                granted = set(json.loads(row["capabilities"] or "[]"))
+                if not set(caps) <= granted:
+                    raise MaceError(
+                        "FORBIDDEN",
+                        "An OAuth connection cannot gain capabilities after approval. Reconnect the agent "
+                        "to approve more.",
+                        403,
+                    )
+            changes["capabilities"] = dumps(caps)
+            changes["writable"] = bool(WRITE_CAPABILITIES.intersection(caps))
+            detail["capabilities"] = caps
+        if direct_publish is not None:
+            changes["direct_publish"] = bool(direct_publish)
+            detail["direct_publish"] = bool(direct_publish)
+        if changes:
+            with self.store.sql() as db:
+                db.execute(
+                    "UPDATE clients SET " + ",".join(f"{k}=?" for k in changes) + " WHERE id=?",
+                    (*changes.values(), client_id),
+                )
+            audit.record(
+                self.store, "connection.update", client_id=client_id, label=row["label"], detail=detail
+            )
+        return self.connection(client_id)
+
+    def connection(self, client_id):
+        with self.store.sql() as db:
+            row = db.execute(
+                "SELECT id,label,writable,revoked,created,projects,capabilities,direct_publish,expires,"
+                "last_used_at FROM clients WHERE id=?",
+                (client_id,),
+            ).fetchone()
+        if not row:
+            raise MaceError("CLIENT_NOT_FOUND", "Connection not found or revoked.", 404)
+        return self._describe(row)
+
+    @staticmethod
+    def _describe(row):
+        caps = json.loads(row["capabilities"] or "[]")
+        oauth = row["id"].startswith("oauth-")
+        expires = row["expires"]
+        return {
+            "id": row["id"],
+            "label": row["label"],
+            "writable": bool(WRITE_CAPABILITIES.intersection(caps)),
+            "capabilities": caps,
+            "direct_publish": bool(row["direct_publish"]),
+            "revoked": row["revoked"],
+            "created": row["created"],
+            "projects": json.loads(row["projects"]) if row["projects"] else None,
+            "method": "oauth" if oauth else "token",
+            # OAuth access tokens expire after 15 minutes and refresh tokens after 30 days on their own.
+            "expires_at": stamp(expires),
+            "expired": bool(expires and expires <= time.time()),
+            # A manual token made before tokens could expire: Settings suggests replacing it.
+            "never_expires": not oauth and expires is None,
+            "last_used_at": row["last_used_at"],
+        }
 
     def client(self, token):
         with self.store.sql() as db:
@@ -217,28 +407,30 @@ class Credentials:
             ).fetchone()
         if not row:
             raise MaceError("AUTH_REQUIRED", "Invalid or revoked client token.", 401)
-        return Principal(
-            row["id"], "agent:" + row["id"], bool(row["writable"]), projects=project_scope(row["projects"])
-        )
+        if row["expires"] and row["expires"] <= time.time():
+            raise MaceError(
+                "AUTH_REQUIRED",
+                f"This client token expired on {stamp(row['expires'])[:10]}. Create a new token in "
+                "MACE Settings → Agent connections.",
+                401,
+                expired=True,
+            )
+        return principal_of(row)
 
     def clients(self):
         with self.store.sql() as db:
-            return {
-                "items": [
-                    {
-                        **dict(r),
-                        "projects": json.loads(r["projects"]) if r["projects"] else None,
-                        "method": "oauth" if r["id"].startswith("oauth-") else "token",
-                    }
-                    for r in db.execute(
-                        "SELECT id,label,writable,revoked,created,projects FROM clients ORDER BY created DESC"
-                    )
-                ]
-            }
+            rows = db.execute(
+                "SELECT id,label,writable,revoked,created,projects,capabilities,direct_publish,expires,"
+                "last_used_at FROM clients ORDER BY created DESC"
+            ).fetchall()
+        return {"items": [self._describe(r) for r in rows]}
 
     def revoke(self, client_id):
         with self.store.sql() as db:
+            row = db.execute("SELECT label,revoked FROM clients WHERE id=?", (client_id,)).fetchone()
             db.execute("UPDATE clients SET revoked=1 WHERE id=?", (client_id,))
+        if row and not row["revoked"]:
+            audit.record(self.store, "connection.revoke", client_id=client_id, label=row["label"])
         return {"id": client_id, "revoked": True}
 
     def _secrets(self):

@@ -30,12 +30,15 @@ from pydantic import AnyHttpUrl
 from starlette.responses import JSONResponse
 from starlette.routing import Route, request_response
 
-from .auth import Principal, project_scope
+from . import audit
+from .auth import WRITE_CAPABILITIES, capabilities_list, principal_of
 from .errors import MaceError
 from .util import dumps, now
 
-READ, WRITE = "mace:read", "mace:write"
-SCOPES = [READ, WRITE]
+READ, WRITE, VAULT = "mace:read", "mace:write", "mace:vault"
+SCOPES = [READ, WRITE, VAULT]
+# What each OAuth scope lets the owner grant on the consent page. Reading is always granted.
+SCOPE_CAPABILITIES = {WRITE: ("ingest", "pages"), VAULT: ("vault",)}
 ACCESS_SECONDS, REFRESH_SECONDS = 900, 30 * 86400
 MAX_CLIENTS, MAX_PENDING = 256, 100
 # Unauthenticated registrations and approval requests per minute, each kind counted for the whole
@@ -201,7 +204,9 @@ class OAuth:
             raise AuthorizeError("invalid_request", "A valid S256 PKCE challenge is required.")
         scopes = params.scopes or [READ]
         if READ not in scopes or not set(scopes) <= set(SCOPES):
-            raise AuthorizeError("invalid_scope", "Request mace:read and optionally mace:write.")
+            raise AuthorizeError(
+                "invalid_scope", "Request mace:read and optionally mace:write and mace:vault."
+            )
         if len(params.state or "") > 2048:
             raise AuthorizeError("invalid_request", "State is too large.")
         request_id = secrets.token_urlsafe(32)
@@ -290,14 +295,28 @@ class OAuth:
             )
         return items
 
-    def decide(self, request_id, allow, writable=False, projects=None):
+    def decide(self, request_id, allow, writable=False, projects=None, capabilities=None):
+        """The owner's answer. `capabilities` (ingest, pages, vault) replaces `writable`, which grants
+        ingest and pages; each needs the OAuth scope the client requested for it."""
         # Validate before the request is consumed, so a bad selection can be corrected.
         scope = self.credentials.scope(projects) if allow else None
+        caps = (
+            capabilities_list(capabilities)
+            if capabilities is not None
+            else (sorted(WRITE_CAPABILITIES) if writable else [])
+        )
         with self.store.sql() as db:
             data = self._request(db, request_id)
             params = data["params"]
-            if writable and WRITE not in params["scopes"]:
-                raise MaceError("FORBIDDEN", "This client did not request write access.", 403)
+            for oauth_scope, granted in SCOPE_CAPABILITIES.items():
+                if set(granted) & set(caps) and oauth_scope not in params["scopes"]:
+                    raise MaceError(
+                        "FORBIDDEN",
+                        "This client did not request write access."
+                        if oauth_scope == WRITE
+                        else "This client did not request vault access.",
+                        403,
+                    )
             db.execute("DELETE FROM oauth_requests WHERE hash=?", (hashed(request_id),))
             if not allow:
                 return {
@@ -309,16 +328,19 @@ class OAuth:
                 db.execute("SELECT data FROM oauth_clients WHERE id=?", (data["client_id"],)).fetchone()[0]
             )
             grant_id = "oauth-" + secrets.token_hex(12)
-            scopes = SCOPES if writable else [READ]
+            scopes = [READ] + [s for s, granted in SCOPE_CAPABILITIES.items() if set(granted) & set(caps)]
+            label = clean_name(client.get("client_name")) or "OAuth MCP client"
             db.execute(
-                "INSERT INTO clients(id,label,hash,writable,created,projects) VALUES (?,?,?,?,?,?)",
+                """INSERT INTO clients(id,label,hash,writable,created,projects,capabilities,direct_publish)
+                VALUES (?,?,?,?,?,?,?,0)""",
                 (
                     grant_id,
-                    clean_name(client.get("client_name")) or "OAuth MCP client",
+                    label,
                     hashed(secrets.token_urlsafe(40)),
-                    writable,
+                    bool(WRITE_CAPABILITIES.intersection(caps)),
                     now(),
                     scope,
+                    dumps(caps),
                 ),
             )
             db.execute(
@@ -342,6 +364,17 @@ class OAuth:
                     code_data["expires_at"],
                 ),
             )
+        audit.record(
+            self.store,
+            "connection.create",
+            client_id=grant_id,
+            label=label,
+            detail={
+                "method": "oauth",
+                "capabilities": caps,
+                "projects": "all" if scope is None else len(json.loads(scope)),
+            },
+        )
         return {
             "redirect_uri": construct_redirect_uri(
                 params["redirect_uri"], code=code, state=params["state"], iss=self.issuer
@@ -412,7 +445,8 @@ class OAuth:
             return None
         with self.store.sql() as db:
             row = db.execute(
-                """SELECT t.*,g.client,c.writable,c.projects FROM oauth_tokens t
+                """SELECT t.*,g.client,c.id,c.label,c.writable,c.projects,c.capabilities,c.direct_publish
+                FROM oauth_tokens t
                 JOIN oauth_grants g ON t.grant_id=g.id JOIN clients c ON c.id=g.id
                 WHERE t.hash=? AND t.kind=? AND t.expires>? AND c.revoked=0 AND g.resource=?""",
                 (hashed(token), kind, time.time(), self.resource),
@@ -473,7 +507,8 @@ class OAuth:
         return AccessToken(
             token=token,
             client_id=principal.id,
-            scopes=SCOPES if principal.writable else [READ],
+            scopes=[READ]
+            + [s for s, granted in SCOPE_CAPABILITIES.items() if set(granted) & principal.capabilities],
             resource=self.resource,
             subject="owner",
         )
@@ -484,12 +519,7 @@ class OAuth:
     def principal(self, token):
         row = self._token(token, "access")
         if row:
-            return Principal(
-                row["grant_id"],
-                "agent:" + row["grant_id"],
-                bool(row["writable"]) and WRITE in json.loads(row["scopes"]),
-                projects=project_scope(row["projects"]),
-            )
+            return principal_of(row, json.loads(row["scopes"]))
         return self.credentials.client(token)
 
     async def revoke_token(self, token):

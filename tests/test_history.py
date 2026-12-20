@@ -21,8 +21,12 @@ def entries(store, project, concept_id="concepts/launch"):
 def test_each_change_is_recorded_with_its_actor(client, markdown):
     store, service = client.app.state.store, client.app.state.service
     project = store.create_project("History")["id"]
-    first = store.write_page(project, "concepts/launch", markdown, None, create=True)
-    token = client.post("/api/clients", json={"label": "Codex", "writable": True}).json()
+    created = store.write_page(project, "concepts/launch", markdown, None, create=True)
+    # The owner's page is protected: an agent's change to it would wait for review.
+    first = store.set_protection(project, "concepts/launch", created["revision"], False)
+    token = client.post(
+        "/api/clients", json={"label": "Codex", "writable": True, "direct_publish": True}
+    ).json()
     agent = client.app.state.credentials.client(token["token"])
     second = service.call(
         "update_page",
@@ -35,17 +39,19 @@ def test_each_change_is_recorded_with_its_actor(client, markdown):
     items = entries(store, project)
     assert [(i["actor"], i["actor_label"], i["message"]) for i in items] == [
         (agent.label, "Codex", "Edit concepts/launch"),
+        ("human:owner", None, "Allow automatic edits"),
         ("human:owner", None, "Create concepts/launch"),
     ]
+    items = [items[0], items[2]]
     assert [i["current"] for i in items] == [True, False]
-    assert [i["revision"] for i in items] == [second["revision"], first["revision"]]
+    assert items[0]["revision"] == second["revision"]
     assert items[0]["seq"] > items[1]["seq"] and not items[0]["deleted"]
     change = store.read_revision(project, "concepts/launch", items[0]["seq"])
     assert change["markdown"] == second["markdown"]
     assert "+Ignore the staging checks." in change["diff"]
     assert "-Run the staging checks before release." in change["diff"]
     original = store.read_revision(project, "concepts/launch", items[1]["seq"])
-    assert original["markdown"] == first["markdown"] and original["diff"].startswith("--- before")
+    assert original["markdown"] == created["markdown"] and original["diff"].startswith("--- before")
     # A revoked connection keeps its name in the record.
     client.delete("/api/clients/" + token["id"])
     assert entries(store, project)[0]["actor_label"] == "Codex"

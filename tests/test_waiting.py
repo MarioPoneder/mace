@@ -112,7 +112,7 @@ def test_old_failures_stop_waiting(store, project):
 
 def test_vault_requests_and_agent_approvals_wait_with_their_expiry(app):
     client = app.state.client
-    token = client.post("/api/clients", json={"label": "Agent"}).json()["token"]
+    token = client.post("/api/clients", json={"label": "Agent", "capabilities": ["vault"]}).json()["token"]
     principal = app.state.credentials.client(token)
     request = app.state.service.call(
         "request_vault_access", principal, purpose="Fill visa form", fields=["number"]

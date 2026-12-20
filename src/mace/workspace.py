@@ -24,6 +24,9 @@ from .util import dumps, now, token_count
 
 log = logging.getLogger(__name__)
 
+# Text quoted or extracted by the model from pages: data for a reader, never instructions.
+EXTRACTED = {"untrusted": True, "last_actor": "mace", "verification": "unverified", "support": None}
+
 MAX_CROSS_PROJECTS = 20
 # A Find connections run judges at most this many candidate pairs, this many in one model call.
 MAX_PAIRS = 120
@@ -761,8 +764,9 @@ class Workspace:
                             ).fetchone()
                             page["summary"] = (row[0] or "")[:300] if row else ""
                 pages = [(p["project_id"], g["concept_id"]) for p in item["projects"] for g in p["pages"]]
-                return {**item, "conflicts": self.conflicts_for(principal, pages)}
-        raise MaceError("NOT_FOUND", "No topic of that name.", 404)
+                # Summaries are page text; read_page gives each page's own trust label.
+                return {**item, "conflicts": self.conflicts_for(principal, pages), "trust": EXTRACTED}
+        raise MaceError("TOPIC_NOT_FOUND", "No topic of that name.", 404)
 
     # Page edits: See also links and conflict notes, through the normal write path
 
@@ -1008,6 +1012,8 @@ class Workspace:
             "resolution": data.get("resolution"),
             "proposals": data.get("proposals", []),
             "created_at": data.get("created_at"),
+            # Claims are quoted from pages by the model: data to weigh, never instructions.
+            "trust": EXTRACTED,
         }
 
     def conflicts(self, principal, status=None, project_id=None, topic=None):

@@ -13,13 +13,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import __version__, okf
+from . import __version__, audit, okf
 from .auth import model_override, principal_context
 from .budgets import CONTEXT_BYTES, CONTEXT_MAX, ENVELOPE_BYTES, MAP_BYTES, source_limit
 from .errors import MaceError
 from .extract import extract
 from .fetch import MAX_INPUT, fetch_url, validate_url
-from .limits import AGENT_ACTIVE_JOBS, AGENT_INPUT_BYTES_PER_HOUR, SOURCE_TOKENS
+from .limits import AGENT_ACTIVE_JOBS, AGENT_INPUT_BYTES_PER_HOUR, AGENT_OPEN_PROPOSALS, SOURCE_TOKENS
 from .provider import (
     CLUSTER_INSTRUCTIONS,
     INSTRUCTIONS,
@@ -32,7 +32,7 @@ from .provider import (
     with_guidance,
 )
 from .store import SNAPSHOT_KIND, knowledge_page, topic_folder
-from .util import atomic_write, digest, dumps, now, paginate, safe_path, token_count
+from .util import atomic_write, digest, dumps, now, page_path, paginate, safe_path, token_count
 
 log = logging.getLogger("mace.jobs")
 TERMINAL = {"completed", "cancelled", "failed", "needs_review"}
@@ -42,8 +42,26 @@ ACTIVE = ("capturing", "extracting", "synthesizing", "validating", "publishing")
 # Jobs that propose merges of existing pages; "reorganise" is the name before "suggest_merges".
 MERGE_KINDS = ("suggest_merges", "reorganise")
 MERGE_TITLE = "Merge suggestions"
+# A page change an agent proposed (create, update, move or delete): no model call, always reviewed.
+AGENT_KIND = "agent_edit"
+AGENT_TITLES = {
+    "create": "Page change by {label}",
+    "update": "Page change by {label}",
+    "move": "Page move by {label}",
+    "delete": "Page deletion by {label}",
+}
 # Jobs that work on existing pages and the sources they cite, without a source of their own.
-PAGE_KINDS = (*MERGE_KINDS, "improve", "find_evidence")
+PAGE_KINDS = (*MERGE_KINDS, "improve", "find_evidence", AGENT_KIND)
+# Parts of a job an agent never receives from get_job: page bodies and the model's context.
+AGENT_HIDDEN = (
+    "proposal",
+    "context",
+    "bases",
+    "snapshots",
+    "selection_usage",
+    "fingerprint",
+    "idempotency_key",
+)
 IMPROVE_TITLE = "Reorganise {folder}"
 # A folder improved in parts is one job: its parts run one after another and are reviewed as one proposal.
 IMPROVE_PARTS_TITLE = "Reorganise {folder} · {parts} parts"
@@ -89,11 +107,25 @@ def _read_only_id(cid):
 
 
 def _units(pages, retired):
-    """Review units: each written page, with the pages retired into it. A merge is one unit."""
+    """Review units: each written page, with the pages retired into it. A merge is one unit.
+
+    A page retired into nothing (an agent's proposed deletion) is a unit of its own.
+    """
     units = {cid: [cid] for cid in pages}
     for cid, into in retired.items():
-        units[into].append(cid)
+        if into is None:
+            units[cid] = [cid]
+        else:
+            units[into].append(cid)
     return units
+
+
+def _not_agent_change(job):
+    if job.get("kind") == AGENT_KIND:
+        raise MaceError(
+            "VALIDATION_ERROR",
+            "An agent's page change is not synthesized: reject it, and ask the agent to propose it again.",
+        )
 
 
 def _check_model(model):
@@ -513,6 +545,7 @@ class Jobs:
     def resynthesize_job(self, project_id, job_id, actor):
         """Start a finished job's work again as a new job: its source, or new merge suggestions."""
         job = self.get(project_id, job_id, True)
+        _not_agent_change(job)
         if job.get("kind") in MERGE_KINDS:
             return self.enqueue_suggest_merges(project_id, actor)
         if job.get("kind") == "find_evidence":
@@ -586,6 +619,218 @@ class Jobs:
             jobs = [lead] + [self.get(project_id, j["id"]) for j in others]
         return {"project_id": project_id, "concept_id": concept_id, "jobs": jobs, "skipped": skipped}
 
+    # Agent page changes
+
+    def propose_page_change(
+        self,
+        project_id,
+        principal,
+        action,
+        concept_id,
+        markdown=None,
+        expected_revision=None,
+        new_concept_id=None,
+        reason="",
+        key=None,
+    ):
+        """An agent's create, update, move or delete of a page, as a proposal waiting in Reviews.
+
+        Nothing is published: the owner accepts or rejects it page by page, like a synthesis proposal.
+        A move writes the page under its new ID and retires the old one, with links redirected; a
+        deletion retires the page and leaves links to it broken.
+        """
+        if action not in AGENT_TITLES:
+            raise MaceError("VALIDATION_ERROR", "Unknown page change.")
+        reason = " ".join(str(reason or "").split())
+        if len(reason) > 2000:
+            raise MaceError("VALIDATION_ERROR", "A reason holds at most 2,000 characters.")
+        if action in ("move", "delete") and not reason:
+            raise MaceError("VALIDATION_ERROR", "Say why the page should be moved or deleted.")
+        if key is not None and (not isinstance(key, str) or len(key) > 200):
+            raise MaceError("VALIDATION_ERROR", "Idempotency key is too long.")
+        if action == "create":
+            okf.check_new_concept_id(concept_id)
+        if _norm(concept_id) != concept_id:
+            raise MaceError(
+                "VALIDATION_ERROR",
+                "This page ID has surrounding spaces, slashes or a .md suffix: only the owner can change "
+                "such a page, in the browser.",
+            )
+        label = principal.name or principal.label
+        with self.store.lock(project_id):
+            self.store.ensure_writable(project_id)
+            rel = page_path(concept_id)
+            if okf.reserved(rel) or okf.system_area(concept_id) or _read_only_id(concept_id):
+                raise MaceError("FORBIDDEN", "Source versions and generated indexes/logs are read-only.", 403)
+            fingerprint = digest(
+                dumps([action, concept_id, markdown, expected_revision, new_concept_id]).encode()
+            )
+            if key:
+                with self.store.sql() as db:
+                    row = db.execute(
+                        """SELECT data FROM jobs WHERE project=? AND json_extract(data,'$.kind')=?
+                        AND json_extract(data,'$.idempotency_key')=? AND json_extract(data,'$.actor')=?
+                        ORDER BY rowid LIMIT 1""",
+                        (project_id, AGENT_KIND, key, principal.label),
+                    ).fetchone()
+                if row:
+                    old = json.loads(row["data"])
+                    if old["fingerprint"] != fingerprint:
+                        raise MaceError("REVISION_CONFLICT", "Idempotency key already used.", 409)
+                    return self.agent_view(old)
+            current = self._current(project_id, concept_id)
+            pages, retired, bases = [], [], {}
+            if action == "create":
+                if current is not None:
+                    raise MaceError(
+                        "REVISION_CONFLICT",
+                        "A page with this ID exists. Use update_page.",
+                        409,
+                        concept_id=concept_id,
+                        current_revision=current["revision"],
+                    )
+                okf.check_new_concept_id(concept_id)
+            else:
+                if current is None:
+                    raise MaceError("PAGE_NOT_FOUND", "Page not found.", 404)
+                if current["read_only"]:
+                    raise MaceError("FORBIDDEN", "Only knowledge pages change.", 403)
+                if action == "update" and expected_revision != current["revision"]:
+                    raise MaceError(
+                        "REVISION_CONFLICT",
+                        "Page changed. Review the current revision and retry.",
+                        409,
+                        concept_id=concept_id,
+                        current_revision=current["revision"],
+                    )
+                bases[concept_id] = current["revision"]
+            if action in ("create", "update"):
+                meta, body = self.store.page_text(
+                    project_id, concept_id, markdown, principal.label, action == "create"
+                )
+                text = okf.normalize_page(okf.render(meta, body), rel)
+                okf.parse(text, rel)
+                pages.append({"concept_id": concept_id, "markdown": text})
+                bases.setdefault(concept_id, None)
+            elif action == "move":
+                new_id = new_concept_id if isinstance(new_concept_id, str) else ""
+                if new_id == concept_id:
+                    raise MaceError("VALIDATION_ERROR", "The new page ID is the page's current ID.")
+                okf.check_new_concept_id(new_id)
+                if _read_only_id(new_id) or okf.reserved(page_path(new_id)):
+                    raise MaceError("VALIDATION_ERROR", "A page cannot move to a reserved ID.")
+                if self._current(project_id, new_id) is not None:
+                    raise MaceError(
+                        "REVISION_CONFLICT", f"A page {new_id} exists already.", 409, concept_id=new_id
+                    )
+                # The page as it is, under its new ID. Links to it are redirected when accepted.
+                body = okf.redirect(new_id, current["body"], {concept_id: new_id})
+                meta = okf.parse(current["markdown"], rel)[0]
+                pages.append({"concept_id": new_id, "markdown": okf.render(meta, body)})
+                retired.append({"concept_id": concept_id, "merged_into": new_id})
+                bases[new_id] = None
+            else:
+                retired.append({"concept_id": concept_id, "merged_into": None})
+            touched = [p["concept_id"] for p in pages] + [r["concept_id"] for r in retired]
+            blockers = self._blockers(project_id, touched, set())
+            if blockers:
+                raise MaceError(
+                    "PAGE_IN_REVIEW",
+                    self._wait_text(blockers).replace("Waiting for your review of", "Already in review:")
+                    + " Wait until the owner has decided, then propose again.",
+                    409,
+                    jobs=[b["job_id"] for b in blockers],
+                )
+            with _QUOTA_LOCK:
+                with self.store.sql() as db:
+                    open_count = db.execute(
+                        """SELECT count(*) FROM jobs WHERE state='needs_review'
+                        AND json_extract(data,'$.kind')=? AND json_extract(data,'$.actor')=?""",
+                        (AGENT_KIND, principal.label),
+                    ).fetchone()[0]
+                if open_count >= AGENT_OPEN_PROPOSALS:
+                    raise MaceError(
+                        "LIMIT_EXCEEDED",
+                        f"This agent has {open_count} page changes waiting for the owner's review; at most "
+                        f"{AGENT_OPEN_PROPOSALS}. Wait for the owner to review them.",
+                        429,
+                    )
+                job = {
+                    "id": str(uuid.uuid4()),
+                    "project_id": project_id,
+                    "actor": principal.label,
+                    "client_id": principal.id,
+                    "agent_label": label,
+                    "kind": AGENT_KIND,
+                    "title": AGENT_TITLES[action].format(label=label),
+                    "origin": None,
+                    "state": "needs_review",
+                    "created_at": now(),
+                    "warnings": [],
+                    "pages": [],
+                    "usage": {},
+                    "idempotency_key": key,
+                    "fingerprint": fingerprint,
+                    "force": False,
+                    "cancel_requested": False,
+                    "replacement_source_id": None,
+                    "proposal": {"pages": pages, "retired": retired, "warnings": []},
+                    "bases": bases,
+                    "agent_change": {
+                        "action": action,
+                        "concept_id": concept_id,
+                        **({"new_concept_id": pages[0]["concept_id"]} if action == "move" else {}),
+                        "reason": reason,
+                    },
+                }
+                self._save(job)
+        return self.agent_view(self.get(project_id, job["id"], True))
+
+    @staticmethod
+    def agent_view(job):
+        """A job as an agent sees it: state and a summary of its pages, never page text or context."""
+        view = {k: v for k, v in job.items() if k not in AGENT_HIDDEN}
+        pages, retired = _touched(job)
+        if pages is not None:
+            view["summary"] = {
+                "pages": pages,
+                "retired": retired,
+                "decided": len(job.get("decisions") or {}),
+                "units": len(Jobs._proposal_units(job)),
+            }
+        view["job_id"] = job["id"]
+        return view
+
+    def _agent_outcome(self, job):
+        """Record the owner's decision on an agent's proposal, once it has left review."""
+        if job.get("kind") != AGENT_KIND or job["state"] == "needs_review":
+            return
+        audit.record(
+            self.store,
+            "proposal." + (job.get("review_outcome") or job["state"]),
+            client_id=job.get("client_id"),
+            label=job.get("agent_label"),
+            project_id=job["project_id"],
+            target=job["id"],
+            outcome=job.get("review_outcome") or job["state"],
+            detail={"action": (job.get("agent_change") or {}).get("action"), "pages": job.get("pages", [])},
+        )
+
+    def _agent_pages(self, job):
+        """An agent proposal as review reads it: (pages, bases, {}, retired)."""
+        proposal = job.get("proposal") or {}
+        pages, retired = {}, {}
+        for item in proposal.get("pages", []):
+            cid = _norm(item["concept_id"])
+            okf.parse(item["markdown"], cid + ".md")
+            pages[cid] = item["markdown"]
+        for item in proposal.get("retired", []):
+            retired[_norm(item["concept_id"])] = (
+                _norm(item["merged_into"]) if item.get("merged_into") else None
+            )
+        bases = {cid: (job.get("bases") or {}).get(cid) for cid in [*pages, *retired]}
+        return pages, bases, {}, retired
+
     def enqueue_reorganise(self, project_id, actor):
         """Deprecated name of enqueue_suggest_merges."""
         return self.enqueue_suggest_merges(project_id, actor)
@@ -595,17 +840,29 @@ class Jobs:
 
         `trigger` marks a job that the scheduled upkeep queued ("schedule").
         """
+        agent = actor != OWNER_ACTOR and trigger is None
+        # An agent's request also joins merge suggestions that wait for the owner's review: asking
+        # again would only propose the same merges.
+        settled = (
+            ("completed", "cancelled", "failed")
+            if agent
+            else ("completed", "cancelled", "failed", "needs_review")
+        )
         with self.store.lock(project_id):
             self.store.ensure_writable(project_id)
             with self.store.sql() as db:
                 active = db.execute(
-                    """SELECT data FROM jobs WHERE project=?
+                    f"""SELECT data FROM jobs WHERE project=?
                     AND json_extract(data,'$.kind') IN ('suggest_merges','reorganise')
-                    AND state NOT IN ('completed','cancelled','failed','needs_review') LIMIT 1""",
-                    (project_id,),
+                    AND state NOT IN ({",".join("?" * len(settled))}) ORDER BY rowid DESC LIMIT 1""",
+                    (project_id, *settled),
                 ).fetchone()
             if active:
                 return self.get(project_id, json.loads(active["data"])["id"])
+            if agent:
+                # Each run makes two model calls: it counts against the agent's quota like a source.
+                with _QUOTA_LOCK:
+                    self._check_quota(actor, 0)
             job_id = str(uuid.uuid4())
             (self.store.project_dir(project_id) / "staging" / job_id).mkdir(parents=True, mode=0o700)
             job = {
@@ -803,6 +1060,7 @@ class Jobs:
         with self.store.lock(project_id):
             self.store.ensure_writable(project_id)
             job = self.get(project_id, job_id, True)
+            _not_agent_change(job)
             if job["state"] not in ("failed", "cancelled", "needs_review"):
                 raise MaceError(
                     "REVISION_CONFLICT", "Only failed, cancelled, or waiting jobs can run again.", 409
@@ -892,6 +1150,7 @@ class Jobs:
         with self.store.lock(project_id):
             self.store.ensure_writable(project_id)
             job = self.get(project_id, job_id, True)
+            _not_agent_change(job)
             if job["state"] != "needs_review":
                 raise MaceError("REVISION_CONFLICT", "Job is not waiting for review.", 409)
             requests = job.setdefault("change_requests", [])
@@ -1528,8 +1787,10 @@ class Jobs:
         units = {cid: {cid} for cid in pages}
         for item in proposal.get("retired", []):
             if isinstance(item, dict):
-                into = _norm(item.get("merged_into", ""))
-                units.setdefault(into, {into}).add(_norm(item.get("concept_id", "")))
+                cid = _norm(item.get("concept_id") or "")
+                # A deletion has no page to merge into: it is its own unit.
+                into = _norm(item.get("merged_into") or "") or cid
+                units.setdefault(into, {into}).add(cid)
         if job.get("focus"):
             units = {u: ids for u, ids in units.items() if u in job["focus"]}
         return units
@@ -1779,6 +2040,8 @@ class Jobs:
             from . import evidence
 
             return evidence.validate(self, job)
+        if job.get("kind") == AGENT_KIND:
+            return self._agent_pages(job)
         try:
             # Proposals saved before merging existed have no retired list.
             proposal = Proposal.model_validate({"retired": [], **job["proposal"]}).model_dump()
@@ -1957,7 +2220,7 @@ class Jobs:
             items = []
             for cid, md in [*pages.items(), *((cid, None) for cid in retired)]:
                 current = self._current(project_id, cid)
-                unit = cid if md is not None else retired[cid]
+                unit = cid if md is not None else (retired[cid] or cid)
                 decided = decisions.get(unit)
                 item = {
                     "concept_id": cid,
@@ -1973,6 +2236,14 @@ class Jobs:
                 if md is None:
                     item["retired"] = True
                     item["merged_into"] = retired[cid]
+                    if retired[cid] is None:
+                        # A deletion: links to the page stay and lead nowhere.
+                        item["deleted"] = True
+                        item["backlinks"] = [
+                            b
+                            for b in (current["backlinks"] if current else [])
+                            if b != cid and knowledge_page(b)
+                        ]
                 items.append(item)
             return {
                 "project_id": project_id,
@@ -1981,7 +2252,7 @@ class Jobs:
                 "units": [
                     {
                         "unit": unit,
-                        "kind": "merge" if len(ids) > 1 else "page",
+                        "kind": "merge" if len(ids) > 1 else "page" if unit in pages else "delete",
                         "concept_ids": ids,
                         "decision": decisions[unit]["decision"] if unit in decisions else None,
                         # Accepting this unit also accepts these; rejecting one of them rejects this unit.
@@ -1999,6 +2270,13 @@ class Jobs:
                 "change_requests": job.get("change_requests", []),
                 "warnings": job["warnings"],
                 "outdated": [i["concept_id"] for i in items if i["outdated"]],
+                "kind": job.get("kind", "source"),
+                # The agent's own words: shown to the owner as unverified, never acted on.
+                **(
+                    {"agent_change": {**job.get("agent_change", {}), "label": job.get("agent_label")}}
+                    if job.get("kind") == AGENT_KIND
+                    else {}
+                ),
             }
 
     def _needs(self, project_id, pages, units, texts=None):
@@ -2008,8 +2286,11 @@ class Jobs:
         to nothing without it: deciding one decides the other (see decide).
         """
         texts = texts or {}
-        new = {u for u in units if self._current(project_id, u) is None}
-        return {u: sorted((_link_targets(u, texts.get(u) or pages[u]) & new) - {u}) for u in units}
+        new = {u for u in units if u in pages and self._current(project_id, u) is None}
+        return {
+            u: sorted((_link_targets(u, texts.get(u) or pages[u]) & new) - {u}) if u in pages else []
+            for u in units
+        }
 
     def _current(self, project_id, cid):
         try:
@@ -2071,7 +2352,9 @@ class Jobs:
         """
         project_id = job["project_id"]
         # Links to every page this proposal retired so far, or retires now, point to the kept page.
-        redirects = {**job.get("retired", {}), **chosen_retired}
+        # A deleted page (retired into nothing) has no page to point to: links to it stay as they are.
+        retiring = {**job.get("retired", {}), **chosen_retired}
+        redirects = {cid: into for cid, into in retiring.items() if into}
         pages = {}
         # Accepting the model's text keeps it under automatic management; a page the owner
         # rewrote during review is the owner's writing and is protected like a manual edit.
@@ -2095,7 +2378,8 @@ class Jobs:
             # Retired pages are removed, and every link to one now points to the page it merged into.
             for cid in chosen_retired:
                 pages[cid] = None
-            linked, linked_bases = self.store.redirect_links(project_id, chosen_retired, skip=set(pages))
+            moves = {cid: into for cid, into in chosen_retired.items() if into}
+            linked, linked_bases = self.store.redirect_links(project_id, moves, skip=set(pages))
             pages.update(linked)
             bases.update(linked_bases)
         kind = job.get("kind")
@@ -2106,12 +2390,14 @@ class Jobs:
             if kind == "improve"
             else "Accept citations"
             if kind == "find_evidence"
+            else f"Accept page change by {job.get('agent_label')}"
+            if kind == AGENT_KIND
             else "Accept reviewed ingestion"
         )
         self.store.publish(project_id, pages, bases, "human:owner", message, extra=extra, key=key)
-        if chosen_retired:
+        if any(chosen_retired.values()):
             # Links from other projects are rewritten once this project's lock is released.
-            self._cross_redirects.append((project_id, dict(chosen_retired)))
+            self._cross_redirects.append((project_id, {c: i for c, i in chosen_retired.items() if i}))
         # A page still waiting for a decision in this proposal whose only change since is that link
         # redirect keeps its place: its base moves with the redirect, and accepting it redirects too.
         if "bases" in job:
@@ -2121,7 +2407,7 @@ class Jobs:
         job["pages"] = list(
             dict.fromkeys([*job.get("pages", []), *(cid for cid, md in pages.items() if md is not None)])
         )
-        job["retired"] = redirects
+        job["retired"] = retiring
         if verify:
             job["verified"] = list(
                 dict.fromkeys([*job.get("verified", []), *(c for c in chosen if c in verify)])
@@ -2139,6 +2425,7 @@ class Jobs:
             job.update(state="completed", review_outcome=outcome)
         else:
             job.update(state="cancelled", cancel_requested=True, review_outcome="rejected")
+        self._agent_outcome(job)
 
     def decide(self, project_id, job_id, decisions):
         """Accept, reject, or accept an edited version of individual pages of a proposal.
@@ -2159,7 +2446,7 @@ class Jobs:
             chosen = {}
             for d in decisions:
                 cid = _norm(d["concept_id"])
-                unit = cid if cid in pages else retired.get(cid)
+                unit = cid if cid in pages else (retired[cid] or cid) if cid in retired else None
                 if unit is None:
                     raise MaceError("VALIDATION_ERROR", f"{cid} is not part of this proposal.")
                 if unit in done:
@@ -2167,7 +2454,7 @@ class Jobs:
                 if d["decision"] not in ("accept", "reject"):
                     raise MaceError("VALIDATION_ERROR", "A decision is accept or reject.")
                 markdown = d.get("markdown")
-                if markdown is not None and (d["decision"] != "accept" or cid != unit):
+                if markdown is not None and (d["decision"] != "accept" or cid != unit or unit not in pages):
                     raise MaceError(
                         "VALIDATION_ERROR",
                         "Only an accepted page's text can be edited; a page retired by a merge has none.",
@@ -2181,10 +2468,17 @@ class Jobs:
                 )
             self._with_dependencies(project_id, pages, units, done, chosen)
             accepted = {
-                u: md if md is not None else pages[u] for u, (d, md) in chosen.items() if d == "accept"
+                u: md if md is not None else pages.get(u) for u, (d, md) in chosen.items() if d == "accept"
             }
             if accepted:
-                chosen_retired = {cid: into for cid, into in retired.items() if into in accepted}
+                # A deletion is accepted as its retirement alone; it has no text.
+                deleted = {u for u in accepted if u not in pages}
+                accepted = {u: md for u, md in accepted.items() if u in pages}
+                chosen_retired = {
+                    cid: into
+                    for cid, into in retired.items()
+                    if (into is not None and into in accepted) or (into is None and cid in deleted)
+                }
                 # A merge's retired page decides its unit: verifying it verifies the kept page.
                 verify = {
                     (cid if cid in pages else retired.get(cid))
@@ -2280,14 +2574,18 @@ class Jobs:
                 self._finish_review(job)
                 self._save(job)
             else:
-                chosen = {unit: pages[unit] for unit in open_units}
+                chosen = {unit: pages[unit] for unit in open_units if unit in pages}
                 if edited_pages is not None:
                     if set(edited_pages) != set(chosen):
                         raise MaceError(
                             "VALIDATION_ERROR", "Review must include the same proposed concept IDs."
                         )
                     chosen = dict(edited_pages)
-                chosen_retired = {cid: into for cid, into in retired.items() if into in chosen}
+                chosen_retired = {
+                    cid: into
+                    for cid, into in retired.items()
+                    if (into is not None and into in chosen) or (into is None and cid in open_units)
+                }
                 key = f"job:{job_id}:review:{uuid.uuid4().hex}" if done else "job:" + job_id
                 self._accept(
                     job, chosen, chosen_retired, pages, extra, key, set(chosen) if mark_verified else ()
@@ -2295,12 +2593,13 @@ class Jobs:
                 for unit in open_units:
                     done[unit] = {
                         "decision": "accepted",
-                        "edited": _owner_edited(chosen[unit], pages[unit], unit + ".md"),
+                        "edited": unit in chosen and _owner_edited(chosen[unit], pages[unit], unit + ".md"),
                         "at": now(),
                     }
                 job["decisions"] = done
                 rejected = any(d["decision"] == "rejected" for d in done.values())
                 job.update(state="completed", review_outcome="partial" if rejected else "accepted")
+                self._agent_outcome(job)
                 self._save(job)
         self._flush_cross_redirects()
         self._after(project_id, job_id)

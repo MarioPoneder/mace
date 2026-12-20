@@ -61,7 +61,9 @@ def test_browser_writes_are_normalized(client):
 def test_agent_writes_are_normalized(client):
     store, service = client.app.state.store, client.app.state.service
     p = store.create_project("Agent tags")["id"]
-    token = client.post("/api/clients", json={"label": "Codex", "writable": True}).json()
+    token = client.post(
+        "/api/clients", json={"label": "Codex", "writable": True, "direct_publish": True}
+    ).json()
     agent = client.app.state.credentials.client(token["token"])
     created = service.call(
         "create_page",

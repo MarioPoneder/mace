@@ -36,7 +36,7 @@ def test_precedence(a, b, scoped, expected):
 async def topic(client):
     service = client.app.state.service
     ids = {n: client.post("/api/projects", json={"name": n}).json()["id"] for n in ("North", "South")}
-    _, writer = agent(client, writable=True)
+    _, writer = agent(client, writable=True, direct_publish=True)
     service.call(
         "create_page",
         writer,

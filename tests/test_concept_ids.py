@@ -20,7 +20,7 @@ from mace.jobs import Jobs
 from mace.service import Service
 from mace.store import Store
 
-WRITER = Principal("abc123", "agent:abc123", True)
+WRITER = Principal("abc123", "agent:abc123", True, direct_publish=True)
 PAGE = "---\ntype: Concept\ntitle: {title}\nsources:\n  - resource: https://example.com/x\n---\n\nBody\n"
 
 
