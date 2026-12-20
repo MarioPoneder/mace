@@ -125,7 +125,7 @@ async def test_a_folder_too_large_is_split_by_subfolder_and_a_page_group_too_lar
     batch = client.post(f"/api/projects/{pid}/improve", json={"scope": "all", "confirm": True}).json()
     assert batch["skipped"] == ["concepts/huge/page"] and len(batch["job_ids"]) == 2
     titles = [job_state(client, pid, j)["title"] for j in batch["job_ids"]]
-    assert titles == ["Improve concepts/a", "Improve concepts/a/sub"]
+    assert titles == ["Reorganise concepts/a", "Reorganise concepts/a/sub"]
 
 
 async def test_confirm_queues_a_batch_and_a_rename_is_reviewed_and_redirects_links(paired):
@@ -283,7 +283,9 @@ async def test_the_output_budget_splits_a_folder_and_one_oversize_page_is_left_o
     assert [p for f in big["folders"] for p in f["pages_ids"]] == ids
 
 
-async def test_a_confirmed_run_queues_one_job_per_part_and_a_part_sees_only_its_pages(paired, monkeypatch):
+async def test_a_confirmed_run_queues_one_job_for_the_parts_and_a_part_sees_only_its_pages(
+    paired, monkeypatch
+):
     client, app = paired
     provider = app.state.jobs.provider = Improver()
     monkeypatch.setattr("mace.jobs.IMPROVE_MAX_PAGES", 2)
@@ -291,15 +293,13 @@ async def test_a_confirmed_run_queues_one_job_per_part_and_a_part_sees_only_its_
     ids = flat_folder(client, pid, 3)
 
     batch = client.post(f"/api/projects/{pid}/improve", json={"scope": "all", "confirm": True}).json()
-    assert len(batch["job_ids"]) == 2
-    jobs = [job_state(client, pid, j) for j in batch["job_ids"]]
-    assert [j["title"] for j in jobs] == [
-        "Improve concepts/flat (part 1 of 2)",
-        "Improve concepts/flat (part 2 of 2)",
-    ]
-    assert [j["concept_ids"] for j in jobs] == [ids[0:2], ids[2:3]]
-    assert [(j["part"], j["parts"]) for j in jobs] == [(1, 2), (2, 2)]
-    # Confirming again while they wait queues no part twice, and keeps the parts apart.
+    # The parts of a folder are one job, reviewed as one proposal.
+    [job_id] = batch["job_ids"]
+    job = job_state(client, pid, job_id)
+    assert job["title"] == "Reorganise concepts/flat · 2 parts"
+    assert job["part_pages"] == [ids[0:2], ids[2:3]] and job["parts"] == 2
+    assert job["concept_ids"] == ids
+    # Confirming again while it waits queues nothing twice.
     again = client.post(f"/api/projects/{pid}/improve", json={"scope": "all", "confirm": True}).json()
     assert again["job_ids"] == batch["job_ids"]
 
@@ -327,34 +327,45 @@ async def test_a_confirmed_run_queues_one_job_per_part_and_a_part_sees_only_its_
         }, {}
 
     provider.structured = structured
-    await app.state.jobs.run(pid, batch["job_ids"][0])
+    await app.state.jobs.run(pid, job_id)
     [(payload, instructions)] = provider.inputs
     assert [p["concept_id"] for p in payload["existing_pages"]] == ids[0:2]
     assert {e["id"] for e in payload["evidence"]} == {snapshot_source_id(c) for c in ids[0:2]}
+    assert "earlier_parts" not in payload
     # The map still lists every page, so the part links to the others instead of duplicating them.
     assert {i["concept_id"] for i in payload["wiki_map"]} >= set(ids)
     assert instructions == improve_instructions(True) and IMPROVE_PART_NOTE in instructions
-    failed = job_state(client, pid, batch["job_ids"][0])
+    failed = job_state(client, pid, job_id)
     assert failed["state"] == "failed", failed
     assert "may retire only pages it was given" in failed["error"]["message"]
     assert client.get(f"/api/projects/{pid}/page", params={"concept_id": ids[2]}).status_code == 200
-    # Synthesizing the part again keeps it a part, with the same pages.
-    again = app.state.jobs.resynthesize_job(pid, batch["job_ids"][0], "human:owner")
-    assert again["concept_ids"] == ids[0:2] and again["title"] == "Improve concepts/flat (part 1 of 2)"
+    # Synthesizing it again keeps its parts.
+    again = app.state.jobs.resynthesize_job(pid, job_id, "human:owner")
+    assert (
+        again["part_pages"] == [ids[0:2], ids[2:3]] and again["title"] == "Reorganise concepts/flat · 2 parts"
+    )
 
 
-async def test_a_part_whose_pages_are_gone_finishes_without_a_model_call(paired, monkeypatch):
+async def test_a_part_job_from_before_grouping_still_runs_and_reads(paired, monkeypatch):
     client, app = paired
     provider = app.state.jobs.provider = Improver()
     pid = project(client)
     job = app.state.jobs.enqueue_improve(
         pid, "human:owner", "concepts/flat", False, concept_ids=["concepts/flat/gone"], part=2, parts=3
     )
-    assert job["title"] == "Improve concepts/flat (part 2 of 3)"
+    assert job["title"] == "Reorganise concepts/flat (part 2 of 3)" and "part_pages" not in job
     await app.state.jobs.run(pid, job["id"])
     done = job_state(client, pid, job["id"])
     assert done["state"] == "completed" and provider.inputs == []
     assert done["warnings"] == ["concepts/flat (part 2 of 3) has no pages to improve."]
+
+    # A job saved by an earlier version keeps its title "Improve …" and still reads and lists.
+    old = app.state.jobs.get(pid, job["id"], True)
+    old.update(title="Improve concepts/flat (part 2 of 3)")
+    app.state.jobs._save(old)
+    assert job_state(client, pid, job["id"])["title"] == "Improve concepts/flat (part 2 of 3)"
+    listed = client.get(f"/api/projects/{pid}/jobs").json()["items"]
+    assert "Improve concepts/flat (part 2 of 3)" in [j["title"] for j in listed]
 
 
 class Organiser(Recorder):

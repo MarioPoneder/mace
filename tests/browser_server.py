@@ -1,22 +1,50 @@
 """Isolated browser-test service. The production CLI never imports this module."""
 
+import json
 import os
 
 import uvicorn
 from test_ingestion import FakeProvider
 
+import mace.jobs
 from mace.api import create_app
+from mace.provider import IMPROVE_PART_NOTE
+
+# Small folders are reorganised in parts, so the browser tests see a run in parts end as one review.
+mace.jobs.IMPROVE_MAX_PAGES = int(os.environ.get("MACE_TEST_IMPROVE_MAX_PAGES", "2"))
 
 
 class BrowserProvider(FakeProvider):
     """The ingestion fake, plus the structured calls that merge checks and reorganising make.
 
-    It finds no duplicates and proposes no changes, so those runs finish cleanly in the browser tests.
+    It finds no duplicates, and a folder reorganised in one call needs no change, so those runs finish
+    cleanly. Each part of a folder reorganised in parts revises its first page, so the parts end in review.
     """
 
     async def structured(self, content, instructions, schema):
         if schema.__name__ == "PageClusters":
             return {"clusters": []}, {"total_tokens": 5}
+        if IMPROVE_PART_NOTE in instructions:
+            payload = json.loads(content)
+            cid = payload["existing_pages"][0]["concept_id"]
+            sid = next(e["id"] for e in payload["evidence"] if e.get("concept_id") == cid)
+            title = cid.rsplit("/", 1)[-1].replace("-", " ").title()
+            return {
+                "pages": [
+                    {
+                        "concept_id": cid,
+                        "title": title,
+                        "type": "Concept",
+                        "description": f"About {title}.",
+                        "tags": [],
+                        "body": f"# {title}\n\nRevised.[^{sid}]\n\n[^{sid}]: Page text.",
+                        "source_ids": [sid],
+                    }
+                ],
+                "retired": [],
+                "warnings": [],
+                "needs_review": False,
+            }, {"total_tokens": 5}
         return {
             "pages": [],
             "retired": [],
