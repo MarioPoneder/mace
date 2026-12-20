@@ -3644,3 +3644,16 @@ tr.diff-del td {
   margin-left: 8px;
   font-size: 11px;
 }
+
+.source-filter {
+  margin-bottom: 16px;
+}
+.source-filter .count {
+  margin-left: 4px;
+  font-family: var(--mono);
+  font-size: 11px;
+  opacity: 0.7;
+}
+.source-filter-note {
+  margin: -4px 0 16px;
+}

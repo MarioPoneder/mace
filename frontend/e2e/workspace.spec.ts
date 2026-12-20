@@ -125,10 +125,18 @@ test("pair, create, edit, search, ingestion, and agent settings", async ({
   await page
     .getByRole("button", { name: "Source library", exact: true })
     .click();
-  // The ingested text, plus a snapshot of the page it revised, labelled as such.
-  const ingested = page
-    .locator(".source-card")
-    .filter({ hasNot: page.getByText("Page snapshot", { exact: true }) });
+  // The ingested text shows first; the snapshot of the page it revised sits behind a filter.
+  const filter = page.getByRole("group", { name: "Show sources" });
+  await expect(
+    filter.getByRole("button", { name: /Captured sources/ }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByText("Page snapshot", { exact: true })).toHaveCount(0);
+  await filter.getByRole("button", { name: /Page snapshots/ }).click();
+  await expect(
+    page.locator(".source-card").getByText("Page snapshot", { exact: true }),
+  ).not.toHaveCount(0);
+  await filter.getByRole("button", { name: /Captured sources/ }).click();
+  const ingested = page.locator(".source-card");
   await expect(ingested).toHaveCount(1);
   await ingested
     .getByRole("button", { name: "Read extraction", exact: true })

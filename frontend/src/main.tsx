@@ -437,6 +437,9 @@ function App() {
   const [text, setText] = useState("");
   const [sourceTitle, setSourceTitle] = useState("");
   const [sources, setSources] = useState<any[]>([]);
+  const [sourceFilter, setSourceFilter] = useState<"captured" | "page">(
+    "captured",
+  );
   const [review, setReview] = useState<any | null>(null);
   const [diagnostics, setDiagnostics] = useState<any[]>([]);
   const [settings, setSettings] = useState<any | null>(null);
@@ -2478,6 +2481,42 @@ function App() {
                 <Plus size={16} /> Add sources
               </button>
             </div>
+            {sources.some((s) => s.kind === "page") && (
+              <div
+                className="segmented source-filter"
+                role="group"
+                aria-label="Show sources"
+              >
+                {(
+                  [
+                    ["captured", "Captured sources"],
+                    ["page", "Page snapshots"],
+                  ] as const
+                ).map(([k, label]) => (
+                  <button
+                    key={k}
+                    aria-pressed={sourceFilter === k}
+                    onClick={() => setSourceFilter(k)}
+                  >
+                    {label}{" "}
+                    <span className="count">
+                      {
+                        sources.filter(
+                          (s) => (s.kind === "page") === (k === "page"),
+                        ).length
+                      }
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+            {sourceFilter === "page" &&
+              sources.some((s) => s.kind === "page") && (
+                <p className="muted small source-filter-note">
+                  Copies of wiki pages that Reorganise kept as evidence, so a
+                  claim can be traced to the page text it came from.
+                </p>
+              )}
             {sources.length === 0 ? (
               <div className="empty-state">
                 <Database size={36} />
@@ -2488,98 +2527,107 @@ function App() {
                 </p>
               </div>
             ) : (
-              sources.map((s) => (
-                <article className="panel source-card" key={s.source_id}>
-                  <div>
-                    <Database size={22} />
-                    <h2>{s.title}</h2>
-                  </div>
-                  <p className="muted">
-                    {s.kind === "page" && (
-                      <span className="pill source-kind">Page snapshot</span>
-                    )}{" "}
-                    {s.origin ||
-                      (s.kind === "page"
-                        ? "A wiki page kept as evidence"
-                        : "Local document or pasted text")}
-                  </p>
-                  <FilePicker
-                    className="subtle"
-                    disabled={busy || project.archived}
-                    onFiles={([file]) =>
-                      void run(async () => {
-                        const form = new FormData();
-                        form.append("file", file);
-                        await api(
-                          prefix + "/sources/" + s.source_id + "/replace",
-                          "POST",
-                          form,
-                        );
-                        setNotice(
-                          "Replacement queued. Previous source versions are preserved.",
-                        );
-                        setView("ingest");
-                      })
-                    }
-                  >
-                    Add replacement version
-                  </FilePicker>
-                  <button
-                    className="subtle"
-                    disabled={busy || project.archived}
-                    title="Ask the model again with the stored capture and the current pages. Nothing is fetched again."
-                    onClick={() =>
-                      void run(async () => {
-                        await api(
-                          prefix + "/sources/" + s.source_id + "/resynthesize",
-                          "POST",
-                          {},
-                        );
-                        setJobs(await allItems(prefix + "/jobs"));
-                        setNotice("Synthesizing this source again.");
-                        setView("ingest");
-                      })
-                    }
-                  >
-                    Synthesize again
-                  </button>
-                  {s.versions.map((v: any) => (
-                    <div className="source-version" key={v.hash}>
-                      <span>
-                        {fmtDate(v.captured_at)} ·{" "}
-                        <code>{v.hash.slice(0, 12)}</code>
-                      </span>
-                      <div className="actions">
-                        <button
-                          onClick={() =>
-                            void run(async () => {
-                              await refreshProject();
-                              await loadPage(
-                                "references/" + s.source_id + "/" + v.hash,
-                              );
-                            })
-                          }
-                        >
-                          Read extraction
-                        </button>
-                        <a
-                          className="button"
-                          href={
-                            "/api" +
-                            prefix +
-                            "/assets/" +
-                            s.source_id +
-                            "/" +
-                            v.hash
-                          }
-                        >
-                          <Download size={14} /> Original
-                        </a>
-                      </div>
+              sources
+                .filter(
+                  (s) =>
+                    !sources.some((x) => x.kind === "page") ||
+                    (s.kind === "page") === (sourceFilter === "page"),
+                )
+                .map((s) => (
+                  <article className="panel source-card" key={s.source_id}>
+                    <div>
+                      <Database size={22} />
+                      <h2>{s.title}</h2>
                     </div>
-                  ))}
-                </article>
-              ))
+                    <p className="muted">
+                      {s.kind === "page" && (
+                        <span className="pill source-kind">Page snapshot</span>
+                      )}{" "}
+                      {s.origin ||
+                        (s.kind === "page"
+                          ? "A wiki page kept as evidence"
+                          : "Local document or pasted text")}
+                    </p>
+                    <FilePicker
+                      className="subtle"
+                      disabled={busy || project.archived}
+                      onFiles={([file]) =>
+                        void run(async () => {
+                          const form = new FormData();
+                          form.append("file", file);
+                          await api(
+                            prefix + "/sources/" + s.source_id + "/replace",
+                            "POST",
+                            form,
+                          );
+                          setNotice(
+                            "Replacement queued. Previous source versions are preserved.",
+                          );
+                          setView("ingest");
+                        })
+                      }
+                    >
+                      Add replacement version
+                    </FilePicker>
+                    <button
+                      className="subtle"
+                      disabled={busy || project.archived}
+                      title="Ask the model again with the stored capture and the current pages. Nothing is fetched again."
+                      onClick={() =>
+                        void run(async () => {
+                          await api(
+                            prefix +
+                              "/sources/" +
+                              s.source_id +
+                              "/resynthesize",
+                            "POST",
+                            {},
+                          );
+                          setJobs(await allItems(prefix + "/jobs"));
+                          setNotice("Synthesizing this source again.");
+                          setView("ingest");
+                        })
+                      }
+                    >
+                      Synthesize again
+                    </button>
+                    {s.versions.map((v: any) => (
+                      <div className="source-version" key={v.hash}>
+                        <span>
+                          {fmtDate(v.captured_at)} ·{" "}
+                          <code>{v.hash.slice(0, 12)}</code>
+                        </span>
+                        <div className="actions">
+                          <button
+                            onClick={() =>
+                              void run(async () => {
+                                await refreshProject();
+                                await loadPage(
+                                  "references/" + s.source_id + "/" + v.hash,
+                                );
+                              })
+                            }
+                          >
+                            Read extraction
+                          </button>
+                          <a
+                            className="button"
+                            href={
+                              "/api" +
+                              prefix +
+                              "/assets/" +
+                              s.source_id +
+                              "/" +
+                              v.hash
+                            }
+                          >
+                            <Download size={14} /> Original
+                          </a>
+                        </div>
+                      </div>
+                    ))}
+                  </article>
+                ))
             )}
           </section>
         )}
