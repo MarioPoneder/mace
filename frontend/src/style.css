@@ -381,6 +381,10 @@ small,
   position: relative;
 }
 .topbar {
+  /* Stays in view while the page scrolls, so the bell and MACE's status are always there. */
+  position: sticky;
+  top: 0;
+  z-index: 30;
   height: 76px;
   border-bottom: 1px solid var(--line);
   background: var(--inset);
@@ -769,10 +773,10 @@ textarea::placeholder {
   padding: 24px 17px 16px;
   display: flex;
   flex-direction: column;
-  /* The column fills the window's height, so it never stops short above the bottom. */
+  /* Pinned below the header and as tall as the rest of the window, so it never stops short. */
   height: calc(100vh - 76px);
   position: sticky;
-  top: 0;
+  top: 76px;
 }
 .tree-heading {
   display: flex;

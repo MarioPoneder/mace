@@ -44,7 +44,10 @@ def build(pages):
     other, sources = [], []
     for cid in sorted(pages):
         if cid.startswith("references/"):
-            sources.append(cid)
+            source = (pages[cid].get("mace") or {}).get("source") or {}
+            # Page snapshots are MACE's own record of what a page said, not sources of knowledge.
+            if source.get("kind") != "page":
+                sources.append(cid)
             continue
         if not cid.startswith("concepts/"):
             other.append(cid)
@@ -76,6 +79,15 @@ def build(pages):
     body = listing("concepts")
     if other:
         body += "## Other pages\n\n" + "".join(_entry(c, pages[c]) for c in other) + "\n"
+    # One entry per source: its latest captured version.
+    latest = {}
+    for cid in sources:
+        source = (pages[cid].get("mace") or {}).get("source") or {}
+        key = source.get("id") or cid
+        when = str(source.get("captured_at") or "")
+        if key not in latest or when >= latest[key][0]:
+            latest[key] = (when, cid)
+    sources = sorted(cid for _, cid in latest.values())
     if sources:
         body += "## Sources\n\n" + "".join(_entry(c, pages[c]) for c in sources) + "\n"
     root += body or "No pages yet.\n"
