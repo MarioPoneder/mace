@@ -1551,13 +1551,28 @@ class Jobs:
             )
             held = sorted(set(touched) & pending)
             if held:
-                blockers.append({"job_id": other["id"], "title": other["title"], "concept_ids": held})
+                blockers.append(
+                    {
+                        "job_id": other["id"],
+                        "title": other["title"],
+                        "concept_ids": held,
+                        "in_review": other["state"] == "needs_review",
+                    }
+                )
         return blockers
 
     @staticmethod
     def _wait_text(blockers):
-        parts = [f"{', '.join(b['concept_ids'])} (in “{b['title']}”)" for b in blockers]
-        return "Waiting for your review of " + "; ".join(parts) + "."
+        reviews = [b for b in blockers if b.get("in_review", True)]
+        running = [b for b in blockers if not b.get("in_review", True)]
+        out = []
+        if reviews:
+            parts = [f"{', '.join(b['concept_ids'])} (in “{b['title']}”)" for b in reviews]
+            out.append("Waiting for your review of " + "; ".join(parts) + ".")
+        if running:
+            titles = "; ".join(f"“{b['title']}”" for b in running)
+            out.append(f"Waiting for {titles} to finish: it is changing the same pages.")
+        return " ".join(out)
 
     def _park(self, job, touched):
         """Hold a finished synthesis while a page it touches is in another job's review.

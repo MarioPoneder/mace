@@ -304,3 +304,23 @@ async def test_a_restart_during_a_part_keeps_the_parts_that_replied(paired, monk
     (stage / "part-2.json").write_text("{}")
     jobs._reconcile(dict(job))
     assert jobs.get(pid, job_id, True)["state"] == "queued"
+
+
+def test_a_job_held_by_a_running_reorganise_says_it_waits_for_it_to_finish():
+    from mace.jobs import Jobs
+
+    text = Jobs._wait_text(
+        [
+            {
+                "job_id": "a",
+                "title": "Reorganise concepts · 3 parts",
+                "concept_ids": ["concepts/x"],
+                "in_review": False,
+            },
+            {"job_id": "b", "title": "plan.txt", "concept_ids": ["concepts/y"], "in_review": True},
+        ]
+    )
+    assert text == (
+        "Waiting for your review of concepts/y (in “plan.txt”). "
+        "Waiting for “Reorganise concepts · 3 parts” to finish: it is changing the same pages."
+    )
