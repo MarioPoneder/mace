@@ -253,6 +253,14 @@ test("stale browser draft stays intact and protected ingestion opens review", as
   await page
     .getByRole("button", { name: "Synthesize text", exact: true })
     .click();
+  // Proposals are reviewed on the Reviews screen, not in Add knowledge.
+  await page
+    .getByRole("button", { name: "Open in Reviews" })
+    .click({ timeout: 20000 });
+  await expect(page).toHaveURL(/\/reviews$/);
+  await expect(
+    page.getByRole("button", { name: /^Reviews/ }).locator(".nav-count"),
+  ).toHaveText("1");
   const reviewButton = page.getByRole("button", {
     name: "Review changes",
     exact: true,
@@ -310,6 +318,11 @@ test("stale browser draft stays intact and protected ingestion opens review", as
   ).toBeDisabled();
   await page.getByRole("tab", { name: /Pages changed/ }).click();
   await file.getByRole("button", { name: "Accept", exact: true }).click();
+  // Decided: the proposal leaves Reviews, and Add knowledge shows it completed.
+  await expect(page.getByText("Nothing waits for you.")).toBeVisible();
+  await page
+    .getByRole("button", { name: "Add knowledge", exact: true })
+    .click();
   await expect(
     page.locator(".job").getByText("completed", { exact: true }),
   ).toBeVisible();
@@ -1157,6 +1170,9 @@ test("accepting a page in review can mark it verified", async ({ page }) => {
       text: "Run staging before production and record release ownership.",
     },
   });
+  await page
+    .getByRole("button", { name: "Open in Reviews" })
+    .click({ timeout: 20000 });
   await page
     .getByRole("button", { name: "Review changes", exact: true })
     .click({ timeout: 20000 });

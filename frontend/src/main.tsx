@@ -13,6 +13,7 @@ import {
   Clock3,
   Database,
   HeartPulse,
+  Inbox,
   Download,
   Package,
   Hash,
@@ -43,6 +44,7 @@ import { Combobox } from "./Combobox";
 import { isWikiPage, PageList, SUPPORT_LABEL, supportHint } from "./PageList";
 import { Review } from "./Review";
 import { WikiHealth, topicFolder } from "./WikiHealth";
+import { Reviews } from "./Reviews";
 import {
   ActivityStatus,
   NotificationBell,
@@ -94,7 +96,14 @@ type Page = {
   uncited?: Uncited[];
 };
 type View =
-  "projects" | "wiki" | "ingest" | "sources" | "health" | "settings" | "vault";
+  | "projects"
+  | "wiki"
+  | "ingest"
+  | "sources"
+  | "health"
+  | "reviews"
+  | "settings"
+  | "vault";
 type Provider = "openai" | "anthropic" | "local";
 const providers: Record<
   Provider,
@@ -673,6 +682,20 @@ function App() {
   const { activity, waiting } = useActivity(
     !!connected && !oauthRequestId && !vaultRequestId,
   );
+  // A file dropped outside a drop zone would otherwise open in the tab and leave MACE.
+  useEffect(() => {
+    const block = (e: DragEvent) => {
+      if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
+    };
+    window.addEventListener("dragover", block);
+    window.addEventListener("drop", block);
+    return () => {
+      window.removeEventListener("dragover", block);
+      window.removeEventListener("drop", block);
+    };
+  }, []);
+  const projectReviews =
+    waiting?.reviews.filter((r) => r.project_id === project?.id).length ?? 0;
   const vaultPending = waiting?.counts.vault_requests ?? 0;
   // New waiting items get their own toast, so they never replace a result message.
   const [alert, setAlert] = useState("");
@@ -749,7 +772,7 @@ function App() {
     return () => window.removeEventListener("beforeunload", listener);
   }, [dirty]);
   const jobsUnfinished =
-    (view === "ingest" || view === "health") &&
+    (view === "ingest" || view === "health" || view === "reviews") &&
     jobs.some(
       (j) =>
         !["completed", "failed", "cancelled", "needs_review"].includes(j.state),
@@ -760,7 +783,7 @@ function App() {
     const pid = project.id;
     async function update() {
       try {
-        if (view === "ingest" || view === "health") {
+        if (view === "ingest" || view === "health" || view === "reviews") {
           const list = await allItems("/projects/" + pid + "/jobs");
           if (!cancelled) setJobs(list);
         }
@@ -1166,34 +1189,46 @@ function App() {
             },
           ]}
         />
-        {(["wiki", "ingest", "sources", "health"] as View[]).map((v, i) => (
-          <button
-            key={v}
-            disabled={!project || busy}
-            className={"nav-item " + (view === v ? "active" : "")}
-            onClick={() => {
-              if (v === "health") setHealthFocus(null);
-              navigate(v);
-            }}
-          >
-            {
-              [
-                <BookOpen size={18} />,
-                <Upload size={18} />,
-                <Database size={18} />,
-                <HeartPulse size={18} />,
-              ][i]
-            }
-            {
-              [
-                "Knowledge wiki",
-                "Add knowledge",
-                "Source library",
-                "Wiki health",
-              ][i]
-            }
-          </button>
-        ))}
+        {(["wiki", "reviews", "ingest", "sources", "health"] as View[]).map(
+          (v, i) => (
+            <button
+              key={v}
+              disabled={!project || busy}
+              className={"nav-item " + (view === v ? "active" : "")}
+              onClick={() => {
+                if (v === "health") setHealthFocus(null);
+                navigate(v);
+              }}
+            >
+              {
+                [
+                  <BookOpen size={18} />,
+                  <Inbox size={18} />,
+                  <Upload size={18} />,
+                  <Database size={18} />,
+                  <HeartPulse size={18} />,
+                ][i]
+              }
+              {
+                [
+                  "Knowledge wiki",
+                  "Reviews",
+                  "Add knowledge",
+                  "Source library",
+                  "Wiki health",
+                ][i]
+              }
+              {v === "reviews" && projectReviews > 0 && (
+                <span
+                  className="nav-count pending"
+                  aria-label={projectReviews + " proposals waiting for review"}
+                >
+                  {projectReviews}
+                </span>
+              )}
+            </button>
+          ),
+        )}
         <button
           className={"nav-item " + (view === "vault" ? "active" : "")}
           disabled={busy}
@@ -1264,10 +1299,15 @@ function App() {
               waiting={waiting}
               onReview={(pid, jid) =>
                 void run(() =>
-                  openFromBell(pid, async (id) =>
-                    setReview(
-                      await api("/projects/" + id + "/jobs/" + jid + "/review"),
-                    ),
+                  openFromBell(
+                    pid,
+                    async (id) =>
+                      setReview(
+                        await api(
+                          "/projects/" + id + "/jobs/" + jid + "/review",
+                        ),
+                      ),
+                    { view: "reviews" } as Route,
                   ),
                 )
               }
@@ -2043,8 +2083,18 @@ function App() {
                   "panel intake-card dropzone" + (dragging ? " over" : "")
                 }
                 aria-labelledby="intake-files-title"
-                onDragOver={(e) => {
+                // Every browser needs both cancelled to accept a drop (Safari checks dragenter),
+                // and "copy" shows the plus cursor instead of a refusal.
+                onDragEnter={(e) => {
+                  if (!e.dataTransfer.types.includes("Files")) return;
                   e.preventDefault();
+                  e.dataTransfer.dropEffect = "copy";
+                  setDragging(true);
+                }}
+                onDragOver={(e) => {
+                  if (!e.dataTransfer.types.includes("Files")) return;
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = "copy";
                   setDragging(true);
                 }}
                 onDragLeave={(e) => {
@@ -2060,8 +2110,18 @@ function App() {
                     );
                   else if (busy)
                     setError("Wait for the current action to finish.");
-                  else if (e.dataTransfer.files.length)
-                    void run(() => uploadFiles(e.dataTransfer.files));
+                  else if (e.dataTransfer.files.length) {
+                    const files = Array.from(e.dataTransfer.files);
+                    setNotice(
+                      files.length === 1
+                        ? "Uploading " + files[0].name + "…"
+                        : "Uploading " + files.length + " files…",
+                    );
+                    void run(() => uploadFiles(files));
+                  } else
+                    setError(
+                      "Nothing to add: drop files from your computer, or paste text below.",
+                    );
                 }}
               >
                 <div className="intake-head">
@@ -2076,7 +2136,7 @@ function App() {
                 <div className="intake-body">
                   <span className="mono-label">Files</span>
                   <div className="drop-target">
-                    <span>Drag files here</span>
+                    <span>{dragging ? "Drop to add" : "Drag files here"}</span>
                     <small>
                       {limits.max_input_mib} MiB per file · {limits.batch_items}{" "}
                       per batch
@@ -2280,17 +2340,8 @@ function App() {
                     </div>
                     <div className="actions">
                       {j.state === "needs_review" && (
-                        <button
-                          className="primary"
-                          onClick={() =>
-                            void run(async () =>
-                              setReview(
-                                await api(prefix + "/jobs/" + j.id + "/review"),
-                              ),
-                            )
-                          }
-                        >
-                          Review changes
+                        <button onClick={() => navigate("reviews")}>
+                          <Inbox size={15} /> Open in Reviews
                         </button>
                       )}
                       {j.state === "completed" && (
@@ -2332,6 +2383,7 @@ function App() {
                         "cancelled",
                         "failed",
                         "publishing",
+                        "needs_review",
                       ].includes(j.state) && (
                         <button
                           disabled={
@@ -2494,6 +2546,34 @@ function App() {
           </section>
         )}
 
+        {view === "reviews" && project && (
+          <Reviews
+            jobs={jobs}
+            proposals={(waiting?.reviews || []).filter(
+              (r) => r.project_id === project.id,
+            )}
+            readOnly={project.archived}
+            busy={busy}
+            onReview={(id) =>
+              void run(async () =>
+                setReview(await api(prefix + "/jobs/" + id + "/review")),
+              )
+            }
+            onDiscard={(id) => {
+              if (
+                !window.confirm(
+                  "Discard this proposal? Its changes are not published. You can synthesize the source again later.",
+                )
+              )
+                return;
+              void run(async () => {
+                await api(prefix + "/jobs/" + id + "/cancel", "POST");
+                setJobs(await allItems(prefix + "/jobs"));
+              });
+            }}
+            onOpenPage={openLinked}
+          />
+        )}
         {view === "health" && project && (
           <WikiHealth
             prefix={prefix}

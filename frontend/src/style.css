@@ -399,6 +399,14 @@ small,
   min-width: 0;
   overflow-wrap: anywhere;
 }
+/* Short crumbs never break mid-word; a long one shortens with an ellipsis instead. */
+.breadcrumb > .crumb,
+.breadcrumb > span:not(.page-path span) {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
 .breadcrumb .crumb {
   border: 0;
   background: none;
@@ -1261,9 +1269,16 @@ code {
 .drop-target small {
   color: var(--faint);
 }
+.drop-target {
+  transition:
+    background 0.12s,
+    border-color 0.12s;
+}
 .dropzone.over .drop-target {
-  border-color: var(--text);
-  border-style: solid;
+  border: 2px solid var(--text);
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
 }
 .intake-foot {
   display: flex;
@@ -3366,4 +3381,157 @@ tr.diff-del td {
 }
 .health-pages .link-button:hover {
   text-decoration-color: currentColor;
+}
+
+/* Reviews: proposals waiting for the owner, and the jobs held behind them. */
+.review-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+.review-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 16px;
+  align-items: start;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  padding: 20px 24px;
+}
+.review-card-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-input);
+  background: var(--inset);
+  color: var(--muted);
+}
+.review-card-main h2 {
+  font-size: 16px;
+  line-height: 1.35;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.review-card-meta {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.review-card-pages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 12px;
+}
+.page-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 2px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: none;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.page-chip:hover {
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+.review-notes-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 12px;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.review-notes-toggle:hover {
+  color: var(--text);
+}
+.review-notes {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.review-notes li {
+  display: flex;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.review-notes svg {
+  flex: none;
+  margin-top: 4px;
+}
+.review-card-actions {
+  display: flex;
+  gap: 8px;
+}
+.held {
+  margin-top: 32px;
+}
+.held h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+}
+.held h2 > span {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 500;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 0 7px;
+  color: var(--muted);
+}
+.held > p {
+  max-width: 70ch;
+}
+.held ul {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.held li {
+  display: grid;
+  gap: 2px;
+  font-size: 13px;
+  padding: 10px 14px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-input);
+}
+@media (max-width: 720px) {
+  .review-card {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 16px;
+  }
+  .review-card-icon {
+    display: none;
+  }
+}
+
+.review-card-meta .outdated-pill {
+  margin-left: 8px;
+  font-size: 11px;
 }
