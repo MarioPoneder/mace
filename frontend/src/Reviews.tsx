@@ -102,7 +102,9 @@ export function Reviews({
             );
             const open = notesOpen.includes(j.id);
             const p = proposals.find((x) => x.job_id === j.id);
-            const pages = p ? [...p.pages, ...p.retired] : j.pages || [];
+            // The pages the proposal writes; pages it folds into others are counted apart.
+            const pages = p ? p.pages : j.pages || [];
+            const folded = p ? p.retired.length : 0;
             return (
               <li key={j.id} className="review-card">
                 <div className="review-card-icon" aria-hidden="true">
@@ -113,6 +115,8 @@ export function Reviews({
                   <p className="review-card-meta">
                     {kind.label} · {when(j.updated_at || j.created_at)} ·{" "}
                     {pages.length === 1 ? "1 page" : `${pages.length} pages`}
+                    {folded > 0 &&
+                      ` · folds ${folded} page${folded === 1 ? "" : "s"} into others`}
                     {p?.outdated && (
                       <span className="pill outdated-pill">
                         Pages changed since

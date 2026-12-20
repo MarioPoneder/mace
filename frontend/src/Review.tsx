@@ -31,6 +31,10 @@ export type ReviewData = {
     kind: "page" | "merge";
     concept_ids: string[];
     decision: "accept" | "reject" | null;
+    // New pages of this proposal the page links to: they are accepted or rejected with it.
+    needs?: string[];
+    // The parts of a folder improved in parts that wrote this page, when more than one did.
+    parts?: number[] | null;
   }[];
   pending?: string[];
   sources?: { job_id: string; source_id: string; title: string }[];
@@ -269,6 +273,8 @@ export function Review({
               .map((r) => r.concept_id),
           ],
           decision: null,
+          needs: [] as string[],
+          parts: null as number[] | null,
         }));
     return list.map((u) => {
       const kept =
@@ -601,6 +607,22 @@ export function Review({
                       <span className="pill">
                         Merges {u.retired.length} page
                         {u.retired.length === 1 ? "" : "s"}
+                      </span>
+                    )}
+                    {u.parts && (
+                      <span
+                        className="pill"
+                        title="Several parts of this run wrote this page; the later part saw the earlier version, and its version is proposed"
+                      >
+                        Written by parts {u.parts!.join(" and ")}
+                      </span>
+                    )}
+                    {!decided && (u.needs?.length ?? 0) > 0 && (
+                      <span
+                        className="pill"
+                        title="This page links to new pages of this proposal: accepting it accepts them too, and rejecting them rejects it"
+                      >
+                        Goes with {u.needs!.join(", ")}
                       </span>
                     )}
                     {protectedPages.has(u.unit) && (
