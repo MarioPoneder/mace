@@ -495,3 +495,25 @@ def test_change_log_stays_bounded(store, project, markdown, monkeypatch):
     log = store.read_page(project, "log")["markdown"]
     assert log.count("\n## ") == 5 and log.count("## Older entries") == 1
     assert log.index("Edit concepts/launch") < log.index("## Older entries")
+
+
+def test_files_added_outside_mace_are_listed_in_the_index_after_a_rescan(store, project, markdown):
+    store.write_page(project, "concepts/ops/launch", markdown, None, create=True)
+    wiki = store.project_dir(project) / "wiki"
+    (wiki / "concepts/ops/backups.md").write_text(markdown.replace("title: ", "title: Backups ", 1))
+    (wiki / "concepts/ops/launch.md").unlink()
+    store.rescan(project)
+    root = (wiki / "index.md").read_text()
+    assert "Ops](/concepts/ops/index.md) — 1 page" in root
+    folder = (wiki / "concepts/ops/index.md").read_text()
+    assert "/concepts/ops/backups.md" in folder and "/concepts/ops/launch.md" not in folder
+    # A second rescan finds nothing new: the indexes it wrote are not changes of their own.
+    revision = store.project(project)["revision"]
+    store.rescan(project)
+    assert store.project(project)["revision"] == revision
+
+
+def test_the_page_count_leaves_out_sources_and_generated_pages(store, project, markdown):
+    store.write_page(project, "concepts/ops/launch", markdown, None, create=True)
+    store.write_page(project, "concepts/plan", markdown, None, create=True)
+    assert store.project(project)["page_count"] == 2

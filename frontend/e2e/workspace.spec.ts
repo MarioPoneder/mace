@@ -815,10 +815,11 @@ test("pages are grouped by topic folder and search explains its results", async 
   await page.reload();
   const pages = page.getByRole("navigation", { name: "Pages" });
 
-  // Each topic folder is a group with a count; its generated index is its overview.
+  // Each topic folder is a group with a count of its pages; its generated index is not one of them.
   const ops = pages.getByRole("button", { name: /^Ops/ });
   await expect(ops).toHaveAttribute("aria-expanded", "true");
-  await expect(ops).toContainText("4");
+  await expect(ops).toContainText("3");
+  await expect(pages.getByRole("link", { name: /^Ops$/ })).toHaveCount(0);
   await expect(pages.getByRole("button", { name: /Invoices/ })).toBeVisible();
   await expect(pages.locator(".page-link.inactive")).toContainText(
     "Old runbook",
