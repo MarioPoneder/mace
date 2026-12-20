@@ -93,7 +93,7 @@ class Workspace:
     def __init__(self, store, jobs=None, provider=None):
         self.store, self.jobs = store, jobs
         self._provider = provider
-        self._wake = None
+        self._wake = self._loop = None
         self.ensure_tables()
 
     @property
@@ -491,12 +491,13 @@ class Workspace:
             **({"trigger": trigger} if trigger else {}),
         }
         self._save_run(run)
-        if self._wake is not None:
-            self._wake.set()
+        if self._loop is not None:
+            # Called from a request thread: wake the worker on its own loop.
+            self._loop.call_soon_threadsafe(self._wake.set)
         return run
 
     async def worker(self):
-        self._wake = asyncio.Event()
+        self._wake, self._loop = asyncio.Event(), asyncio.get_running_loop()
         for run in await asyncio.to_thread(self.runs):
             if run["state"] == "running":
                 run.update(state="failed", error="The service stopped during this run.")

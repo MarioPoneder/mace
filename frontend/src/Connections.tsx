@@ -207,7 +207,7 @@ export function ConnectionsHealth({
           </button>
         )}
         {conflicts > 0 && (
-          <button className="link-button conflict" onClick={onOpenReviews}>
+          <button className="link-button is-conflict" onClick={onOpenReviews}>
             <AlertTriangle size={14} /> {plural(conflicts, "open conflict")}
           </button>
         )}
@@ -501,11 +501,11 @@ function ConflictCard({
         : null;
   return (
     <article
-      className="cross-card conflict"
+      className="cross-card is-conflict"
       aria-label={`Conflict: ${k.topic}`}
     >
       <header>
-        <span className="relation conflict">
+        <span className="relation is-conflict">
           <AlertTriangle size={13} /> Conflict
         </span>
         <strong>{k.topic}</strong>
@@ -549,14 +549,14 @@ function ConflictCard({
                 disabled={busy}
                 onClick={() => onAct("update_a")}
               >
-                Update “{k.a.title}”
+                Update in {k.a.project_name}
               </button>
               <button
                 className={k.suggestion === "update_b" ? "primary" : ""}
                 disabled={busy}
                 onClick={() => onAct("update_b")}
               >
-                Update “{k.b.title}”
+                Update in {k.b.project_name}
               </button>
             </>
           )}

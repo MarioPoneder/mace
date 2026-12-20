@@ -3843,8 +3843,12 @@ tr.diff-del td {
 }
 .graph-modes {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+.graph-modes button {
+  white-space: nowrap;
 }
 .graph-modes > button {
   min-height: 34px;
@@ -4148,7 +4152,9 @@ tr.diff-del td {
 }
 
 /* Links to pages of other projects. */
-.cross-link .project-chip {
+.cross-link .project-chip,
+.cross-side .project-chip,
+.other-projects .project-chip {
   display: inline-block;
   margin-left: 5px;
   padding: 0 6px;
@@ -4195,18 +4201,23 @@ tr.diff-del td {
   padding: 0;
   border: 0;
   border-radius: 0;
+  background: none;
   font-weight: 600;
   gap: 6px;
+  justify-content: flex-start;
   text-align: left;
+}
+.cross-side .project-chip {
+  margin-left: 0;
 }
 .connections-status .link-button:hover,
 .cross-side.link-button:hover {
   background: none;
   text-decoration: underline;
 }
-.link-button.conflict,
+.link-button.is-conflict,
 .conflict-count,
-.relation.conflict {
+.relation.is-conflict {
   color: var(--danger);
 }
 .cross-reviews {
@@ -4221,7 +4232,7 @@ tr.diff-del td {
   display: grid;
   gap: 12px;
 }
-.cross-card.conflict {
+.cross-card.is-conflict {
   border-color: var(--danger-line);
 }
 .cross-card header {
