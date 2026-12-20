@@ -299,7 +299,20 @@ test("stale browser draft stays intact and protected ingestion opens review", as
     exact: true,
   });
   await expect(acceptButton).toBeDisabled();
+  const again = page.waitForResponse((r) => r.url().endsWith("/retry"));
   await page.getByRole("button", { name: "Synthesize again" }).click();
+  expect((await again).ok()).toBe(true);
+  // The new proposal is written in the background: wait for it before opening it.
+  await expect
+    .poll(
+      async () =>
+        (
+          await (await page.request.get(`/api/projects/${pid}/jobs`)).json()
+        ).items.some((j: any) => j.state === "needs_review"),
+      { timeout: 30000 },
+    )
+    .toBe(true);
+  await page.reload();
 
   await reviewButton.click({ timeout: 20000 });
   await expect(
