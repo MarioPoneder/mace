@@ -1,0 +1,357 @@
+"""Find evidence: citations from the project's own sources for uncited paragraphs, never rewrites."""
+
+import json
+
+import pytest
+from engine_fakes import Recorder, ingest, job_state, project
+
+from mace import evidence, okf
+
+GUIDE = """# Release guide
+
+## Staging
+
+Every release runs the staging checks before production. The checks cover database migrations.
+
+## Schedule
+
+Releases ship every Tuesday after the review meeting.
+
+## Unrelated
+
+Penguins live in the southern hemisphere and eat krill.
+"""
+
+
+@pytest.fixture(autouse=True)
+def no_provider_keys(monkeypatch):
+    for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def write(client, pid, cid, body, title=None):
+    title = title or cid.rsplit("/", 1)[-1].title()
+    markdown = f"---\ntype: Concept\ntitle: {title}\n---\n\n# {title}\n\n{body}\n"
+    response = client.post(f"/api/projects/{pid}/pages", json={"concept_id": cid, "markdown": markdown})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def read(client, pid, cid):
+    return client.get(f"/api/projects/{pid}/page", params={"concept_id": cid}).json()
+
+
+class Finder(Recorder):
+    """Answers each paragraph by its words: staging is supported, weekly contradicted, the rest not found."""
+
+    def __init__(self):
+        super().__init__(by_title=True)
+        self.evidence_calls = []
+
+    async def structured(self, content, instructions, schema):
+        assert schema is evidence.EvidenceFindings
+        payload = json.loads(content)
+        self.evidence_calls.append(payload)
+        findings = []
+        for p in payload["paragraphs"]:
+            passage = p["passages"][0] if p["passages"] else None
+            text = p["text"].lower()
+            if "staging" in text and "invented" not in text and passage:
+                findings.append(
+                    {
+                        "paragraph_id": p["paragraph_id"],
+                        "outcome": "supported",
+                        "source_id": passage["source_id"],
+                        "quote": "Every release runs the staging checks before production.",
+                        "explanation": "",
+                    }
+                )
+            elif "weekly" in text and passage:
+                findings.append(
+                    {
+                        "paragraph_id": p["paragraph_id"],
+                        "outcome": "contradicted",
+                        "source_id": passage["source_id"],
+                        "quote": "Releases ship every Tuesday",
+                        "explanation": "The guide says Tuesdays, not Fridays.",
+                    }
+                )
+            elif "invented" in text and passage:
+                # A quote the source does not hold is not evidence.
+                findings.append(
+                    {
+                        "paragraph_id": p["paragraph_id"],
+                        "outcome": "supported",
+                        "source_id": passage["source_id"],
+                        "quote": "Releases are invented by robots.",
+                        "explanation": "",
+                    }
+                )
+            else:
+                findings.append(
+                    {
+                        "paragraph_id": p["paragraph_id"],
+                        "outcome": "not_found",
+                        "source_id": "",
+                        "quote": "",
+                        "explanation": "",
+                    }
+                )
+        return {"findings": findings}, {"total_tokens": 7}
+
+
+async def setup(client, app):
+    provider = app.state.jobs.provider = Finder()
+    pid = project(client)
+    source = await ingest(client, app, pid, "guide", GUIDE)
+    assert source["state"] == "completed", source
+    body = (
+        "Releases run the staging checks before production.\n\n"
+        "Releases ship weekly release on Fridays.\n\n"
+        "The moon is made of cheese.\n\n"
+        "- Releases are invented by robots during staging checks.\n\n"
+        "| Step | Owner |\n| --- | --- |\n| Staging checks before production | Ops |"
+    )
+    write(client, pid, "concepts/ops/release", body, "Release")
+    return provider, pid, source["source_id"]
+
+
+def run_job(client, pid, data):
+    batch = client.post(f"/api/projects/{pid}/find-evidence", json={**data, "confirm": True})
+    assert batch.status_code == 200, batch.text
+    batch = batch.json()
+    [job_id] = batch["job_ids"]
+    return batch, job_id
+
+
+async def test_uncited_paragraphs_and_bounded_passages(paired, monkeypatch):
+    client, app = paired
+    app.state.jobs.provider = Finder()
+    pid = project(client)
+    text = "\n\n".join(f"Staging checks matter, part {n}. " + "word " * 400 for n in range(6))
+    await ingest(client, app, pid, "notes", text)
+    write(
+        client, pid, "concepts/a/page", "Nothing cited here.\n\nStaging checks matter.[^x]\n\n[^x]: A note."
+    )
+    store = app.state.jobs.store
+    # The source's own page cites it; a missing page is skipped.
+    [page] = evidence.uncited_paragraphs(
+        store, pid, ["concepts/a/page", "concepts/a/missing", "concepts/notes"]
+    )
+    assert page["concept_id"] == "concepts/a/page"
+    assert [p["text"] for p in page["paragraphs"]] == ["Nothing cited here."]
+
+    library = evidence.Library(store, pid)
+    passages = library.passages("Staging checks matter.")
+    assert len(passages) == evidence.PASSAGES_PER_PARAGRAPH
+    assert all(len(p["text"]) <= evidence.PASSAGE_CHARS + 2 for p in passages)
+    assert len({p["source_id"] for p in passages}) == 1
+    monkeypatch.setattr(evidence, "PASSAGES_PER_PARAGRAPH", 2)
+    assert len(library.passages("Staging checks matter.")) == 2
+    # Words no source holds, or only common ones, find nothing.
+    assert library.passages("Penguins eat krill.") == []
+    assert library.passages("It is the one.") == []
+    # A page snapshot is what a page said, never a passage of evidence.
+    store.snapshot_page(pid, "concepts/a/page")
+    assert evidence.Library(store, pid).passages("Nothing cited here at all") == []
+
+
+async def test_supported_paragraphs_get_a_citation_and_nothing_else_changes(paired):
+    client, app = paired
+    provider, pid, sid = await setup(client, app)
+    before = read(client, pid, "concepts/ops/release")
+    assert before["support"] == "unsupported" and before["protected"] is True
+
+    batch, job_id = run_job(client, pid, {"scope": "folders", "folders": ["concepts/ops"]})
+    assert batch["scope"] == "find_evidence" and batch["title"] == "Find evidence · concepts/ops"
+    job = job_state(client, pid, job_id)
+    assert job["kind"] == "find_evidence" and job["title"] == "Find evidence · concepts/ops"
+    await app.state.jobs.run(pid, job_id)
+    job = job_state(client, pid, job_id)
+    # A protected page, like every page, waits for the owner.
+    assert job["state"] == "needs_review", job
+    assert job["evidence"] == {"supported": 2, "contradicted": 1, "not_found": 2}
+
+    # The moon paragraph shares no words with any source: it never reaches the model.
+    sent = [p["text"] for call in provider.evidence_calls for p in call["paragraphs"]]
+    assert not any("cheese" in t for t in sent)
+    for call in provider.evidence_calls:
+        for p in call["paragraphs"]:
+            assert 0 < len(p["passages"]) <= evidence.PASSAGES_PER_PARAGRAPH
+            assert all(len(x["text"]) <= evidence.PASSAGE_CHARS + 2 for x in p["passages"])
+
+    review = client.get(f"/api/projects/{pid}/jobs/{job_id}/review").json()
+    [item] = review["items"]
+    assert item["concept_id"] == "concepts/ops/release" and "retired" not in item
+    assert [u["kind"] for u in review["units"]] == ["page"]
+    after = item["after"]
+    _, old_body = okf.parse(before["markdown"], "x.md")
+    meta, new_body = okf.parse(after, "x.md")
+    assert f"Releases run the staging checks before production.[^{sid}]" in new_body
+    assert f"| Staging checks before production | Ops[^{sid}] |" in new_body
+    assert "Releases ship weekly release on Fridays.\n" in new_body
+    assert new_body.count(f"[^{sid}]: ") == 1
+    # Without the added references and definition, the text is exactly what it was.
+    assert evidence.same_text(old_body, new_body, {sid: new_body.split(f"[^{sid}]: ")[1].split("\n")[0]})
+    lines = [line for line in new_body.split("\n") if not line.startswith(f"[^{sid}]:")]
+    stripped = "\n".join(lines).replace(f"[^{sid}]", "")
+    assert stripped.rstrip() == old_body.rstrip()
+    assert {s["id"] for s in meta["sources"]} == {sid}
+    assert meta["title"] == "Release" and meta["mace"]["protected"] is True
+
+    notes = " ".join(job["warnings"])
+    assert "contradicted by" in notes and "Tuesday" in notes and "no source backs" in notes
+
+    accepted = client.post(f"/api/projects/{pid}/jobs/{job_id}/review", json={"accept": True})
+    assert accepted.status_code == 200, accepted.text
+    page = read(client, pid, "concepts/ops/release")
+    assert page["support"] == "partial" and page["protected"] is True
+    assert page["uncited_blocks"] == 3
+
+    # What nothing backs, and what a source contradicts, stays listed until the paragraph changes.
+    results = client.get(f"/api/projects/{pid}/evidence").json()["items"]
+    outcomes = sorted((r["outcome"], r["excerpt"][:20]) for r in results)
+    assert outcomes == [
+        ("contradicted", "Releases ship weekly"),
+        ("not_found", "Releases are invente"),
+        ("not_found", "The moon is made of "),
+    ]
+    contradicted = next(r for r in results if r["outcome"] == "contradicted")
+    assert contradicted["source_id"] == sid and contradicted["quote"] == "Releases ship every Tuesday"
+    assert contradicted["source_title"] and contradicted["section"] == "Schedule"
+    moon = next(r for r in results if "moon" in r["excerpt"])
+    assert moon["source_id"] is None and moon["searched"] is False
+
+    # Editing the moon paragraph drops its result; verifying the page drops the others.
+    edited = page["markdown"].replace("The moon is made of cheese.", "The moon is made of rock.")
+    saved = client.put(
+        f"/api/projects/{pid}/pages",
+        json={
+            "concept_id": "concepts/ops/release",
+            "markdown": edited,
+            "expected_revision": page["revision"],
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    results = client.get(f"/api/projects/{pid}/evidence").json()["items"]
+    assert len(results) == 2 and not any("moon" in r["excerpt"] for r in results)
+    revision = read(client, pid, "concepts/ops/release")["revision"]
+    verified = client.post(
+        f"/api/projects/{pid}/verification",
+        json={"concept_id": "concepts/ops/release", "expected_revision": revision},
+    )
+    assert verified.status_code == 200, verified.text
+    assert client.get(f"/api/projects/{pid}/evidence").json()["items"] == []
+
+
+async def test_never_retires_moves_or_rewrites_pages(paired):
+    client, app = paired
+    _, pid, _ = await setup(client, app)
+    _, job_id = run_job(client, pid, {"scope": "all"})
+    await app.state.jobs.run(pid, job_id)
+    stage = app.state.store.project_dir(pid) / "staging" / job_id / "proposal.json"
+    saved = json.loads(stage.read_text())
+    assert saved["proposal"]["retired"] == []
+    assert [p["concept_id"] for p in saved["proposal"]["pages"]] == ["concepts/ops/release"]
+    review = client.get(f"/api/projects/{pid}/jobs/{job_id}/review").json()
+    assert all(not i.get("retired") for i in review["items"])
+    # The guide's own page cites its source already: it is not touched.
+    assert "concepts/guide" not in [i["concept_id"] for i in review["items"]]
+
+
+async def test_a_single_page_run(paired):
+    client, app = paired
+    _, pid, _ = await setup(client, app)
+    write(client, pid, "concepts/ops/other", "Staging checks before production happen too.")
+    estimate = client.post(
+        f"/api/projects/{pid}/find-evidence", json={"scope": "page", "concept_id": "concepts/ops/other"}
+    ).json()
+    assert (
+        estimate["pages"] == 1
+        and estimate["paragraphs"] == 1
+        and estimate["title"] == "Find evidence · Other"
+    )
+    batch, job_id = run_job(client, pid, {"scope": "page", "concept_id": "concepts/ops/other"})
+    assert batch["page_title"] == "Other" and batch["concept_id"] == "concepts/ops/other"
+    await app.state.jobs.run(pid, job_id)
+    review = client.get(f"/api/projects/{pid}/jobs/{job_id}/review").json()
+    assert [i["concept_id"] for i in review["items"]] == ["concepts/ops/other"]
+    bad = client.post(
+        f"/api/projects/{pid}/find-evidence", json={"scope": "page", "concept_id": "concepts/none"}
+    )
+    assert bad.status_code == 404
+
+
+async def test_estimate_counts_paragraphs_and_calls_without_a_model(paired, monkeypatch):
+    client, app = paired
+    provider, pid, _ = await setup(client, app)
+    jobs_before = len(client.get(f"/api/projects/{pid}/jobs").json()["items"])
+    estimate = client.post(f"/api/projects/{pid}/find-evidence", json={"scope": "all"}).json()
+    assert estimate["pages"] == 1 and estimate["paragraphs"] == 5
+    assert estimate["without_passages"] == 1 and estimate["searched"] == 4
+    assert estimate["model_calls"] == 1 and estimate["input_bytes"] > 0
+    assert estimate["approx_input_tokens"] == -(-estimate["input_bytes"] // 4)
+    assert provider.evidence_calls == []
+    assert len(client.get(f"/api/projects/{pid}/jobs").json()["items"]) == jobs_before
+
+    monkeypatch.setattr(evidence, "MAX_PARAGRAPHS_PER_CALL", 3)
+    assert client.post(f"/api/projects/{pid}/find-evidence", json={"scope": "all"}).json()["model_calls"] == 2
+    folders = client.post(
+        f"/api/projects/{pid}/find-evidence", json={"scope": "folders", "folders": ["concepts/ops"]}
+    ).json()
+    assert folders["paragraphs"] == 5
+    unknown = client.post(
+        f"/api/projects/{pid}/find-evidence", json={"scope": "folders", "folders": ["concepts/x"]}
+    )
+    assert unknown.status_code == 400
+    assert client.post(f"/api/projects/{pid}/find-evidence", json={"scope": "folders"}).status_code == 400
+
+
+async def test_a_run_split_into_several_calls_still_makes_one_proposal(paired, monkeypatch):
+    client, app = paired
+    provider, pid, sid = await setup(client, app)
+    write(client, pid, "concepts/ops/second", "Staging checks run before production, always.")
+    monkeypatch.setattr(evidence, "MAX_PARAGRAPHS_PER_CALL", 1)
+    estimate = client.post(f"/api/projects/{pid}/find-evidence", json={"scope": "all"}).json()
+    assert estimate["model_calls"] == 5
+    batch, job_id = run_job(client, pid, {"scope": "all"})
+    assert len(batch["job_ids"]) == 1
+    await app.state.jobs.run(pid, job_id)
+    assert len(provider.evidence_calls) == 5
+    assert all(len(c["paragraphs"]) == 1 for c in provider.evidence_calls)
+    job = job_state(client, pid, job_id)
+    assert job["state"] == "needs_review" and job["usage"]["calls"] == 5
+    review = client.get(f"/api/projects/{pid}/jobs/{job_id}/review").json()
+    assert sorted(i["concept_id"] for i in review["items"]) == ["concepts/ops/release", "concepts/ops/second"]
+
+
+async def test_an_unprotected_page_also_waits_for_review(paired):
+    client, app = paired
+    _, pid, sid = await setup(client, app)
+    page = read(client, pid, "concepts/ops/release")
+    response = client.post(
+        f"/api/projects/{pid}/protection",
+        json={
+            "concept_id": "concepts/ops/release",
+            "expected_revision": page["revision"],
+            "protected": False,
+        },
+    )
+    assert response.status_code == 200, response.text
+    _, job_id = run_job(client, pid, {"scope": "folders", "folders": ["concepts/ops"]})
+    await app.state.jobs.run(pid, job_id)
+    assert job_state(client, pid, job_id)["state"] == "needs_review"
+
+
+async def test_nothing_to_check_completes_without_a_call(paired):
+    client, app = paired
+    provider = app.state.jobs.provider = Finder()
+    pid = project(client)
+    await ingest(client, app, pid, "guide", GUIDE)
+    write(client, pid, "concepts/ops/moon", "The moon is made of cheese.")
+    _, job_id = run_job(client, pid, {"scope": "all"})
+    await app.state.jobs.run(pid, job_id)
+    job = job_state(client, pid, job_id)
+    assert job["state"] == "completed" and provider.evidence_calls == []
+    [result] = client.get(f"/api/projects/{pid}/evidence").json()["items"]
+    assert result["outcome"] == "not_found" and result["concept_id"] == "concepts/ops/moon"

@@ -49,6 +49,7 @@ import { isWikiPage, PageList, SUPPORT_LABEL, supportHint } from "./PageList";
 import { Review } from "./Review";
 import { ScheduleSettings } from "./Schedule";
 import { WikiHealth, topicFolder } from "./WikiHealth";
+import { usePageEvidence } from "./FindEvidence";
 import { Reviews } from "./Reviews";
 import {
   ActivityStatus,
@@ -471,6 +472,18 @@ function App() {
   const activeProject = useRef<string | null>(null);
   const pageRequest = useRef(0);
   const prefix = project ? "/projects/" + project.id : "";
+  // The evidence banner's Find evidence: its button, and its estimate below the banner's heading.
+  const pageEvidence = usePageEvidence({
+    prefix,
+    conceptId: page?.concept_id || "",
+    disabled: busy || !!project?.archived,
+    readOnly: !!project?.archived,
+    onStarted: async (message) => {
+      setJobs(await allItems(prefix + "/jobs"));
+      setNotice(message);
+    },
+    onError: setError,
+  });
 
   async function run(action: () => Promise<void>) {
     setError("");
@@ -2045,21 +2058,27 @@ function App() {
                               {showUncited ? "Hide" : "Show"}
                             </button>
                             {!page.read_only && (
-                              <button
-                                disabled={busy || project.archived}
-                                onClick={() => {
-                                  if (!canLeave()) return;
-                                  setHealthFocus(
-                                    topicFolder(page.concept_id) || "concepts",
-                                  );
-                                  go("health");
-                                }}
-                              >
-                                <HeartPulse size={15} /> Fix in Wiki health
-                              </button>
+                              <>
+                                <button
+                                  className="link-button"
+                                  disabled={busy}
+                                  onClick={() => {
+                                    if (!canLeave()) return;
+                                    setHealthFocus(
+                                      topicFolder(page.concept_id) ||
+                                        "concepts",
+                                    );
+                                    go("health");
+                                  }}
+                                >
+                                  <HeartPulse size={15} /> Open Wiki health
+                                </button>
+                                {pageEvidence.button}
+                              </>
                             )}
                           </div>
                         </div>
+                        {!page.read_only && pageEvidence.view}
                         {showUncited && (
                           <ol id="uncited-list" className="uncited-list">
                             {page.uncited.map((u, i) => (
@@ -2746,6 +2765,8 @@ function App() {
                 setReview(await api(prefix + "/jobs/" + id + "/review")),
               )
             }
+            onAddSource={() => navigate("ingest")}
+            onChanged={() => refreshProject()}
           />
         )}
         {view === "settings" && (
