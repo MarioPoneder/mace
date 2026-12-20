@@ -1596,9 +1596,33 @@ code {
 .oauth-consent label {
   margin-top: 18px;
 }
-.oauth-consent .actions {
-  margin: 22px 0;
-  flex-wrap: wrap;
+/* Deny and Allow are the two answers: side by side, the same size, Allow on the right. */
+.oauth-consent .consent-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin: 22px 0 14px;
+}
+.oauth-consent .consent-actions button {
+  width: 100%;
+  margin: 0;
+}
+/* Leaving the page is not a third answer to the request. */
+.oauth-consent .back-link {
+  display: block;
+  margin: 0 auto;
+  border: 0;
+  background: none;
+  min-height: 32px;
+  padding: 4px 6px;
+  color: var(--muted);
+  font-size: 13px;
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 3px;
+}
+.oauth-consent .back-link:hover {
+  color: var(--text);
 }
 .token-box {
   padding: 19px;
