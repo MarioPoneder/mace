@@ -34,7 +34,7 @@ python3 -m venv ~/.local/share/mace-app
 
 The first `pip install` takes the exact dependency versions that the release was tested with, checked against their hashes. Releases are listed on the [releases page](https://github.com/mhl42/mace/releases). To check a downloaded file, compare it with the release's `SHA256SUMS`, or run `gh attestation verify <file> --repo mhl42/mace`.
 
-**Update:** run the two `pip install` lines again with the new `VERSION`, then restart MACE. **Start at login:** see [persistent background service](#persistent-background-service). Intel Macs: Homebrew builds Python and Tesseract from source there; see the [macOS guide](docs/macos-setup.md).
+**Update:** run the two `pip install` lines again with the new `VERSION`, then restart MACE (or its [background service](#persistent-background-service)). Connected agents pick up changes to MACE's tools and instructions when they reconnect: start a new session, or reconnect MACE in the client (`/mcp` in Claude Code). **Start at login:** see [persistent background service](#persistent-background-service). Intel Macs: Homebrew builds Python and Tesseract from source there; see the [macOS guide](docs/macos-setup.md).
 
 ## Build from source
 
@@ -129,7 +129,7 @@ For a **manual bearer token**, create a client token in Settings. Paste the raw 
 Authorization: Bearer YOUR_CLIENT_TOKEN
 ```
 
-Read-only is the default. Write-enabled clients can ingest sources and create/update cited concepts; neither permission grants administration or API-key access. OAuth access tokens expire after fifteen minutes and refresh tokens rotate. OAuth adds local browser approval; hosted chats still require a separately configured reachable endpoint. Manual tokens are displayed once. Access/refresh tokens and authorization codes are stored as hashes, and connections are checked on every MCP request. Synthesis provider keys are separate.
+Read-only is the default. Write-enabled clients can add sources and propose page changes, which wait in **Reviews** unless you let that connection publish directly (never for protected pages); neither permission grants administration or API-key access. OAuth access tokens expire after fifteen minutes and refresh tokens rotate. OAuth adds local browser approval; hosted chats still require a separately configured reachable endpoint. Manual tokens are displayed once. Access/refresh tokens and authorization codes are stored as hashes, and connections are checked on every MCP request. Synthesis provider keys are separate.
 
 The pinned official Python SDK is **mcp 2.3.0**. Tests cover **2026-07-28** discovery/calls and **2025-11-25** initialization/tools/resources. Each project-scoped call requires `project_id`; there is no global current project. See [the protocol and storage notes](docs/architecture.md).
 
