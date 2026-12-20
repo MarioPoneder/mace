@@ -7,6 +7,8 @@ export type Batch = {
   scope: string;
   model: string | null;
   folders?: string[];
+  // "schedule" when the scheduled upkeep in Settings started the run.
+  trigger?: string;
   created_at: string;
   state: "running" | "finished" | "cancelled";
   progress: {
@@ -22,6 +24,11 @@ export type Batch = {
 };
 
 function label(b: Batch): string {
+  if (b.trigger === "schedule")
+    return b.scope === "improve"
+      ? "Scheduled · Reorganise"
+      : "Scheduled · Duplicate check";
+  if (b.scope === "suggest_merges") return "Duplicate check";
   if (b.scope === "improve")
     return (
       "Reorganise" +

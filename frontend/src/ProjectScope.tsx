@@ -21,34 +21,40 @@ export function ProjectScope({
   projects,
   value,
   onChange,
+  legend = "Projects this agent can use",
+  disabled = false,
 }: {
   label: string;
   projects: ScopeProject[];
   value: string[] | null;
   onChange: (value: string[] | null) => void;
+  legend?: string;
+  disabled?: boolean;
 }) {
   return (
     <div className="project-scope">
       <div className="field">
-        <span className="field-label">{label}</span>
+        <span className="field-label" aria-hidden="true">
+          {label}
+        </span>
         <Combobox
           label={label}
           className="input-sized"
           value={value ? "selected" : "all"}
           searchable={false}
+          disabled={disabled}
           options={[
             { value: "all", label: "All projects, including new ones" },
-            // Only offered once there is a project to pick.
             ...(projects.length
               ? [{ value: "selected", label: "Selected projects only" }]
               : []),
           ]}
-          onChange={(v) => onChange(v === "all" ? null : value || [])}
+          onChange={(v) => onChange(v === "all" ? null : (value ?? []))}
         />
       </div>
       {value && (
-        <fieldset>
-          <legend>Projects this agent can use</legend>
+        <fieldset disabled={disabled}>
+          <legend>{legend}</legend>
           {projects.map((p) => (
             <label className="check" key={p.id}>
               <input

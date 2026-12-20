@@ -26,6 +26,7 @@ from .mcp_server import build_mcp
 from .oauth import OAuth
 from .origins import allowed_origins
 from .origins import public_origin as parse_public_origin
+from .schedule import Schedule
 from .service import Service
 from .store import Store
 from .synthesis import ConfiguredProvider
@@ -114,6 +115,22 @@ class SettingsUpdate(StrictModel):
     output_budget: int | None = None
     automatic_budgets: bool = False
     open_vault_requests: bool | None = None
+
+
+class ScheduleUpdate(StrictModel):
+    """The scheduled upkeep; fields left out keep their value. Projects null means every project."""
+
+    # Strict: "yes" is not a boolean and "3" is not a day.
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    enabled: bool | None = None
+    frequency: Literal["daily", "weekly", "monthly"] | None = None
+    weekday: int | None = Field(default=None, ge=0, le=6)
+    day: int | None = Field(default=None, ge=1, le=28)
+    time: str | None = Field(default=None, pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
+    projects: list[str] | None = Field(default=None, max_length=MAX_SCOPE_PROJECTS)
+    reorganise: bool | None = None
+    duplicates: bool | None = None
 
 
 class TextInput(StrictModel):
@@ -345,6 +362,7 @@ def create_app(
     oauth = OAuth(store, credentials, public_origin or origin)
     provider = provider or ConfiguredProvider(credentials)
     jobs = Jobs(store, provider)
+    schedule = Schedule(store, jobs)
     # Vault requests open on this computer's own desktop, so their links stay on loopback.
     service = Service(store, jobs, origin)
     vault = service.vault
@@ -426,7 +444,13 @@ def create_app(
             async with mcp.session_manager.run():
                 tasks.append(asyncio.create_task(vault_janitor()))
                 if start_workers:
-                    tasks.extend([asyncio.create_task(jobs.worker()), asyncio.create_task(watcher())])
+                    tasks.extend(
+                        [
+                            asyncio.create_task(jobs.worker()),
+                            asyncio.create_task(watcher()),
+                            asyncio.create_task(schedule.loop()),
+                        ]
+                    )
                 yield
         finally:
             for t in tasks:
@@ -451,6 +475,7 @@ def create_app(
         service,
     )
     app.state.mcp = mcp
+    app.state.schedule = schedule
     app.state.oauth = oauth
     app.add_middleware(Boundary, credentials=credentials, origins=origins, oauth=oauth)
     app.router.routes.extend(oauth.routes())
@@ -916,6 +941,23 @@ def create_app(
     @app.put("/api/settings")
     def save_settings(data: SettingsUpdate):
         return credentials.save_settings(**data.model_dump())
+
+    # Scheduled upkeep: owner only, like every /api route; no MCP tool reads or changes it.
+    @app.get("/api/settings/schedule")
+    def get_schedule():
+        return schedule.get()
+
+    @app.put("/api/settings/schedule")
+    def save_schedule(data: ScheduleUpdate):
+        values = {k: v for k, v in data.model_dump().items() if k in data.model_fields_set}
+        # Only projects may be null (every project); any other null means "keep".
+        values = {k: v for k, v in values.items() if v is not None or k == "projects"}
+        return schedule.update(**values)
+
+    @app.post("/api/settings/schedule/run")
+    def run_schedule():
+        record = schedule.run()
+        return {**schedule.get(), "run": record}
 
     @app.post("/api/settings/test")
     async def test_connection():
