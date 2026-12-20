@@ -12,6 +12,7 @@ import {
   ClipboardType,
   Clock3,
   Database,
+  HeartPulse,
   Download,
   FileText,
   Folder,
@@ -37,16 +38,9 @@ import { ProjectScope, scopeSummary } from "./ProjectScope";
 import { Vault } from "./Vault";
 import { VaultApproval } from "./VaultApproval";
 import { Combobox } from "./Combobox";
-import {
-  folderOf,
-  isWikiPage,
-  PageList,
-  SUPPORT_LABEL,
-  supportHint,
-} from "./PageList";
+import { isWikiPage, PageList, SUPPORT_LABEL, supportHint } from "./PageList";
 import { Review } from "./Review";
-import { ImproveDialog, type ImproveStart } from "./ImproveDialog";
-import { BatchStrip } from "./BatchStrip";
+import { WikiHealth, topicFolder } from "./WikiHealth";
 import {
   ActivityStatus,
   NotificationBell,
@@ -97,7 +91,8 @@ type Page = {
   uncited_blocks?: number;
   uncited?: Uncited[];
 };
-type View = "projects" | "wiki" | "ingest" | "sources" | "settings" | "vault";
+type View =
+  "projects" | "wiki" | "ingest" | "sources" | "health" | "settings" | "vault";
 type Provider = "openai" | "anthropic" | "local";
 const providers: Record<
   Provider,
@@ -405,8 +400,8 @@ function App() {
   const [filterTags, setFilterTags] = useState<string[]>([]);
   const [tagStats, setTagStats] = useState<TagStats>({ tags: [], types: [] });
   const [tagsOpen, setTagsOpen] = useState(false);
-  const [improveOpen, setImproveOpen] = useState<ImproveStart | null>(null);
-  const [batchesVersion, setBatchesVersion] = useState(0);
+  // The folder a page's evidence banner sent the owner to fix in Wiki health.
+  const [healthFocus, setHealthFocus] = useState<string | null>(null);
   const [filterSupport, setFilterSupport] = useState("");
   const [showUncited, setShowUncited] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -752,7 +747,7 @@ function App() {
     return () => window.removeEventListener("beforeunload", listener);
   }, [dirty]);
   const jobsUnfinished =
-    view === "ingest" &&
+    (view === "ingest" || view === "health") &&
     jobs.some(
       (j) =>
         !["completed", "failed", "cancelled", "needs_review"].includes(j.state),
@@ -763,7 +758,7 @@ function App() {
     const pid = project.id;
     async function update() {
       try {
-        if (view === "ingest") {
+        if (view === "ingest" || view === "health") {
           const list = await allItems("/projects/" + pid + "/jobs");
           if (!cancelled) setJobs(list);
         }
@@ -1169,21 +1164,32 @@ function App() {
             },
           ]}
         />
-        {(["wiki", "ingest", "sources"] as View[]).map((v, i) => (
+        {(["wiki", "ingest", "sources", "health"] as View[]).map((v, i) => (
           <button
             key={v}
             disabled={!project || busy}
             className={"nav-item " + (view === v ? "active" : "")}
-            onClick={() => navigate(v)}
+            onClick={() => {
+              if (v === "health") setHealthFocus(null);
+              navigate(v);
+            }}
           >
             {
               [
                 <BookOpen size={18} />,
                 <Upload size={18} />,
                 <Database size={18} />,
+                <HeartPulse size={18} />,
               ][i]
             }
-            {["Knowledge wiki", "Add knowledge", "Source library"][i]}
+            {
+              [
+                "Knowledge wiki",
+                "Add knowledge",
+                "Source library",
+                "Wiki health",
+              ][i]
+            }
           </button>
         ))}
         <button
@@ -1893,16 +1899,15 @@ function App() {
                             {!page.read_only && (
                               <button
                                 disabled={busy || project.archived}
-                                onClick={() =>
-                                  setImproveOpen({
-                                    option: "improve",
-                                    folders: [
-                                      folderOf(page.concept_id) || "concepts",
-                                    ],
-                                  })
-                                }
+                                onClick={() => {
+                                  if (!canLeave()) return;
+                                  setHealthFocus(
+                                    topicFolder(page.concept_id) || "concepts",
+                                  );
+                                  go("health");
+                                }}
                               >
-                                <Sparkles size={15} /> Improve this folder
+                                <HeartPulse size={15} /> Fix in Wiki health
                               </button>
                             )}
                           </div>
@@ -2009,9 +2014,6 @@ function App() {
                   Turn your source material into connected, cited wiki pages.
                 </p>
               </div>
-              <span className="pill">
-                <Sparkles size={14} /> Assisted synthesis
-              </span>
             </div>
             <div className="privacy-note">
               <ShieldCheck size={18} />
@@ -2212,29 +2214,7 @@ function App() {
               <h2>
                 Ingestion activity <span>{jobs.length}</span>
               </h2>
-              <div className="actions">
-                <button
-                  disabled={busy || project.archived}
-                  aria-haspopup="dialog"
-                  title="Synthesize sources again, merge duplicate pages, or restructure the wiki. You see the cost first."
-                  onClick={() => setImproveOpen({})}
-                >
-                  <Sparkles size={15} /> Improve…
-                </button>
-                <button
-                  disabled={busy}
-                  onClick={() => void run(() => refreshProject())}
-                >
-                  Refresh wiki
-                </button>
-              </div>
             </div>
-            <BatchStrip
-              prefix={prefix}
-              version={[batchesVersion, activity?.version].join(":")}
-              readOnly={project.archived}
-              onError={setError}
-            />
             {jobs.length === 0 ? (
               <div className="quiet-empty">
                 <Clock3 size={24} />
@@ -2510,6 +2490,30 @@ function App() {
           </section>
         )}
 
+        {view === "health" && project && (
+          <WikiHealth
+            prefix={prefix}
+            readOnly={project.archived}
+            pages={wikiPages}
+            jobs={jobs}
+            hostedModels={Object.fromEntries(
+              Object.entries(providers).map(([id, p]) => [id, p.models]),
+            )}
+            focus={healthFocus}
+            version={activity?.version}
+            onStarted={async (message) => {
+              setJobs(await allItems(prefix + "/jobs"));
+              setNotice(message);
+            }}
+            onError={setError}
+            onOpenPage={openLinked}
+            onReview={(id) =>
+              void run(async () =>
+                setReview(await api(prefix + "/jobs/" + id + "/review")),
+              )
+            }
+          />
+        )}
         {view === "settings" && (
           <section className="content settings-content">
             <div className="page-heading">
@@ -3296,23 +3300,6 @@ function App() {
             setReview(null);
             setJobs(await allItems(prefix + "/jobs"));
             await refreshProject();
-            setNotice(message);
-          }}
-        />
-      )}
-      {improveOpen && project && (
-        <ImproveDialog
-          prefix={prefix}
-          readOnly={project.archived}
-          start={improveOpen}
-          pages={wikiPages}
-          hostedModels={Object.fromEntries(
-            Object.entries(providers).map(([id, p]) => [id, p.models]),
-          )}
-          onClose={() => setImproveOpen(null)}
-          onStarted={async (message) => {
-            setBatchesVersion((v) => v + 1);
-            setJobs(await allItems(prefix + "/jobs"));
             setNotice(message);
           }}
         />
