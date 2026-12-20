@@ -169,6 +169,13 @@ class Rerun(StrictModel):
     confirm: bool = False
 
 
+class Improve(StrictModel):
+    scope: Literal["all", "folders"] = "all"
+    folders: list[str] | None = Field(default=None, max_length=200)
+    model: str | None = Field(default=None, max_length=150)
+    confirm: bool = False
+
+
 class Boundary:
     def __init__(self, app, credentials, origins, oauth):
         # Host -> the one Origin a browser may pair with it. Loopback hosts pair with http://,
@@ -633,8 +640,9 @@ def create_app(
         tag: str | None = None,
         tags: list[str] | None = Query(None),
         verification: str | None = None,
+        support: str | None = None,
     ):
-        return store.pages(project_id, cursor, limit, path, type, tag, tags, verification)
+        return store.pages(project_id, cursor, limit, path, type, tag, tags, verification, support)
 
     @app.get("/api/projects/{project_id}/tags")
     def tags(project_id: str):
@@ -721,6 +729,18 @@ def create_app(
             return jobs.estimate_rerun(project_id, data.scope, data.model)
         return jobs.start_rerun(project_id, OWNER.label, data.scope, data.model)
 
+    @app.post("/api/projects/{project_id}/improve")
+    def improve(project_id: str, data: Improve):
+        # Owner only, never an MCP tool: each folder is a paid model call. Without confirm this only
+        # estimates; nothing is queued and no model is called.
+        if not data.confirm:
+            return jobs.estimate_improve(project_id, data.scope, data.folders, data.model)
+        return jobs.start_improve(project_id, OWNER.label, data.scope, data.folders, data.model)
+
+    @app.get("/api/projects/{project_id}/folders")
+    def folders(project_id: str):
+        return store.folders(project_id)
+
     @app.get("/api/projects/{project_id}/batches")
     def batches(project_id: str):
         return jobs.list_batches(project_id)
@@ -747,9 +767,18 @@ def create_app(
         limit: int = 20,
         cursor: str | None = None,
         verification: str | None = None,
+        support: str | None = None,
     ):
         return store.search(
-            project_id, query, limit, type, tag, cursor=cursor, tags=tags, verification=verification
+            project_id,
+            query,
+            limit,
+            type,
+            tag,
+            cursor=cursor,
+            tags=tags,
+            verification=verification,
+            support=support,
         )
 
     @app.get("/api/projects/{project_id}/sources")

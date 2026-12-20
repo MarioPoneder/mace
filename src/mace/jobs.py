@@ -21,6 +21,7 @@ from .fetch import MAX_INPUT, fetch_url, validate_url
 from .limits import AGENT_ACTIVE_JOBS, AGENT_INPUT_BYTES_PER_HOUR, SOURCE_TOKENS
 from .provider import (
     CLUSTER_INSTRUCTIONS,
+    IMPROVE_INSTRUCTIONS,
     INSTRUCTIONS,
     REORGANISE_INSTRUCTIONS,
     SELECT_INSTRUCTIONS,
@@ -29,6 +30,7 @@ from .provider import (
     payloads,
     with_guidance,
 )
+from .store import SNAPSHOT_KIND, knowledge_page, topic_folder
 from .util import atomic_write, digest, dumps, now, paginate, safe_path, token_count
 
 log = logging.getLogger("mace.jobs")
@@ -39,6 +41,11 @@ ACTIVE = ("capturing", "extracting", "synthesizing", "validating", "publishing")
 # Jobs that propose merges of existing pages; "reorganise" is the name before "suggest_merges".
 MERGE_KINDS = ("suggest_merges", "reorganise")
 MERGE_TITLE = "Merge suggestions"
+# Jobs that work on existing pages and the sources they cite, without a source of their own.
+PAGE_KINDS = (*MERGE_KINDS, "improve")
+IMPROVE_TITLE = "Improve {folder}"
+# The input budget assumed for estimates when the provider has no settings (tests, fakes).
+FALLBACK_INPUT_BUDGET = 400_000
 MAX_NOTE = 4000
 MAX_CHANGE_REQUESTS = 20
 # How long a failed job stays among the things waiting for the owner, unless dismissed earlier, and
@@ -126,6 +133,36 @@ def _source_key(source):
         return source["id"]
     resource = source.get("resource")
     return resource if isinstance(resource, str) and re.fullmatch(r"src-[0-9a-f]{24}", resource) else None
+
+
+# Bytes around a snapshot's or a source's text in a model input: its ID, resource, title and kind.
+SNAPSHOT_OVERHEAD = 400
+SOURCE_OVERHEAD = 400
+
+
+def _fit_texts(items, room):
+    """Shorten the longest texts of `items` so that all of them fit in `room` bytes; returns their IDs.
+
+    Shorter texts stay whole, and the room they leave goes to the longer ones.
+    """
+    sizes = {i["id"]: token_count(i) for i in items}
+    if sum(sizes.values()) <= room:
+        return []
+    remaining, left, shortened = max(0, room), sorted(items, key=lambda i: sizes[i["id"]]), []
+    while left:
+        share = remaining // len(left)
+        item = left.pop(0)
+        if sizes[item["id"]] <= share:
+            remaining -= sizes[item["id"]]
+            continue
+        cap = max(0, share - SOURCE_OVERHEAD)
+        text = item["text"].encode()[:cap].decode("utf-8", "ignore")
+        while text and token_count(json.dumps(text, ensure_ascii=False)) > cap:
+            text = text[: int(len(text) * 0.9)]
+        item.update(text=text + "\n[Shortened to fit the input budget.]", truncated=True)
+        remaining -= token_count(item)
+        shortened.append(item["id"])
+    return shortened
 
 
 def _merge_warning(retired):
@@ -432,6 +469,14 @@ class Jobs:
         job = self.get(project_id, job_id, True)
         if job.get("kind") in MERGE_KINDS:
             return self.enqueue_suggest_merges(project_id, actor)
+        if job.get("kind") == "improve":
+            return self.enqueue_improve(
+                project_id,
+                actor,
+                job["folder"],
+                job.get("include_subfolders", True),
+                model=job.get("requested_model"),
+            )
         if not job.get("source_id"):
             raise MaceError(
                 "VALIDATION_ERROR", "This job never captured its source. Use Retry to run it again."
@@ -446,7 +491,11 @@ class Jobs:
             raise MaceError("FORBIDDEN", "Only knowledge pages can be refreshed.", 403)
         ids = list(dict.fromkeys(k for s in page["sources"] if (k := _source_key(s))))
         queued, skipped = [], []
+        snapshots = self.store.snapshot_ids(project_id)
         for sid in ids:
+            if sid in snapshots:
+                skipped.append({"source_id": sid, "reason": "A page snapshot, not external evidence."})
+                continue
             try:
                 self._latest_capture(project_id, sid)
             except (MaceError, OSError):
@@ -553,23 +602,36 @@ class Jobs:
                 await blocking(self._save_running, job)
                 return
             # Whole clusters only: a cluster that does not fit in the context budget waits for the next run.
-            context, size = [], 0
+            # A page with uncited content goes with its snapshot, so its facts can be merged with a citation.
+            context, size, snapshots = [], 0, []
+            job["snapshots"] = []
             for ids in clusters:
-                pages = []
+                read = []
                 for cid in ids:
                     page = await blocking(self.store.read_page, job["project_id"], cid)
                     if not page["read_only"]:
-                        pages.append(
-                            {
-                                "concept_id": cid,
-                                "markdown": page["markdown"],
-                                "revision": page["revision"],
-                                "sources": page["sources"],
-                            }
-                        )
-                if len(pages) > 1 and size + token_count(pages) <= context_bytes:
+                        read.append(page)
+                pages = [
+                    {
+                        "concept_id": page["concept_id"],
+                        "markdown": page["markdown"],
+                        "revision": page["revision"],
+                        "sources": page["sources"],
+                    }
+                    for page in read
+                ]
+                cost = token_count(pages) + sum(
+                    token_count(page["body"])
+                    for page in read
+                    if page.get("support") not in (None, "supported")
+                )
+                if len(pages) > 1 and size + cost <= context_bytes:
+                    for page in read:
+                        snapshot = await blocking(self._snapshot, job, page)
+                        if snapshot:
+                            snapshots.append(snapshot)
                     context += pages
-                    size += token_count(pages)
+                    size += cost
             if not context:
                 job.update(
                     state="completed",
@@ -582,7 +644,9 @@ class Jobs:
             job["context"] = context
             await blocking(self._transition, job, "synthesizing")
             proposal, merge_usage = await self.provider.structured(
-                payloads([], context, wiki_map), with_guidance(REORGANISE_INSTRUCTIONS, guidance), Proposal
+                payloads(snapshots, context, wiki_map),
+                with_guidance(REORGANISE_INSTRUCTIONS, guidance),
+                Proposal,
             )
             usage = {**merge_usage, "selection": usage}
             usage["total_tokens"] = merge_usage.get("total_tokens", 0) + usage["selection"].get(
@@ -1006,7 +1070,29 @@ class Jobs:
         known = {i["concept_id"] for i in wiki_map}
         return [c for c in selection.get("concept_ids", []) if c in known][:20]
 
-    def _context(self, job, staged, selected=(), limit=CONTEXT_BYTES):
+    def _snapshot(self, job, page):
+        """Snapshot a page with uncited content, as evidence of what it says; None when fully cited.
+
+        Records the snapshot on the job, so validation accepts citations of it, and returns the
+        evidence item the model receives.
+        """
+        if page.get("support") in (None, "supported"):
+            return None
+        snap = self.store.snapshot_page(
+            job["project_id"], page["concept_id"], job.get("actor") or "mace:system"
+        )
+        entry = {
+            "id": snap["source_id"],
+            "resource": snap["resource"],
+            "title": snap["title"],
+            "concept_id": page["concept_id"],
+        }
+        job["snapshots"] = [s for s in job.get("snapshots", []) if s["id"] != entry["id"]] + [entry]
+        return {**entry, "kind": "page_snapshot", "text": page["body"]}
+
+    def _context(self, job, staged, selected=(), limit=CONTEXT_BYTES, snapshots=None):
+        """Existing pages for a synthesis; snapshots of those with uncited content go into `snapshots`."""
+        snapshots = [] if snapshots is None else snapshots
         project_id = job["project_id"]
         with self.store.lock(project_id):
             hits, dependent = [], []
@@ -1022,6 +1108,7 @@ class Jobs:
                         )
                     ]
             context = []
+            job["snapshots"] = []
             # Pages a refresh is limited to and pages this job waited for come first, then pages that
             # already cite its sources, then the model's choice, then search.
             preferred = list(job.get("focus") or []) + list(job.get("prefer_pages") or [])
@@ -1033,7 +1120,16 @@ class Jobs:
                     if exc.code not in ("PAGE_NOT_FOUND", "VALIDATION_ERROR"):
                         raise
                     continue
-                if not page["read_only"] and token_count(context) + token_count(page["markdown"]) < limit:
+                if page["read_only"]:
+                    continue
+                # A page with uncited content goes with its snapshot, which takes room in the budget too.
+                size = token_count(page["markdown"])
+                if page.get("support") not in (None, "supported"):
+                    size += token_count(page["body"])
+                if token_count(context) + token_count(snapshots) + size < limit:
+                    snapshot = self._snapshot(job, page)
+                    if snapshot:
+                        snapshots.append(snapshot)
                     context.append(
                         {
                             "concept_id": cid,
@@ -1197,6 +1293,9 @@ class Jobs:
             if job.get("kind") in MERGE_KINDS:
                 await self._reorganise(job, stage)
                 return
+            if job.get("kind") == "improve":
+                await self._improve(job, stage)
+                return
             await blocking(self._transition, job, "capturing")
             capture = stage / "capture.json"
             if not capture.exists():
@@ -1226,7 +1325,8 @@ class Jobs:
                 # Choosing related pages: the model's selection from the wiki map, then search.
                 await blocking(self._transition, job, "synthesizing", "selecting")
                 selected = await self._select(job, staged, wiki_map)
-                context = await blocking(self._context, job, staged, selected, context_bytes)
+                snapshots = []
+                context = await blocking(self._context, job, staged, selected, context_bytes, snapshots)
                 await blocking(self._transition, job, "synthesizing")
                 evidence = [
                     {
@@ -1236,7 +1336,7 @@ class Jobs:
                         "text": s["extracted"]["text"],
                     }
                     for s in staged
-                ]
+                ] + snapshots
                 options = {"guidance": guidance} if guidance else {}
                 proposal, usage = await self.provider.synthesize(evidence, context, wiki_map, **options)
                 selection = job.get("selection_usage") or {}
@@ -1531,7 +1631,7 @@ class Jobs:
 
         def plain(j):
             return (
-                j.get("kind") not in MERGE_KINDS
+                j.get("kind") not in PAGE_KINDS
                 and not j.get("focus")
                 and not j.get("change_requests")
                 and j.get("source_id")
@@ -1577,6 +1677,15 @@ class Jobs:
             for s in p.get("sources", []):
                 if _source_key(s) and _source_key(s) not in hashes:
                     evidence[_source_key(s)] = s
+        # Snapshots of the pages the model saw: citing one keeps a page's own facts, as that page's
+        # text, never as external evidence. The current version replaces any older one a page cites.
+        for snap in job.get("snapshots", []):
+            evidence[snap["id"]] = {
+                "id": snap["id"],
+                "resource": snap["resource"],
+                "title": snap["title"],
+                "kind": SNAPSHOT_KIND,
+            }
         pages, bases = {}, {}
         for item in proposal["pages"]:
             cid = _norm(item["concept_id"])
@@ -1641,20 +1750,11 @@ class Jobs:
         for item in staged:
             source, extracted = item["source"], item["extracted"]
             stage = root / "staging" / item["job_id"]
-            reference = okf.render(
-                {
-                    "type": "Reference",
-                    "title": item["title"],
-                    "description": "Captured source; untrusted evidence.",
-                    "mace": {
-                        "source": {
-                            **source,
-                            "converter": extracted["converter"],
-                            "warnings": extracted["warnings"],
-                        }
-                    },
-                },
-                f"[Download original](/assets/{source['id']}/{source['hash']}.bin)\n\n" + extracted["text"],
+            reference = okf.reference(
+                item["title"],
+                "Captured source; untrusted evidence.",
+                {**source, "converter": extracted["converter"], "warnings": extracted["warnings"]},
+                extracted["text"],
             )
             extra["wiki" + evidence[source["id"]]["resource"]] = reference.encode()
             extra[f"wiki/assets/{source['id']}/{source['hash']}.bin"] = (stage / "input.bin").read_bytes()
@@ -1699,8 +1799,8 @@ class Jobs:
         return retired
 
     def _staged(self, job):
-        """The captures and extractions a job's proposal was built from; none for merge suggestions."""
-        if job.get("kind") in MERGE_KINDS:
+        """The captures and extractions a job's proposal was built from; none for page jobs."""
+        if job.get("kind") in PAGE_KINDS:
             return []
         root = self.store.project_dir(job["project_id"]) / "staging"
         items = []
@@ -1862,8 +1962,13 @@ class Jobs:
             linked, linked_bases = self.store.redirect_links(project_id, chosen_retired, skip=set(pages))
             pages.update(linked)
             bases.update(linked_bases)
+        kind = job.get("kind")
         message = (
-            "Accept merge suggestions" if job.get("kind") in MERGE_KINDS else "Accept reviewed ingestion"
+            "Accept merge suggestions"
+            if kind in MERGE_KINDS
+            else "Accept improvements"
+            if kind == "improve"
+            else "Accept reviewed ingestion"
         )
         self.store.publish(project_id, pages, bases, "human:owner", message, extra=extra, key=key)
         # A page still waiting for a decision in this proposal whose only change since is that link
@@ -2017,7 +2122,12 @@ class Jobs:
                 cursor = page["next_cursor"]
                 if not cursor:
                     break
-            return [{"source_id": s["source_id"], "title": s["title"]} for s in items]
+            # Page snapshots are what pages said, not sources to synthesize.
+            return [
+                {"source_id": s["source_id"], "title": s["title"]}
+                for s in items
+                if s.get("kind") != SNAPSHOT_KIND
+            ]
         # Failed only: the latest failed job of each source that has not run successfully since.
         with self.store.sql() as db:
             rows = [
@@ -2028,7 +2138,7 @@ class Jobs:
             ]
         targets, seen = [], set()
         for job in rows:
-            if job.get("kind") in MERGE_KINDS:
+            if job.get("kind") in PAGE_KINDS:
                 continue
             key = job.get("source_id") or job.get("replacement_source_id") or job.get("origin") or job["id"]
             if job["state"] == "failed" and key not in seen:
@@ -2149,6 +2259,361 @@ class Jobs:
             with self.store.sql() as db:
                 db.execute("UPDATE batches SET data=? WHERE id=?", (dumps(batch), batch_id))
         return self.get_batch(project_id, batch_id)
+
+    # Improve: restructure and improve a folder from its pages and the sources they cite
+
+    def _input_budget(self):
+        if not hasattr(self.provider, "credentials"):
+            return FALLBACK_INPUT_BUDGET
+        return self.provider.credentials.settings(raw=True)["input_budget"]
+
+    @staticmethod
+    def _members(pages, folder, include_subfolders):
+        """The pages of a folder: those directly in it, and with include_subfolders those below it too."""
+        prefix = folder + "/"
+        return [
+            p
+            for p in pages
+            if p["concept_id"].startswith(prefix)
+            and (include_subfolders or "/" not in p["concept_id"][len(prefix) :])
+        ]
+
+    def _improve_pages(self, project_id):
+        """Knowledge pages under concepts/ as the index has them, with what each adds to a model input."""
+        with self.store.sql() as db:
+            rows = db.execute(
+                """SELECT id,revision,markdown,metadata,body,support FROM pages WHERE project=?
+                AND diagnostic IS NULL AND id GLOB 'concepts/*' ORDER BY id""",
+                (project_id,),
+            ).fetchall()
+        items = []
+        for r in rows:
+            if not knowledge_page(r["id"]):
+                continue
+            meta = json.loads(r["metadata"])
+            sources = meta.get("sources") if isinstance(meta.get("sources"), list) else []
+            entry = {
+                "concept_id": r["id"],
+                "markdown": r["markdown"],
+                "revision": r["revision"],
+                "sources": sources,
+            }
+            snapshot = 0
+            if r["support"] not in (None, "supported"):
+                snapshot = token_count(r["body"]) + SNAPSHOT_OVERHEAD
+            items.append(
+                {
+                    "concept_id": r["id"],
+                    "size": token_count(entry),
+                    "snapshot": snapshot,
+                    "sources": list(dict.fromkeys(k for src in sources if (k := _source_key(src)))),
+                }
+            )
+        return items
+
+    def _source_bytes(self, project_id, source_id, cache):
+        """Bytes a cited source's latest text adds to a model input, or None when it is not stored."""
+        if source_id not in cache:
+            try:
+                _, _, text, _ = self._latest_capture(project_id, source_id)
+                cache[source_id] = token_count(json.dumps(text, ensure_ascii=False)) + SOURCE_OVERHEAD
+            except (MaceError, OSError):
+                cache[source_id] = None
+        return cache[source_id]
+
+    def estimate_improve(self, project_id, scope="all", folders=None, model=None):
+        """What improving the project's folders would send, without starting anything or calling a model."""
+        if scope not in ("all", "folders"):
+            raise MaceError("VALIDATION_ERROR", "Scope must be all or folders.")
+        model = _check_model(model)
+        with self.store.lock(project_id):
+            self.store.project(project_id)
+            with _using(model):
+                settings = (
+                    self.provider.credentials.settings() if hasattr(self.provider, "credentials") else None
+                )
+                budget = self._input_budget()
+                pages = self._improve_pages(project_id)
+                available = sorted({f for p in pages if (f := topic_folder(p["concept_id"]))})
+                if scope == "folders":
+                    chosen = list(dict.fromkeys(_norm(f) for f in folders or [] if isinstance(f, str)))
+                    if not chosen:
+                        raise MaceError("VALIDATION_ERROR", "Choose at least one folder.")
+                    unknown = [f for f in chosen if f not in available]
+                    if unknown:
+                        raise MaceError(
+                            "VALIDATION_ERROR",
+                            "Not a topic folder with pages: " + ", ".join(unknown[:10]) + ".",
+                        )
+                else:
+                    chosen = available
+                wiki = min(token_count(self.store.wiki_map(project_id)), MAP_BYTES)
+                fixed = token_count(IMPROVE_INSTRUCTIONS) + ENVELOPE_BYTES + wiki
+                cache, items, too_large = {}, [], []
+
+                def cost(members):
+                    sids = list(dict.fromkeys(sid for p in members for sid in p["sources"]))
+                    stored = [
+                        b for sid in sids if (b := self._source_bytes(project_id, sid, cache)) is not None
+                    ]
+                    pages_bytes = sum(p["size"] + p["snapshot"] for p in members)
+                    return fixed + pages_bytes, sum(stored), len(stored)
+
+                def plan(folder, include_subfolders):
+                    members = self._members(pages, folder, include_subfolders)
+                    if not members:
+                        return
+                    base, sources, count = cost(members)
+                    fits = base + sources <= budget
+                    if not fits and include_subfolders:
+                        # Too large as a whole: its own pages, then each subfolder, as separate jobs.
+                        plan(folder, False)
+                        prefix = folder + "/"
+                        subfolders = sorted(
+                            {
+                                prefix + p["concept_id"][len(prefix) :].split("/", 1)[0]
+                                for p in members
+                                if "/" in p["concept_id"][len(prefix) :]
+                            }
+                        )
+                        for sub in subfolders:
+                            plan(sub, True)
+                        return
+                    if not fits and base > budget:
+                        too_large.append(folder)
+                        return
+                    items.append(
+                        {
+                            "folder": folder,
+                            "include_subfolders": include_subfolders,
+                            "pages": len(members),
+                            "sources": count,
+                            "input_bytes": min(base + sources, budget),
+                            "model_calls": 1,
+                            # The pages fit, but the sources they cite are shortened to fit beside them.
+                            "sources_truncated": not fits,
+                        }
+                    )
+
+                for folder in chosen:
+                    plan(folder, folder != "concepts")
+        calls = sum(i["model_calls"] for i in items)
+        input_bytes = sum(i["input_bytes"] for i in items)
+        return {
+            "project_id": project_id,
+            "scope": scope,
+            "provider": settings["provider"] if settings else None,
+            "model": settings["model"] if settings else model,
+            "folders": items,
+            "model_calls": calls,
+            "input_bytes": input_bytes,
+            "approx_input_tokens": -(-input_bytes // 4),
+            "max_output_tokens": calls * settings["output_budget"] if settings else None,
+            "input_budget": budget,
+            "too_large": too_large,
+            "note": (
+                "One model call per folder. Input is counted in byte-v1 tokens (UTF-8 bytes), never fewer than "
+                "the model's tokens; approx_input_tokens assumes about four bytes per model token. A folder that "
+                "does not fit the input budget is split by subfolder; a folder whose own pages still do not fit is "
+                "listed in too_large and left out. Every proposal waits for your review. A proposal that waits "
+                "behind another review is synthesized again, which costs another call."
+            ),
+        }
+
+    def start_improve(self, project_id, actor, scope="all", folders=None, model=None):
+        """Queue one batch with an improve job per estimated folder."""
+        estimate = self.estimate_improve(project_id, scope, folders, model)
+        model = _check_model(model)
+        with self.store.lock(project_id):
+            self.store.ensure_writable(project_id)
+        batch_id = str(uuid.uuid4())
+        batch = {
+            "id": batch_id,
+            "project_id": project_id,
+            "actor": actor,
+            "scope": "improve",
+            "folders": [i["folder"] for i in estimate["folders"]],
+            "model": estimate["model"],
+            "created_at": now(),
+            "cancelled_at": None,
+            "job_ids": [],
+            "skipped": estimate["too_large"],
+            "estimate": {
+                "folders": len(estimate["folders"]),
+                **{k: estimate[k] for k in ("model_calls", "input_bytes", "approx_input_tokens")},
+            },
+        }
+        with self.store.sql() as db:
+            db.execute("INSERT INTO batches VALUES (?,?,?)", (batch_id, project_id, dumps(batch)))
+        for item in estimate["folders"]:
+            job = self.enqueue_improve(
+                project_id, actor, item["folder"], item["include_subfolders"], model, batch_id
+            )
+            batch["job_ids"].append(job["id"])
+            with self.store.sql() as db:
+                db.execute("UPDATE batches SET data=? WHERE id=?", (dumps(batch), batch_id))
+        return self.get_batch(project_id, batch_id)
+
+    def enqueue_improve(self, project_id, actor, folder, include_subfolders=True, model=None, batch_id=None):
+        """Queue a job that restructures and improves one folder; its proposal always goes to review."""
+        model = _check_model(model)
+        folder = _norm(folder)
+        if folder != "concepts" and not okf.is_new_concept_id(folder):
+            raise MaceError("VALIDATION_ERROR", "Improve works on folders under concepts/.")
+        with self.store.lock(project_id):
+            self.store.ensure_writable(project_id)
+            with self.store.sql() as db:
+                active = db.execute(
+                    """SELECT data FROM jobs WHERE project=? AND json_extract(data,'$.kind')='improve'
+                    AND json_extract(data,'$.folder')=? AND json_extract(data,'$.include_subfolders')=?
+                    AND state NOT IN ('completed','cancelled','failed','needs_review') LIMIT 1""",
+                    (project_id, folder, include_subfolders),
+                ).fetchone()
+            if active:
+                # The same folder is already queued or running: one improvement at a time.
+                return self.get(project_id, json.loads(active["data"])["id"])
+            job_id = str(uuid.uuid4())
+            (self.store.project_dir(project_id) / "staging" / job_id).mkdir(parents=True, mode=0o700)
+            job = {
+                "id": job_id,
+                "project_id": project_id,
+                "actor": actor,
+                "kind": "improve",
+                "title": IMPROVE_TITLE.format(folder=folder),
+                "folder": folder,
+                "include_subfolders": include_subfolders,
+                "origin": None,
+                "state": "queued",
+                "created_at": now(),
+                "warnings": [],
+                "pages": [],
+                "usage": {},
+                "idempotency_key": None,
+                "fingerprint": None,
+                "force": False,
+                "cancel_requested": False,
+                "replacement_source_id": None,
+                "requested_model": model,
+                "batch_id": batch_id,
+            }
+            self._save(job)
+            return self.get(project_id, job_id)
+
+    def _improve_input(self, job, guidance):
+        """(evidence, existing pages, wiki map) for an improve job, snapshotting pages with uncited content."""
+        project_id = job["project_id"]
+        with self.store.lock(project_id):
+            budget = self._input_budget()
+            wiki_map = self._wiki_map(job, MAP_BYTES)
+            members = self._members(
+                self._improve_pages(project_id), job["folder"], job.get("include_subfolders", True)
+            )
+            context, snapshots, cited = [], [], []
+            job["snapshots"] = []
+            for item in members:
+                try:
+                    page = self.store.read_page(project_id, item["concept_id"])
+                except MaceError as exc:
+                    if exc.code not in ("PAGE_NOT_FOUND", "VALIDATION_ERROR"):
+                        raise
+                    continue
+                context.append(
+                    {
+                        "concept_id": page["concept_id"],
+                        "markdown": page["markdown"],
+                        "revision": page["revision"],
+                        "sources": page["sources"],
+                    }
+                )
+                snapshot = self._snapshot(job, page)
+                if snapshot:
+                    snapshots.append(snapshot)
+                cited += item["sources"]
+            job["bases"] = {p["concept_id"]: p["revision"] for p in context}
+            job["context"] = context
+            if not context:
+                return [], [], wiki_map
+            fixed = token_count(with_guidance(IMPROVE_INSTRUCTIONS, guidance)) + ENVELOPE_BYTES
+            room = budget - fixed - token_count(payloads(snapshots, context, wiki_map))
+            if room < 0:
+                raise MaceError(
+                    "LIMIT_EXCEEDED",
+                    f"The pages of {job['folder']} need {budget - room:,} bytes of model input; the input budget "
+                    f"is {budget:,}. Improve its subfolders separately, or raise the input budget in Settings if "
+                    "the model allows. No content was published.",
+                )
+            current = {s["id"] for s in snapshots}
+            sources = []
+            for sid in dict.fromkeys(cited):
+                if sid in current:
+                    continue  # The page's current snapshot holds what an older one held, and more.
+                try:
+                    _, capture, text, _ = self._latest_capture(project_id, sid)
+                except (MaceError, OSError):
+                    continue
+                sources.append(
+                    {
+                        "id": sid,
+                        "resource": f"/references/{sid}/{capture['hash']}.md",
+                        "title": str(capture.get("filename") or sid),
+                        "kind": "page_snapshot" if capture.get("kind") == SNAPSHOT_KIND else "source",
+                        "text": text,
+                    }
+                )
+            shortened = _fit_texts(sources, room)
+            if shortened:
+                job["warnings"].append(
+                    "Source texts were shortened to fit the input budget: " + ", ".join(shortened) + "."
+                )
+        return sources + snapshots, context, wiki_map
+
+    async def _improve(self, job, stage):
+        """Ask the model to restructure and improve a folder from its pages and sources; the owner reviews."""
+        blocking = asyncio.to_thread
+        proposal_file = stage / "proposal.json"
+        guidance = self._guidance(job)
+        if not proposal_file.exists():
+            await blocking(self._transition, job, "synthesizing", "selecting")
+            evidence, context, wiki_map = await blocking(self._improve_input, job, guidance)
+            if not context:
+                job.update(state="completed", warnings=[f"{job['folder']} has no pages to improve."])
+                await blocking(self._save_running, job)
+                return
+            await blocking(self._transition, job, "synthesizing")
+            proposal, usage = await self.provider.structured(
+                payloads(evidence, context, wiki_map), with_guidance(IMPROVE_INSTRUCTIONS, guidance), Proposal
+            )
+            await blocking(
+                atomic_write, proposal_file, dumps({"proposal": proposal, "usage": usage}).encode()
+            )
+            await blocking(self._save_running, job)
+        saved = json.loads(await blocking(proposal_file.read_text))
+        job.update(proposal=saved["proposal"], usage=saved["usage"])
+        await blocking(self._transition, job, "validating")
+        pages, _, _, retired = await blocking(self._validate, job, [])
+        if not pages and not retired:
+            job["warnings"].append("The model proposed no improvements.")
+            job["state"] = "completed"
+        else:
+            if await blocking(self._park, job, {*pages, *retired}):
+                return
+            # Restructuring rewrites knowledge from several sources at once: the owner always decides.
+            job["state"] = "needs_review"
+            if retired:
+                job["warnings"].append(_merge_warning(retired))
+            snapshots = await blocking(self.store.snapshot_ids, job["project_id"])
+            weak = []
+            for cid, markdown in sorted(pages.items()):
+                state, uncited = okf.support(okf.parse(markdown, cid + ".md")[1], snapshots)
+                if state != "supported":
+                    weak.append(f"{cid} ({len(uncited)})")
+            if weak:
+                job["warnings"].append(
+                    "Content without supporting evidence (blocks cited to no source or only to a page snapshot): "
+                    + ", ".join(weak)
+                    + "."
+                )
+        await blocking(self._save_running, job)
 
     def get_batch(self, project_id, batch_id):
         self.store.project(project_id)
