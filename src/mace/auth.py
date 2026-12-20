@@ -5,6 +5,7 @@ import os
 import secrets
 import threading
 import time
+from collections import deque
 from contextvars import ContextVar
 from dataclasses import dataclass
 from urllib.parse import urlsplit
@@ -30,6 +31,8 @@ model_override = ContextVar("mace_model_override", default=None)
 OWNER = Principal("owner", "human:owner", True, True)
 BROWSER_SESSION_SECONDS = 365 * 86400
 MAX_SCOPE_PROJECTS = 200
+# Wrong pairing codes per minute before /api/pair answers 429. The right code always pairs.
+PAIR_MISSES, PAIR_WINDOW = 10, 60
 # Synthesis provider: (key name in secrets.json, environment variable that overrides it, if any).
 PROVIDERS = {
     "openai": ("openai_key", "OPENAI_API_KEY"),
@@ -82,7 +85,7 @@ class Credentials:
     def __init__(self, store):
         self.store = store
         self.lock = threading.RLock()
-        self.failures = 0
+        self.misses = deque()
         self.pairing_code = None
         self.pairing_deadline = 0
         with self.store.sql() as db:
@@ -93,7 +96,6 @@ class Credentials:
         with self.lock:
             self.pairing_code = secrets.token_urlsafe(18)
             self.pairing_deadline = time.monotonic() + 600
-            self.failures = 0
             return self.pairing_code
 
     def pair(self, code):
@@ -104,18 +106,22 @@ class Credentials:
         that only the operating-system account can read.
         """
         with self.lock:
-            # Wrong guesses count against the code they guess, not against pairing as a whole:
-            # after five, that code is spent and the owner runs mace pair for a new one. A
-            # global counter would let any local process keep pairing locked out for good.
             if (
-                not self.pairing_code
-                or time.monotonic() > self.pairing_deadline
-                or not hmac.compare_digest(code.encode(), self.pairing_code.encode())
+                self.pairing_code
+                and time.monotonic() <= self.pairing_deadline
+                and hmac.compare_digest(code.encode(), self.pairing_code.encode())
             ):
-                if self.pairing_code:
-                    self.failures += 1
-                    if self.failures >= 5:
-                        self.pairing_code = None
+                self.misses.clear()
+            else:
+                # A wrong guess never spends the code: the code has 144 bits and cannot be guessed,
+                # and spending it on wrong guesses would let any local process keep the owner from
+                # pairing. The right code is compared first, so this limit slows only a guesser.
+                moment = time.monotonic()
+                while self.misses and moment - self.misses[0] >= PAIR_WINDOW:
+                    self.misses.popleft()
+                if len(self.misses) >= PAIR_MISSES:
+                    raise MaceError("LIMIT_EXCEEDED", "Too many wrong pairing codes. Wait a minute.", 429)
+                self.misses.append(moment)
                 raise MaceError(
                     "AUTH_REQUIRED", "Invalid or expired pairing code. Run mace pair locally.", 401
                 )

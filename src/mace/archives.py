@@ -127,7 +127,9 @@ def import_project(store, payload, name="Imported knowledge"):
     with store.lock(p["id"]):
         # Imported pages get the same tag spelling as every other write.
         changes = {
-            "wiki/" + path: okf.normalize_page(data.decode("utf-8"), path).encode()
+            "wiki/" + path: okf.normalize_page(
+                okf.imported_verification(data.decode("utf-8"), path), path
+            ).encode()
             if path.endswith(".md") and not okf.reserved(path)
             else data
             for path, data in wiki.items()

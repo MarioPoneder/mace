@@ -117,11 +117,9 @@ def test_loopback_access_alone_gives_no_owner_session(client):
     assert client.get("/api/vault/requests").status_code == 401
     with client.app.state.store.sql() as db:
         before = db.execute("SELECT count(*) FROM browser_sessions").fetchone()[0]
-    spent = client.app.state.credentials.new_pairing_code()
+    client.app.state.credentials.new_pairing_code()
     for _ in range(5):
         assert client.post("/api/pair", json={"code": "guess"}).status_code == 401
-    # Five wrong guesses spend the code they guessed at: even the right code no longer pairs.
-    assert client.post("/api/pair", json={"code": spent}).status_code == 401
     with client.app.state.store.sql() as db:
         assert db.execute("SELECT count(*) FROM browser_sessions").fetchone()[0] == before
 
