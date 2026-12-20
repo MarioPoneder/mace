@@ -76,6 +76,22 @@ Browser API (owner session only):
 
 The once-per-project normalization of existing pages runs at startup after recovery and the scan, and records completion in the SQLite `maintenance` table, so it never runs twice for a project; an archived project is skipped and normalized when it is unarchived. It publishes only the pages whose tags change, as one change with the actor `mace:system` and the message `Normalize tags`, and does not touch `mace.protected`.
 
+## Graph
+
+`GET /api/projects/{id}/graph?sources=0|1&around=<concept_id>&depth=1` (owner) and the MCP tool `get_graph` (read scope, same project scope check as every tool) call `Store.graph`. It reads only the index: the `pages` rows (title, description, tags and status through `json_extract`, and the derived `support`), the `edges` table that `_index_changes` keeps for every write, move, merge redirect and import, and the `retired` map that accepted merges record on their job. No page file is read per request. The answer is
+
+```json
+{"project_id": "…", "truncated": false,
+ "nodes": [{"id": "concepts/ops/deploy", "kind": "page", "title": "Deploy", "folder": "concepts/ops",
+            "tags": ["ops"], "evidence": "partial", "status": "stable", "summary": "…", "degree": 3},
+           {"id": "references/src-…", "kind": "source", "source_id": "src-…", "title": "Guide", "folder": "references",
+            "tags": [], "evidence": null, "degree": 1}],
+ "edges": [{"source": "concepts/ops/deploy", "target": "concepts/gamma", "kind": "link"},
+           {"source": "concepts/ops/deploy", "target": "references/src-…", "kind": "cites"}]}
+```
+
+Nodes are knowledge pages (`knowledge_page`: no generated `index`/`log`, references or assets). Edges are deduplicated page links without self-links or links to missing pages; a link to a page that a merge retired follows the merges' `retired` maps (chains included) to the kept page. With `sources=1`, each captured source cited by a page is one node (`references/<source_id>`, all versions together) with `cites` edges; page snapshots are not evidence and are left out. `around` keeps that page and those within `depth` (1–3) links in either direction (`PAGE_NOT_FOUND` for an unknown page). Above 5,000 nodes the best connected are kept, pages before sources, and `truncated` is true. The browser's Graph view loads `force-graph` (2D) and `3d-force-graph` (3D) with dynamic imports, so neither is in the main bundle; their injected `<style>` tags are refused by the page's CSP, so `style.css` carries the rules they need.
+
 ## Page history
 
 `_index_changes` appends to `revisions` in the transaction that updates the index, for service publications, recovery replays, and external edits that a scan finds. A row holds the exact bytes, their SHA-256, the time, the actor (`human:owner`, `agent:<connection id>`, `external:filesystem`, or `mace:system` for MACE's own maintenance such as tag normalization), and the publication message. A deletion is a row without bytes. A replay does not add a second row, because a state equal to the newest row is skipped. The first change to a page from before this feature also stores the replaced content from the page cache, marked `unknown`. Generated `index.md`/`log.md` and immutable `references/` pages are not versioned.

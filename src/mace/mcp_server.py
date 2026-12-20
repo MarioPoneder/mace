@@ -175,6 +175,14 @@ def build_mcp(service, oauth=None):
         """Get cited current concepts within 512–32000 byte-v1 tokens. Sources require explicit seeds."""
 
     @tool
+    def get_graph(project_id: str, around: str | None = None, depth: int = 1, sources: bool = False):
+        """Read how pages link to each other: nodes (pages, with title, topic folder, tags,
+        evidence support and degree) and edges (links). Use it to find related pages before
+        reading them. around limits the graph to one page and the pages within depth (1 to 3)
+        links of it, in either direction; sources adds the captured sources pages cite (edges
+        of kind cites). At most 5000 nodes; truncated says when some were left out."""
+
+    @tool
     def list_sources(project_id: str, cursor: str | None = None, limit: int = 100):
         """List captured sources and their immutable versions."""
 

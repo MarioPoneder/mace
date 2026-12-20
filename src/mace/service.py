@@ -48,6 +48,7 @@ class Service:
             "search": self.store.search,
             "get_context": self.store.context,
             "list_sources": self.store.sources,
+            "get_graph": self.store.graph,
             "read_source": self.store.read_source,
             "get_job": self.jobs.get,
             "cancel_job": self.jobs.cancel,

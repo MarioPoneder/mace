@@ -3836,3 +3836,313 @@ tr.diff-del td {
     max-width: none;
   }
 }
+
+/* Graph: pages as nodes, links as edges, on a flat Paper card. */
+.graph-content .page-heading {
+  margin-bottom: 20px;
+}
+.graph-modes {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.graph-modes > button {
+  min-height: 34px;
+  padding: 4px 14px;
+  font-size: 13px;
+}
+.graph-modes > button[aria-pressed="true"] {
+  background: var(--inset);
+}
+.graph-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.graph-toolbar > .combobox {
+  width: 170px;
+}
+.graph-toolbar .combobox-trigger {
+  min-height: 34px;
+  padding: 4px 12px;
+  font-size: 13px;
+}
+.graph-search {
+  width: 260px;
+}
+.graph-search .combobox-panel {
+  min-width: 300px;
+}
+.graph-check input {
+  margin: 0;
+}
+.graph-check {
+  display: inline-flex;
+  align-items: center;
+  min-height: 34px;
+  gap: 7px;
+  font-size: 13px;
+  margin-left: 4px;
+}
+.graph-stage {
+  position: relative;
+  display: flex;
+  height: clamp(460px, calc(100vh - 290px), 1100px);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  overflow: hidden;
+}
+.graph-canvas {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+.graph-canvas[hidden] {
+  display: none;
+}
+/* The drawing fills the stage; it never sizes it, so a resize cannot feed back into itself. */
+.graph-canvas > .force-graph-container,
+.graph-canvas > .scene-container {
+  position: absolute !important;
+  inset: 0;
+}
+/* The libraries inject these rules as <style> tags, which the page's CSP refuses. */
+.force-graph-container canvas,
+.scene-container canvas {
+  display: block;
+  user-select: none;
+  outline: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.force-graph-container .clickable,
+.scene-container .clickable {
+  cursor: pointer;
+}
+.force-graph-container .grabbable,
+.scene-container .grabbable {
+  cursor: grab;
+}
+.force-graph-container .grabbable:active,
+.scene-container .grabbable:active {
+  cursor: grabbing;
+}
+.scene-nav-info,
+.graph-info-msg {
+  display: none;
+}
+.float-tooltip-kap {
+  position: absolute;
+  width: max-content;
+  max-width: max(50%, 150px);
+  pointer-events: none;
+  z-index: 5;
+}
+.graph-fallback {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  text-align: center;
+  color: var(--muted);
+  padding: 24px;
+}
+.graph-tooltip {
+  display: grid;
+  gap: 1px;
+  max-width: 260px;
+}
+.graph-tooltip small {
+  opacity: 0.75;
+}
+/* The libraries' floating label, restyled as an Ink chip. */
+.float-tooltip-kap {
+  background: var(--ink) !important;
+  color: var(--paper) !important;
+  border-radius: var(--radius-chip) !important;
+  padding: 6px 9px !important;
+  font:
+    500 12px/1.35 Inter,
+    ui-sans-serif,
+    sans-serif !important;
+}
+.graph-legend {
+  position: absolute;
+  left: 14px;
+  bottom: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  color: var(--muted);
+  pointer-events: none;
+}
+.graph-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.graph-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex: none;
+}
+.graph-ring {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1px solid var(--text);
+}
+.graph-dash {
+  display: inline-block;
+  width: 18px;
+  border-top: 2px dashed var(--line-strong);
+}
+.graph-dash.conflict {
+  border-color: #c8463f;
+}
+.graph-panel {
+  width: 320px;
+  flex: none;
+  border-left: 1px solid var(--line);
+  background: var(--bg);
+  padding: 20px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.graph-panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.graph-panel-head h2 {
+  margin-top: 4px;
+  line-height: 1.25;
+}
+.graph-panel-head > button {
+  min-height: 32px;
+  width: 32px;
+  padding: 0;
+  flex: none;
+}
+.graph-panel h3 {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-top: 4px;
+}
+.graph-panel .chips {
+  margin-top: 0;
+}
+.graph-panel .chip {
+  font-weight: 500;
+  text-align: left;
+}
+.graph-panel .chip.conflict {
+  box-shadow: inset 0 0 0 1px #c8463f;
+}
+.graph-panel > .primary {
+  margin-top: auto;
+  align-self: flex-start;
+}
+.graph-evidence {
+  font-size: 12px;
+  color: var(--ok-text);
+}
+.graph-evidence.weak {
+  color: var(--muted);
+}
+.graph-summary {
+  font-size: 13px;
+  color: var(--muted);
+}
+.graph-list {
+  flex: 1;
+  overflow: auto;
+}
+.graph-list table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.graph-list th,
+.graph-list td {
+  text-align: left;
+  vertical-align: top;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.graph-list thead th {
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.graph-list tbody th {
+  font-weight: 500;
+}
+.graph-list .link-button {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  text-align: left;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.graph-list .link-button:hover {
+  background: none;
+}
+@media (max-width: 780px) {
+  .graph-content {
+    padding: 20px 12px;
+  }
+  .graph-content .page-heading {
+    flex-direction: column;
+  }
+  .graph-search {
+    width: 100%;
+  }
+  .graph-toolbar > .combobox:not(.graph-search) {
+    flex: 1 1 40%;
+  }
+  .graph-stage {
+    height: 480px;
+  }
+  /* The details become a bottom sheet over the graph. */
+  .graph-panel {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: auto;
+    max-height: 45vh;
+    border-left: 0;
+    border-top: 1px solid var(--line-strong);
+    border-radius: var(--radius-card) var(--radius-card) 0 0;
+    box-shadow: 0 -8px 24px rgba(14, 17, 22, 0.12);
+    z-index: 30;
+  }
+  .graph-list th:nth-child(4),
+  .graph-list td:nth-child(4),
+  .graph-list th:nth-child(5),
+  .graph-list td:nth-child(5) {
+    display: none;
+  }
+}

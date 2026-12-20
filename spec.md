@@ -245,6 +245,7 @@ OpenAI requests use `store: false` and create no persistent conversation objects
 | Project workspace | Persistent project indicator, tree/navigation, search, page reader, source links, and recent activity. |
 | Ingestion | File drop/select, URL batch entry, limits, queue progress, retry/cancel, and resulting-page links. |
 | Page reader | Headings, lists, tables, code blocks, footnotes, internal links, backlinks, metadata, trust/freshness indicators, verification status with **Mark as verified**, and source access. |
+| Graph | The project's pages as a force-directed graph, in 2D (default) or 3D: nodes sized by their number of links and coloured by topic folder, a ring on pages without evidence, edges for page links (a link to a page that a merge retired counts as a link to the page it merged into), and optionally the cited sources as small grey nodes. Hover highlights a page and its neighbours; selecting one opens a panel with its folder, evidence, summary and links, and **Open page**. Search, filters by folder, tag and evidence, and a focus on the selected page's neighbourhood (1 or 2 links). A **List view** table gives the same nodes and links to screen readers and keyboards. At most 5,000 nodes, the best connected first. `GET /api/projects/{id}/graph` serves it from the link index, without reading page files. |
 | Tags | Tags and types with page counts; several tags combine (AND) as a filter; suggested near-duplicate tags and merging one tag into another. |
 | Page editor | Raw Markdown and frontmatter, preview, validation feedback, explicit Save/Cancel, unsaved-change warning, and stale-write conflict handling. |
 | Page history | Changes to one concept page, newest first, with actor, time, message, and a diff against the version before; restore a version as a new protected owner edit; delete earlier versions. |
@@ -289,6 +290,7 @@ Names and JSON schemas are the application contract. Project collections are pag
 | `read_page` | project_id, concept_id | Exact Markdown, metadata, revision, backlinks, provenance, support status, and the uncited blocks. |
 | `search` | project_id, query, filters (type, tag, tags: all must match, support), limit | Ranked full-text matches with excerpts and source/page references. |
 | `get_context` | project_id, query, max_tokens, optional seed pages | Bounded context pack from one coherent project revision. |
+| `get_graph` | project_id, optional around, depth (1–3), sources | Pages (title, topic folder, tags, evidence support, degree) and the links between them, deduplicated, with links to merged pages redirected; limited to `around` and the pages within `depth` links when given; at most 5,000 nodes, with `truncated`. Read-only. |
 | `list_sources` | project_id, cursor | Source IDs, versions, origin, ingestion state. |
 | `read_source` | project_id, source_id, version, optional section | Bounded normalized source content and capture metadata. |
 | `ingest_url` | project_id, url, idempotency_key | Queued job ID; write capability required. |

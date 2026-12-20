@@ -22,6 +22,7 @@ import {
   History,
   Layers3,
   Link2,
+  Network,
   LockKeyhole,
   FolderInput,
   LockKeyholeOpen,
@@ -49,6 +50,8 @@ import { Review } from "./Review";
 import { ScheduleSettings } from "./Schedule";
 import { WikiHealth, topicFolder } from "./WikiHealth";
 import { Reviews } from "./Reviews";
+// The graph and its drawing libraries load only when the Graph view opens.
+const Graph = React.lazy(() => import("./Graph"));
 import {
   ActivityStatus,
   NotificationBell,
@@ -102,6 +105,7 @@ type Page = {
 type View =
   | "projects"
   | "wiki"
+  | "graph"
   | "ingest"
   | "sources"
   | "health"
@@ -1200,46 +1204,48 @@ function App() {
             },
           ]}
         />
-        {(["wiki", "reviews", "ingest", "sources", "health"] as View[]).map(
-          (v, i) => (
-            <button
-              key={v}
-              disabled={!project || busy}
-              className={"nav-item " + (view === v ? "active" : "")}
-              onClick={() => {
-                if (v === "health") setHealthFocus(null);
-                navigate(v);
-              }}
-            >
-              {
-                [
-                  <BookOpen size={18} />,
-                  <Inbox size={18} />,
-                  <Upload size={18} />,
-                  <Database size={18} />,
-                  <HeartPulse size={18} />,
-                ][i]
-              }
-              {
-                [
-                  "Knowledge wiki",
-                  "Reviews",
-                  "Add knowledge",
-                  "Source library",
-                  "Wiki health",
-                ][i]
-              }
-              {v === "reviews" && projectReviews > 0 && (
-                <span
-                  className="nav-count pending"
-                  aria-label={projectReviews + " proposals waiting for review"}
-                >
-                  {projectReviews}
-                </span>
-              )}
-            </button>
-          ),
-        )}
+        {(
+          ["wiki", "graph", "reviews", "ingest", "sources", "health"] as View[]
+        ).map((v, i) => (
+          <button
+            key={v}
+            disabled={!project || busy}
+            className={"nav-item " + (view === v ? "active" : "")}
+            onClick={() => {
+              if (v === "health") setHealthFocus(null);
+              navigate(v);
+            }}
+          >
+            {
+              [
+                <BookOpen size={18} />,
+                <Network size={18} />,
+                <Inbox size={18} />,
+                <Upload size={18} />,
+                <Database size={18} />,
+                <HeartPulse size={18} />,
+              ][i]
+            }
+            {
+              [
+                "Knowledge wiki",
+                "Graph",
+                "Reviews",
+                "Add knowledge",
+                "Source library",
+                "Wiki health",
+              ][i]
+            }
+            {v === "reviews" && projectReviews > 0 && (
+              <span
+                className="nav-count pending"
+                aria-label={projectReviews + " proposals waiting for review"}
+              >
+                {projectReviews}
+              </span>
+            )}
+          </button>
+        ))}
         <button
           className={"nav-item " + (view === "vault" ? "active" : "")}
           disabled={busy}
@@ -2660,6 +2666,26 @@ function App() {
             }}
             onOpenPage={openLinked}
           />
+        )}
+        {view === "graph" && project && (
+          <React.Suspense
+            fallback={
+              <section className="content">
+                <p className="muted">Loading the graph…</p>
+              </section>
+            }
+          >
+            <Graph
+              key={project.id}
+              prefix={prefix}
+              version={activity?.version}
+              onOpenPage={openLinked}
+              onOpenHealth={() => {
+                setHealthFocus(null);
+                navigate("health");
+              }}
+            />
+          </React.Suspense>
         )}
         {view === "health" && project && (
           <WikiHealth

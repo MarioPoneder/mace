@@ -762,6 +762,10 @@ def create_app(
             return jobs.estimate_improve(project_id, data.scope, data.folders, data.model)
         return jobs.start_improve(project_id, OWNER.label, data.scope, data.folders, data.model)
 
+    @app.get("/api/projects/{project_id}/graph")
+    def graph(project_id: str, sources: bool = False, around: str | None = None, depth: int = 1):
+        return store.graph(project_id, sources=sources, around=around, depth=depth)
+
     @app.get("/api/projects/{project_id}/folders")
     def folders(project_id: str):
         return store.folders(project_id)
