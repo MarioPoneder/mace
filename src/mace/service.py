@@ -1,6 +1,7 @@
 from urllib.parse import unquote, urlsplit
 
 from . import okf
+from .agent_views import VIEWS
 from .auth import authorize
 from .errors import MaceError
 from .vault import Vault
@@ -31,7 +32,7 @@ class Service:
             "update_page",
             "cancel_job",
             "suggest_merges",
-            "reorganise_project",
+            "ingest_texts",
         }
         authorize(principal, args.get("project_id"), "write" if name in writes else "read")
         if name == "request_vault_access":
@@ -40,6 +41,8 @@ class Service:
             return self.vault.collect(principal, **args)
         if name == "request_vault_import":
             return self.vault.request_import(principal, **args)
+        if name in VIEWS:
+            return VIEWS[name](self, principal, **args)
         if name == "list_projects":
             return self.store.projects(**args, only=principal.projects)
         if name in ("search", "get_context"):
@@ -52,9 +55,9 @@ class Service:
         if name == "list_connections":
             return self.workspace.list_connections(principal, args["project_id"], args["concept_id"])
         if name == "get_topic":
-            return self.workspace.get_topic(principal, args["topic"])
+            return self.workspace.get_topic(principal, **args)
         if name == "list_conflicts":
-            return self.workspace.list_conflicts(principal, args.get("topic"), args.get("status"))
+            return self.workspace.list_conflicts(principal, **args)
         if name == "read_page":
             with self.store.lock(args["project_id"]):
                 self.store.project(args["project_id"])
@@ -80,8 +83,7 @@ class Service:
                     self.store.project(args["project_id"])
                     return methods[name](**args)
             return methods[name](**args)
-        if name in ("suggest_merges", "reorganise_project"):
-            # reorganise_project is the deprecated name, kept for one release.
+        if name == "suggest_merges":
             return self.jobs.enqueue_suggest_merges(args["project_id"], principal.label)
         if name in ("ingest_url", "ingest_text"):
             if name == "ingest_text":
