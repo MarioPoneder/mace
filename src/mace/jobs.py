@@ -598,7 +598,14 @@ class Jobs:
                 if len(ids) > 1:
                     clusters.append(ids)
             if not clusters:
-                job.update(state="completed", usage=usage, warnings=["No duplicate pages found."])
+                job.update(
+                    state="completed",
+                    usage=usage,
+                    warnings=[
+                        f"Checked {len(wiki_map)} pages by title and summary.",
+                        "No duplicate pages found.",
+                    ],
+                )
                 await blocking(self._save_running, job)
                 return
             # Whole clusters only: a cluster that does not fit in the context budget waits for the next run.
@@ -642,6 +649,8 @@ class Jobs:
                 return
             job["bases"] = {p["concept_id"]: p["revision"] for p in context}
             job["context"] = context
+            # What the model saw: every page by title and summary, then only the candidates in full.
+            job["scan"] = {"pages": len(wiki_map), "candidates": len(context)}
             await blocking(self._transition, job, "synthesizing")
             proposal, merge_usage = await self.provider.structured(
                 payloads(snapshots, context, wiki_map),
@@ -657,6 +666,13 @@ class Jobs:
             )
         saved = json.loads(await blocking(proposal_file.read_text))
         job.update(proposal=saved["proposal"], usage=saved["usage"])
+        scan = job.get("scan")
+        if scan and not any(w.startswith("Checked ") for w in job["warnings"]):
+            job["warnings"].insert(
+                0,
+                f"Checked {scan['pages']} pages by title and summary; {scan['candidates']} looked like "
+                "possible duplicates and were compared in full. The notes below are about those pages.",
+            )
         await blocking(self._transition, job, "validating")
         pages, _, _, retired = await blocking(self._validate, job, [])
         if not pages and not retired:
