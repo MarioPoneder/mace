@@ -116,7 +116,9 @@ test("connect two projects, accept a connection, and resolve a conflict", async 
   await across.getByRole("button", { name: "Find connections…" }).click();
   await expect(across.getByRole("status")).toContainText("1 topic");
   await across.getByRole("button", { name: "Start", exact: true }).click();
-  await expect(across).toContainText("1 conflict found", { timeout: 30000 });
+  await expect(across).toContainText(": 0 connections, 1 conflict.", {
+    timeout: 30000,
+  });
   await page.goto("about:blank");
   await page.goto(`/#/projects/${harbor}/health`);
   await page.getByRole("button", { name: "1 open conflict" }).click();

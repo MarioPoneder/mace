@@ -254,50 +254,67 @@ export function WorkspaceConnections({
       setPending(false);
     }
   }
+  const lastText = !last
+    ? "Not run yet."
+    : last.state === "completed"
+      ? `Last run ${new Date(last.finished_at || last.created_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}: ${plural(last.stats?.proposed || 0, "connection")}, ${plural(last.stats?.conflicts || 0, "conflict")}.`
+      : last.state === "failed"
+        ? `Last run failed: ${last.error}`
+        : "Comparing pages across projects…";
   return (
     <section
-      className="health-section connections-health workspace-connections"
+      className="workspace-connections"
       aria-labelledby="workspace-connections-heading"
     >
-      <div className="section-heading">
-        <h2 id="workspace-connections-heading">
-          <Network size={18} /> Connections across projects
-        </h2>
-      </div>
-      <p className="muted">
-        {connected.length >= 2
-          ? `Compares the ${connected.length} connected projects: pages about the same thing become proposed connections, and claims that disagree become conflicts. You review them in each project.`
-          : "Turn on “Connect with other projects” in the Wiki health of at least two projects to compare them."}
-      </p>
-      <div className="connections-status">
-        {waitingIn.length > 0 && (
-          <span className="muted small">
-            Waiting for review in{" "}
-            {waitingIn.map((x, i) => (
-              <span key={x.project_id}>
-                {i > 0 && ", "}
-                <button
-                  className="link-button"
-                  onClick={() => onOpenProjectReviews(x.project_id)}
-                >
-                  {x.project_name} ({x.count})
-                </button>
+      <div className="wc-main">
+        <span className="folder-icon" aria-hidden="true">
+          <Network size={18} />
+        </span>
+        <div className="wc-text">
+          <h2 id="workspace-connections-heading">
+            Connections across projects
+          </h2>
+          <p className="muted">
+            {connected.length >= 2
+              ? `Compares the ${connected.length} connected projects. Pages about the same thing become connections and disagreeing claims become conflicts, for review in each project.`
+              : "Turn on “Connect with other projects” in the Wiki health of at least two projects to compare them."}
+          </p>
+          <p className="wc-status">
+            <span
+              className={last?.state === "failed" ? "is-conflict" : undefined}
+            >
+              {lastText}
+            </span>
+            {waitingIn.length > 0 && (
+              <span>
+                Waiting for review in{" "}
+                {waitingIn.map((x, i) => (
+                  <span key={x.project_id}>
+                    {i > 0 && ", "}
+                    <button
+                      className="link-button"
+                      onClick={() => onOpenProjectReviews(x.project_id)}
+                    >
+                      {x.project_name} ({x.count})
+                    </button>
+                  </span>
+                ))}
               </span>
-            ))}
-          </span>
-        )}
-        {last && (
-          <span className="muted small">
-            {last.state === "completed"
-              ? `Last run ${new Date(last.finished_at || last.created_at).toLocaleString()}: ${plural(last.stats?.proposed || 0, "connection")} proposed, ${plural(last.stats?.conflicts || 0, "conflict")} found.`
-              : last.state === "failed"
-                ? `Last run failed: ${last.error}`
-                : "Finding connections…"}
-          </span>
+            )}
+          </p>
+        </div>
+        {!estimate && (
+          <button
+            className="wc-action"
+            disabled={pending || running || connected.length < 2}
+            onClick={() => void find(false)}
+          >
+            {running ? "Finding connections…" : "Find connections…"}
+          </button>
         )}
       </div>
-      {estimate ? (
-        <div className="estimate" role="status">
+      {estimate && (
+        <div className="estimate" role="status" aria-label="Estimate">
           <p>
             {estimate.pairs || estimate.topics
               ? `${plural(estimate.pairs, "candidate pair")} across ${plural(estimate.projects.length, "project")} and ${plural(estimate.topics, "topic")} to check for conflicts: ${plural(estimate.calls, "model call")}, ${tokensText(estimate.input_tokens)}.`
@@ -314,13 +331,6 @@ export function WorkspaceConnections({
             <button onClick={() => setEstimate(null)}>Cancel</button>
           </div>
         </div>
-      ) : (
-        <button
-          disabled={pending || running || connected.length < 2}
-          onClick={() => void find(false)}
-        >
-          {running ? "Finding connections…" : "Find connections…"}
-        </button>
       )}
     </section>
   );

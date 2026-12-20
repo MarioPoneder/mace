@@ -4846,3 +4846,73 @@ tr.diff-del td {
     display: none;
   }
 }
+
+/* All projects: the cross-project strip under the cards. */
+.workspace-connections {
+  margin-top: 28px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  padding: 18px 22px;
+}
+.wc-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+}
+.wc-main .folder-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--faint);
+}
+.wc-text {
+  flex: 1;
+  min-width: 0;
+}
+.wc-text h2 {
+  font-size: 16px;
+  margin: 0 0 2px;
+}
+.wc-text p {
+  margin: 0;
+  max-width: 72ch;
+}
+.wc-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  margin-top: 6px !important;
+  font-size: 13px;
+  color: var(--faint);
+}
+.wc-status .is-conflict {
+  color: var(--danger);
+}
+.wc-status .link-button {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-weight: 600;
+  color: var(--text);
+}
+.wc-status .link-button:hover {
+  background: none;
+  text-decoration: underline;
+}
+.wc-action {
+  flex: none;
+  align-self: center;
+}
+.workspace-connections .estimate {
+  margin-top: 14px;
+}
+@media (max-width: 720px) {
+  .wc-main {
+    flex-wrap: wrap;
+  }
+  .wc-action {
+    width: 100%;
+  }
+}
