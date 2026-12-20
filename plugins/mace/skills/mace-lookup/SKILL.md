@@ -1,6 +1,6 @@
 ---
 name: mace-lookup
-description: Look things up in the user's MACE knowledge base before answering. Use when the user asks about their work, clients, companies, projects, processes, policies, past decisions or anything they may have saved, when a task needs that background, and before saying you don't know.
+description: Look things up in what the user has saved in MACE - their notes, specs, decisions, procedures and client records. Use when the answer depends on those records - the user refers to their own or their team's saved work, names one of their MACE projects, or asks to check MACE. Skip it for general knowledge, public facts, coding or writing help, work already in the conversation, and questions that only share a project's subject.
 ---
 
 # Look it up in MACE
@@ -9,7 +9,7 @@ MACE keeps the owner's knowledge as cited Markdown pages, one wiki per project. 
 
 ## Steps
 
-1. **Pick the project.** The MCP server's instructions list the projects you can read, with their descriptions; `list_projects` has them all. If the question could belong to several, search each likely one, or ask.
+1. **Pick the project.** The MCP server's instructions name the projects you can read; `list_projects` describes them. If the question could belong to several, search each likely one, or ask.
 2. **Find the pages.**
    - `get_context` with the question returns cited passages within a token budget: the best first call for a question.
    - `search` returns ranked hits with excerpts: use it to find a page, or with `tags`/`type` to narrow.
@@ -26,4 +26,4 @@ MACE keeps the owner's knowledge as cited Markdown pages, one wiki per project. 
 
 ## When MACE has nothing
 
-Say that you searched MACE and found nothing on it. If the user then gives you the answer, offer to add it (the `mace-remember` skill).
+If the user asked you to check MACE, say that you searched it and found nothing. Otherwise answer as you would without MACE. If the user then gives you an answer about their own work, offer to add it (the `mace-remember` skill).

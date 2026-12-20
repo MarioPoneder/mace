@@ -20,7 +20,12 @@ and security boundaries.
 
 ## Making agents use MACE
 
-Agents call MACE when they judge a question needs it. MACE helps them judge: its MCP instructions tell every connected agent to look in MACE before answering about your work, and list the projects that connection can read. For Claude Code and Codex, the MACE plugin adds skills that teach when and how to use MACE (see the Claude Code and Codex sections below). In other clients, you can add a line to your own instructions, for example: "Before answering about my work, search MACE."
+Agents call MACE when they judge a question needs it. MACE helps them judge: its MCP instructions tell every connected agent to search MACE when an answer depends on what you have saved there (your own or your team's work, one of your projects by name, or a request to check MACE), and not for general knowledge, coding or writing help, or questions that only share a project's subject. They name the projects that connection can read; agents get each project's description from `list_projects`. For Claude Code and Codex, the MACE plugin adds skills that teach when and how to use MACE (see the Claude Code and Codex sections below).
+
+You decide how eager an agent is:
+
+- **claude.ai and Claude Desktop chat.** Set the connector's tool access to load tools only when a chat needs them, turn MACE off for a chat under **+ → Connectors**, or set a tool to need approval. In a Claude Project, add a line to its instructions, for example: "For questions about our clients, check MACE."
+- **Other clients.** Add a line to your own instructions, for example: "Before answering about my work, search MACE."
 
 ## Connect with OAuth
 

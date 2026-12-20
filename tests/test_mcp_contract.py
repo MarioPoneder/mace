@@ -435,10 +435,16 @@ def test_the_instructions_name_the_projects_this_connection_can_read(client):
 
     text = instructions(created["token"])
     # The directive comes first and stands alone.
-    assert text.startswith("MACE is the owner's knowledge base")
-    assert "before saying you don't know" in text.split("\n\n")[0]
-    # Only this connection's projects, each on one line.
-    assert f"- Harbor Ltd (project_id {shared['id']}): Shipping client." in text
+    assert text.startswith("MACE holds what the owner has saved")
+    first = text.split("\n\n")[0]
+    # It says when to search and when not to, so a question that only shares a subject with a
+    # project does not set off a search, and it does not tell the model how to answer.
+    assert "when the answer depends on" in first
+    assert "Don't search MACE for general knowledge" in first
+    assert "before saying you don't know" not in text
+    # Only this connection's projects, by name: a description would make its subject a trigger.
+    assert f"- Harbor Ltd (project_id {shared['id']})\n" in text + "\n"
+    assert "Shipping client" not in text
     assert "Private notes" not in text and other["id"] not in text
     full = Agent(client)
     assert "Private notes" in instructions(full.token)
