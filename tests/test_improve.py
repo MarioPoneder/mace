@@ -425,7 +425,9 @@ async def test_reorganising_moves_a_protected_flat_page_into_a_new_topic_folder_
         f"/api/projects/{pid}/jobs/{job_id}/review", json={"accept": True, "expected_revisions": revisions}
     )
     assert accepted.status_code == 200, accepted.text
-    moved = client.get(f"/api/projects/{pid}/page", params={"concept_id": "concepts/oss/mace/agent-connections"})
+    moved = client.get(
+        f"/api/projects/{pid}/page", params={"concept_id": "concepts/oss/mace/agent-connections"}
+    )
     assert moved.status_code == 200 and "Agents connect over MCP." in moved.json()["markdown"]
     gone = client.get(f"/api/projects/{pid}/page", params={"concept_id": "concepts/mace-agent-connections"})
     assert gone.status_code == 404
