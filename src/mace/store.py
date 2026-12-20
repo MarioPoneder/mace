@@ -247,6 +247,7 @@ class Store:
                 PRIMARY KEY(project,key));
             CREATE TABLE IF NOT EXISTS maintenance (project TEXT, name TEXT, at TEXT,
                 PRIMARY KEY(project,name));
+            CREATE TABLE IF NOT EXISTS schedule (id INTEGER PRIMARY KEY CHECK (id=1), data TEXT);
         """)
         if "projects" not in {row["name"] for row in self.db.execute("PRAGMA table_info(clients)")}:
             # Connections made before project scopes keep access to every project.

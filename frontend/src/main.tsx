@@ -45,6 +45,7 @@ import { Combobox } from "./Combobox";
 import { MoreMenu } from "./MoreMenu";
 import { isWikiPage, PageList, SUPPORT_LABEL, supportHint } from "./PageList";
 import { Review } from "./Review";
+import { ScheduleSettings } from "./Schedule";
 import { WikiHealth, topicFolder } from "./WikiHealth";
 import {
   ActivityStatus,
@@ -2540,6 +2541,7 @@ function App() {
               setNotice(message);
             }}
             onError={setError}
+            onOpenSettings={() => navigate("settings")}
             onOpenPage={openLinked}
             onReview={(id) =>
               void run(async () =>
@@ -2888,6 +2890,13 @@ function App() {
                   file; they are excluded from exports.
                 </p>
               </form>
+            )}
+            {settings && (
+              <ScheduleSettings
+                projects={projects}
+                onNotice={setNotice}
+                onError={setError}
+              />
             )}
             {settings && (
               <section className="panel">

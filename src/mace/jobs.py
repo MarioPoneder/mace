@@ -558,8 +558,11 @@ class Jobs:
         """Deprecated name of enqueue_suggest_merges."""
         return self.enqueue_suggest_merges(project_id, actor)
 
-    def enqueue_suggest_merges(self, project_id, actor):
-        """Queue a job that finds duplicate pages and proposes merging them, always for review."""
+    def enqueue_suggest_merges(self, project_id, actor, trigger=None, batch_id=None):
+        """Queue a job that finds duplicate pages and proposes merging them, always for review.
+
+        `trigger` marks a job that the scheduled upkeep queued ("schedule").
+        """
         with self.store.lock(project_id):
             self.store.ensure_writable(project_id)
             with self.store.sql() as db:
@@ -590,6 +593,8 @@ class Jobs:
                 "force": False,
                 "cancel_requested": False,
                 "replacement_source_id": None,
+                **({"trigger": trigger} if trigger else {}),
+                **({"batch_id": batch_id} if batch_id else {}),
             }
             self._save(job)
             return self.get(project_id, job_id)
@@ -2514,31 +2519,53 @@ class Jobs:
             ),
         }
 
-    def start_improve(self, project_id, actor, scope="all", folders=None, model=None):
-        """Queue one batch with an improve job per estimated folder."""
+    def _new_batch(self, project_id, actor, **fields):
+        """Save a new batch before its jobs: when queueing stops partway, the jobs already queued belong
+        to it, so the batch shows and cancels them."""
+        batch = {
+            "id": str(uuid.uuid4()),
+            "project_id": project_id,
+            "actor": actor,
+            "created_at": now(),
+            "cancelled_at": None,
+            "job_ids": [],
+            "skipped": [],
+            **fields,
+        }
+        with self.store.sql() as db:
+            db.execute("INSERT INTO batches VALUES (?,?,?)", (batch["id"], project_id, dumps(batch)))
+        return batch
+
+    def _add_to_batch(self, batch, job):
+        batch["job_ids"].append(job["id"])
+        with self.store.sql() as db:
+            db.execute("UPDATE batches SET data=? WHERE id=?", (dumps(batch), batch["id"]))
+
+    def start_improve(
+        self, project_id, actor, scope="all", folders=None, model=None, trigger=None, merges=False
+    ):
+        """Queue one batch with an improve job per estimated folder.
+
+        `trigger` marks a batch, and its jobs, that the scheduled upkeep started ("schedule"); with
+        `merges` the batch also checks the project for duplicate pages.
+        """
         estimate = self.estimate_improve(project_id, scope, folders, model)
         model = _check_model(model)
         with self.store.lock(project_id):
             self.store.ensure_writable(project_id)
-        batch_id = str(uuid.uuid4())
-        batch = {
-            "id": batch_id,
-            "project_id": project_id,
-            "actor": actor,
-            "scope": "improve",
-            "folders": [i["folder"] for i in estimate["folders"]],
-            "model": estimate["model"],
-            "created_at": now(),
-            "cancelled_at": None,
-            "job_ids": [],
-            "skipped": estimate["too_large"],
-            "estimate": {
+        batch = self._new_batch(
+            project_id,
+            actor,
+            scope="improve",
+            folders=[i["folder"] for i in estimate["folders"]],
+            model=estimate["model"],
+            skipped=estimate["too_large"],
+            estimate={
                 "folders": len(estimate["folders"]),
                 **{k: estimate[k] for k in ("model_calls", "input_bytes", "approx_input_tokens")},
             },
-        }
-        with self.store.sql() as db:
-            db.execute("INSERT INTO batches VALUES (?,?,?)", (batch_id, project_id, dumps(batch)))
+            **({"trigger": trigger} if trigger else {}),
+        )
         for item in estimate["folders"]:
             job = self.enqueue_improve(
                 project_id,
@@ -2546,15 +2573,30 @@ class Jobs:
                 item["folder"],
                 item["include_subfolders"],
                 model,
-                batch_id,
+                batch["id"],
                 concept_ids=item.get("pages_ids"),
                 part=item.get("part"),
                 parts=item.get("parts"),
+                trigger=trigger,
             )
-            batch["job_ids"].append(job["id"])
-            with self.store.sql() as db:
-                db.execute("UPDATE batches SET data=? WHERE id=?", (dumps(batch), batch_id))
-        return self.get_batch(project_id, batch_id)
+            self._add_to_batch(batch, job)
+        if merges:
+            self._add_to_batch(batch, self.enqueue_suggest_merges(project_id, actor, trigger, batch["id"]))
+        return self.get_batch(project_id, batch["id"])
+
+    def start_merge_check(self, project_id, actor, trigger=None):
+        """Queue one batch that checks the project for duplicate pages."""
+        with self.store.lock(project_id):
+            self.store.ensure_writable(project_id)
+        batch = self._new_batch(
+            project_id,
+            actor,
+            scope="suggest_merges",
+            model=None,
+            **({"trigger": trigger} if trigger else {}),
+        )
+        self._add_to_batch(batch, self.enqueue_suggest_merges(project_id, actor, trigger, batch["id"]))
+        return self.get_batch(project_id, batch["id"])
 
     def enqueue_improve(
         self,
@@ -2567,6 +2609,7 @@ class Jobs:
         concept_ids=None,
         part=None,
         parts=None,
+        trigger=None,
     ):
         """Queue a job that restructures and improves one folder, or with concept_ids only those pages of it.
 
@@ -2628,6 +2671,7 @@ class Jobs:
                 "replacement_source_id": None,
                 "requested_model": model,
                 "batch_id": batch_id,
+                **({"trigger": trigger} if trigger else {}),
             }
             self._save(job)
             return self.get(project_id, job_id)

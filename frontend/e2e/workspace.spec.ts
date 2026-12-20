@@ -509,8 +509,10 @@ test("OAuth pairs locally, asks for consent, and creates a revocable connection"
   });
   expect(scoped.status()).toBe(200);
   await page.reload();
-  await expect(page.getByLabel("Project access")).toHaveValue("all");
-  await page.getByLabel("Project access").selectOption("selected");
+  await expect(
+    page.getByRole("button", { name: "Project access", exact: true }),
+  ).toHaveAttribute("data-value", "all");
+  await choose(page, "Project access", "Selected projects only");
   await expect(
     page.getByRole("button", { name: "Allow access", exact: true }),
   ).toBeDisabled();
@@ -578,9 +580,11 @@ test("OAuth pairs locally, asks for consent, and creates a revocable connection"
   await connection
     .getByRole("button", { name: "Change projects for Browser OAuth agent" })
     .click();
-  await connection
-    .getByLabel("Project access for Browser OAuth agent")
-    .selectOption("all");
+  await choose(
+    connection,
+    "Project access for Browser OAuth agent",
+    "All projects, including new ones",
+  );
   await connection
     .getByRole("button", { name: "Save projects", exact: true })
     .click();
@@ -1466,4 +1470,81 @@ test("restructuring estimates each folder before it starts", async ({
     "Finished",
     { timeout: 20000 },
   );
+});
+
+test("scheduled upkeep is set up in Settings and runs from there", async ({
+  page,
+}) => {
+  const { project, headers } = await apiProject(page, "Weekly upkeep");
+  await page.request.post("/api/projects/" + project.id + "/pages", {
+    headers,
+    data: {
+      concept_id: "concepts/ops/backups",
+      markdown:
+        "---\ntype: Concept\ntitle: Backups\n---\n\n# Backups\n\nCheck the nightly backup.\n",
+    },
+  });
+  await page.goto("/#/projects/" + project.id + "/health");
+  await page.reload();
+  const pointer = page.locator(".schedule-pointer");
+  await expect(pointer).toContainText("Not scheduled");
+  await pointer.getByRole("button", { name: "Set up in Settings" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Settings & agents", level: 1 }),
+  ).toBeVisible();
+
+  const panel = page.getByRole("form", { name: "Scheduled upkeep" });
+  await expect(panel).toContainText("Off");
+  await panel.getByRole("switch", { name: /Run on a schedule/ }).check();
+  await choose(panel, "Frequency", "Weekly");
+  await choose(panel, "Day of the week", "Wednesday");
+  await panel.getByLabel(/^Time/).fill("04:30");
+  await choose(panel, "Projects", "Selected projects only");
+  await panel.getByLabel("Weekly upkeep", { exact: true }).check();
+  await expect(panel.getByLabel("Reorganise all folders")).toBeChecked();
+  await expect(panel.getByLabel("Also check for duplicates")).not.toBeChecked();
+  await panel.getByRole("button", { name: "Save schedule" }).click();
+  await expect(page.getByRole("status").first()).toContainText(
+    "Schedule saved: weekly on Wednesdays at 04:30.",
+  );
+
+  await page.reload();
+  await expect(
+    panel.getByRole("switch", { name: /Run on a schedule/ }),
+  ).toBeChecked();
+  await expect(
+    panel.getByRole("button", { name: "Frequency", exact: true }),
+  ).toHaveAttribute("data-value", "weekly");
+  await expect(
+    panel.getByRole("button", { name: "Day of the week", exact: true }),
+  ).toHaveAttribute("data-value", "2");
+  await expect(panel.getByLabel(/^Time/)).toHaveValue("04:30");
+  await expect(
+    panel.getByRole("button", { name: "Projects", exact: true }),
+  ).toHaveAttribute("data-value", "selected");
+  await expect(
+    panel.getByLabel("Weekly upkeep", { exact: true }),
+  ).toBeChecked();
+  await expect(panel.locator(".schedule-status")).toContainText(/Wed/);
+
+  await panel.getByRole("button", { name: "Run now" }).click();
+  await expect(panel.locator(".schedule-status")).toContainText(
+    "1 project reorganised",
+  );
+
+  // A fresh load: the address opens the project's Wiki health directly.
+  await page.goto("about:blank");
+  await page.goto("/#/projects/" + project.id + "/health");
+  await expect(pointer).toContainText(
+    "Scheduled: weekly on Wednesdays at 04:30",
+  );
+  const runs = page.getByRole("list", { name: "Project runs" });
+  await expect(runs).toContainText("Scheduled · Reorganise");
+  await expect(runs).toContainText("Finished", { timeout: 20000 });
+
+  // Turn it off again, so no later run of the suite finds it on.
+  await page.request.put("/api/settings/schedule", {
+    headers,
+    data: { enabled: false, projects: null },
+  });
 });

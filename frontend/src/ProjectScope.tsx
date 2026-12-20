@@ -1,3 +1,5 @@
+import { Combobox } from "./Combobox";
+
 type ScopeProject = { id: string; name: string; archived: boolean };
 
 export function scopeSummary(
@@ -19,29 +21,39 @@ export function ProjectScope({
   projects,
   value,
   onChange,
+  legend = "Projects this agent can use",
+  disabled = false,
 }: {
   label: string;
   projects: ScopeProject[];
   value: string[] | null;
   onChange: (value: string[] | null) => void;
+  legend?: string;
+  disabled?: boolean;
 }) {
   return (
     <div className="project-scope">
-      <label>
-        {label}
-        <select
+      <div className="field">
+        <span className="field-label" aria-hidden="true">
+          {label}
+        </span>
+        <Combobox
+          label={label}
           value={value ? "selected" : "all"}
-          onChange={(e) => onChange(e.target.value === "all" ? null : [])}
-        >
-          <option value="all">All projects, including new ones</option>
-          <option value="selected" disabled={!projects.length}>
-            Selected projects only
-          </option>
-        </select>
-      </label>
+          searchable={false}
+          disabled={disabled}
+          options={[
+            { value: "all", label: "All projects, including new ones" },
+            ...(projects.length
+              ? [{ value: "selected", label: "Selected projects only" }]
+              : []),
+          ]}
+          onChange={(v) => onChange(v === "all" ? null : (value ?? []))}
+        />
+      </div>
       {value && (
-        <fieldset>
-          <legend>Projects this agent can use</legend>
+        <fieldset disabled={disabled}>
+          <legend>{legend}</legend>
           {projects.map((p) => (
             <label className="check" key={p.id}>
               <input

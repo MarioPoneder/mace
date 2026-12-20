@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { api, ApiError } from "./api";
 import { BatchStrip } from "./BatchStrip";
+import { SchedulePointer } from "./Schedule";
 import { Combobox } from "./Combobox";
 import { SUPPORT_LABEL, supportHint } from "./PageList";
 
@@ -117,6 +118,7 @@ export function WikiHealth({
   version,
   onStarted,
   onError,
+  onOpenSettings,
   onOpenPage,
   onReview,
 }: {
@@ -130,6 +132,7 @@ export function WikiHealth({
   version: unknown;
   onStarted: (message: string) => Promise<void>;
   onError: (message: string) => void;
+  onOpenSettings: () => void;
   onOpenPage: (cid: string) => void;
   onReview: (jobId: string) => void;
 }) {
@@ -435,6 +438,10 @@ export function WikiHealth({
         </div>
       </div>
 
+      <SchedulePointer
+        projectId={prefix.split("/").pop() || ""}
+        onOpenSettings={onOpenSettings}
+      />
       <BatchStrip
         prefix={prefix}
         version={[version, batchesVersion].join(":")}
