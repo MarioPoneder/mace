@@ -233,6 +233,7 @@ class Jobs:
         self.store, self.provider = store, provider
         self.stop = asyncio.Event()
         self.tasks = {}
+        self._cross_redirects = []
 
     def _save(self, job):
         job["updated_at"] = now()
@@ -2103,6 +2104,9 @@ class Jobs:
             else "Accept reviewed ingestion"
         )
         self.store.publish(project_id, pages, bases, "human:owner", message, extra=extra, key=key)
+        if chosen_retired:
+            # Links from other projects are rewritten once this project's lock is released.
+            self._cross_redirects.append((project_id, dict(chosen_retired)))
         # A page still waiting for a decision in this proposal whose only change since is that link
         # redirect keeps its place: its base moves with the redirect, and accepting it redirects too.
         if "bases" in job:
@@ -2117,6 +2121,11 @@ class Jobs:
             job["verified"] = list(
                 dict.fromkeys([*job.get("verified", []), *(c for c in chosen if c in verify)])
             )
+
+    def _flush_cross_redirects(self):
+        while self._cross_redirects:
+            project_id, redirects = self._cross_redirects.pop(0)
+            self.store.redirect_cross_links(project_id, redirects)
 
     def _finish_review(self, job):
         accepted = [u for u, d in job["decisions"].items() if d["decision"] == "accepted"]
@@ -2197,6 +2206,7 @@ class Jobs:
             if all(unit in done for unit in units):
                 self._finish_review(job)
             self._save(job)
+        self._flush_cross_redirects()
         self._after(project_id, job_id)
         return self.get(project_id, job_id)
 
@@ -2287,6 +2297,7 @@ class Jobs:
                 rejected = any(d["decision"] == "rejected" for d in done.values())
                 job.update(state="completed", review_outcome="partial" if rejected else "accepted")
                 self._save(job)
+        self._flush_cross_redirects()
         self._after(project_id, job_id)
         return self.get(project_id, job_id)
 

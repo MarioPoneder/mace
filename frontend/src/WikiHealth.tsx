@@ -140,7 +140,9 @@ export function WikiHealth({
   onReview,
   onAddSource,
   onChanged,
+  children,
 }: {
+  children?: React.ReactNode;
   prefix: string;
   readOnly: boolean;
   pages: HealthPage[];
@@ -522,6 +524,7 @@ export function WikiHealth({
         readOnly={readOnly}
         onError={onError}
       />
+      {children}
 
       <section className="health-section" aria-labelledby={id + "evidence"}>
         <div className="section-heading">

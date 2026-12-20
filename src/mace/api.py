@@ -57,6 +57,24 @@ class ProjectUpdate(StrictModel):
     name: str | None = None
     description: str | None = None
     archived: bool | None = None
+    connected: bool | None = None
+
+
+class ConnectionDecision(StrictModel):
+    accept: bool
+    see_also: bool = False
+
+
+class ConflictAction(StrictModel):
+    action: Literal["update_a", "update_b", "scoped", "dismiss"]
+
+
+class ProposalDecision(StrictModel):
+    accept: bool
+
+
+class WorkspaceRun(StrictModel):
+    confirm: bool = False
 
 
 class PageWrite(StrictModel):
@@ -131,6 +149,7 @@ class ScheduleUpdate(StrictModel):
     projects: list[str] | None = Field(default=None, max_length=MAX_SCOPE_PROJECTS)
     reorganise: bool | None = None
     duplicates: bool | None = None
+    connections: bool | None = None
 
 
 class TextInput(StrictModel):
@@ -373,6 +392,8 @@ def create_app(
     schedule = Schedule(store, jobs)
     # Vault requests open on this computer's own desktop, so their links stay on loopback.
     service = Service(store, jobs, origin)
+    workspace = service.workspace
+    schedule.workspace = workspace
     vault = service.vault
     if announce:
         # Only the installed service reaches the owner's desktop. Tests and embedders do not.
@@ -457,6 +478,7 @@ def create_app(
                             asyncio.create_task(jobs.worker()),
                             asyncio.create_task(watcher()),
                             asyncio.create_task(schedule.loop()),
+                            asyncio.create_task(workspace.worker()),
                         ]
                     )
                 yield
@@ -484,6 +506,7 @@ def create_app(
     )
     app.state.mcp = mcp
     app.state.schedule = schedule
+    app.state.workspace = workspace
     app.state.oauth = oauth
     app.add_middleware(Boundary, credentials=credentials, origins=origins, oauth=oauth)
     app.router.routes.extend(oauth.routes())
@@ -643,7 +666,13 @@ def create_app(
 
     @app.patch("/api/projects/{project_id}")
     def update_project(project_id: str, data: ProjectUpdate):
-        return store.update_project(project_id, **data.model_dump())
+        values = data.model_dump()
+        connected = values.pop("connected")
+        if connected is not None:
+            store.set_connected(project_id, connected)
+        if any(v is not None for v in values.values()) or connected is None:
+            return store.update_project(project_id, **values)
+        return store.project(project_id)
 
     @app.get("/api/projects/{project_id}/export")
     def export(project_id: str, full: bool = False):
@@ -691,7 +720,7 @@ def create_app(
 
     @app.get("/api/projects/{project_id}/page")
     def page(project_id: str, concept_id: str):
-        return store.read_page(project_id, concept_id)
+        return service.call("read_page", OWNER, project_id=project_id, concept_id=concept_id)
 
     @app.post("/api/projects/{project_id}/pages")
     def create_page(project_id: str, data: PageWrite):
@@ -783,6 +812,62 @@ def create_app(
     def evidence_results(project_id: str):
         return evidence.results(store, project_id)
 
+    @app.get("/api/projects/{project_id}/graph")
+    def graph(project_id: str, sources: bool = False, around: str | None = None, depth: int = 1):
+        if around is not None or depth != 1:
+            return store.graph(project_id, sources=sources, around=around, depth=depth)
+        return workspace.project_graph(OWNER, project_id, sources=sources)
+
+    @app.get("/api/projects/{project_id}/connections")
+    def page_connections(project_id: str, concept_id: str):
+        store.project(project_id)
+        return {
+            "items": workspace.connections(OWNER, None, project_id, concept_id),
+            "conflicts": workspace.conflicts_for(OWNER, [(project_id, concept_id)]),
+        }
+
+    @app.get("/api/workspace/graph")
+    def workspace_graph():
+        return workspace.workspace_graph(OWNER)
+
+    @app.get("/api/workspace/connections")
+    def connections(status: str | None = None, project_id: str | None = None):
+        return {"items": workspace.connections(OWNER, status, project_id)}
+
+    @app.post("/api/workspace/connections/{connection_id}")
+    def decide_connection(connection_id: str, data: ConnectionDecision):
+        return workspace.decide(connection_id, data.accept, data.see_also)
+
+    @app.get("/api/workspace/topics")
+    def topics():
+        return {"items": workspace.topics(OWNER)}
+
+    @app.get("/api/workspace/runs")
+    def workspace_runs():
+        return {"items": workspace.runs(), "connected": workspace.store.connected_projects()}
+
+    @app.post("/api/workspace/runs")
+    def start_workspace_run(data: WorkspaceRun):
+        if not data.confirm:
+            return workspace.estimate()
+        return workspace.start(OWNER.label)
+
+    @app.get("/api/workspace/conflicts")
+    def conflicts(status: str | None = None, project_id: str | None = None, topic: str | None = None):
+        return {"items": workspace.conflicts(OWNER, status, project_id, topic)}
+
+    @app.post("/api/workspace/conflicts/{conflict_id}")
+    def resolve_conflict(conflict_id: str, data: ConflictAction):
+        return workspace.resolve_conflict(conflict_id, data.action)
+
+    @app.get("/api/workspace/proposals")
+    def page_proposals(project_id: str | None = None):
+        return {"items": workspace.proposals(project_id)}
+
+    @app.post("/api/workspace/proposals/{proposal_id}")
+    def decide_page_proposal(proposal_id: str, data: ProposalDecision):
+        return workspace.decide_proposal(proposal_id, data.accept)
+
     @app.get("/api/projects/{project_id}/folders")
     def folders(project_id: str):
         return store.folders(project_id)
@@ -814,7 +899,22 @@ def create_app(
         cursor: str | None = None,
         verification: str | None = None,
         support: str | None = None,
+        projects: list[str] | None = Query(None),
     ):
+        if projects:
+            return service.workspace.search(
+                OWNER,
+                project_id,
+                query,
+                "all" if projects == ["all"] else projects,
+                limit,
+                cursor,
+                type=type,
+                tag=tag,
+                tags=tags,
+                verification=verification,
+                support=support,
+            )
         return store.search(
             project_id,
             query,

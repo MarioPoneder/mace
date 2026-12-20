@@ -34,6 +34,8 @@ CONFIG = {
     "projects": None,
     "reorganise": True,
     "duplicates": False,
+    # Also find connections and conflicts across the projects that connect with others.
+    "connections": False,
 }
 # How many runs the log keeps.
 RUNS_KEPT = 20
@@ -87,6 +89,8 @@ class Schedule:
 
     def __init__(self, store, jobs, clock=None):
         self.store, self.jobs = store, jobs
+        # Set by the app: the Find connections runs across projects.
+        self.workspace = None
         # Naive local wall-clock time: "03:00" means 03:00 on this computer's clock, also across DST.
         self.clock = clock or datetime.now
         self._state_lock = threading.RLock()
@@ -148,9 +152,10 @@ class Schedule:
                     raise ValueError
             except (TypeError, ValueError):
                 raise MaceError("VALIDATION_ERROR", "Time must be HH:MM, 00:00–23:59.") from None
-            if not (config["reorganise"] or config["duplicates"]):
+            if not (config["reorganise"] or config["duplicates"] or config["connections"]):
                 raise MaceError(
-                    "VALIDATION_ERROR", "Choose what runs: reorganising, the duplicate check, or both."
+                    "VALIDATION_ERROR",
+                    "Choose what runs: reorganising, the duplicate check, or finding connections.",
                 )
             if config["projects"] is not None and "projects" not in values:
                 # A project removed since it was selected must not block other changes. With none left
@@ -292,6 +297,24 @@ class Schedule:
         marks[project_id] = {"fingerprint": fingerprint, "at": started}
         return {**outcome, "outcome": "started", "batch_id": batch["id"], "jobs": len(batch["job_ids"])}
 
+    def _connections(self, marks, started):
+        """Start a Find connections run, or say why it is skipped: none of its projects changed."""
+        if self.workspace is None:
+            return {"outcome": "skipped", "reason": "unavailable"}
+        projects = self.store.connected_projects()
+        if len(projects) < 2:
+            return {"outcome": "skipped", "reason": "too_few_projects"}
+        fingerprint = digest("\n".join(f"{p} {self.fingerprint(p)}" for p in projects).encode())
+        mark = marks.get("*connections")
+        if mark and mark["fingerprint"] == fingerprint:
+            return {"outcome": "skipped", "reason": "unchanged", "since": mark["at"]}
+        try:
+            run = self.workspace.start(OWNER_ACTOR, trigger=TRIGGER)
+        except MaceError as exc:
+            return {"outcome": "failed", "reason": exc.code, "message": exc.message}
+        marks["*connections"] = {"fingerprint": fingerprint, "at": started}
+        return {"outcome": "started", "run_id": run["id"]}
+
     def _run(self, slot):
         state = self._load()
         config = {k: state[k] for k in CONFIG}
@@ -308,7 +331,7 @@ class Schedule:
         marks = dict(state["marks"])
         record["error"] = self._ready()
         if record["error"] is None:
-            for project_id in self._targets(config):
+            for project_id in self._targets(config) if (config["reorganise"] or config["duplicates"]) else []:
                 try:
                     record["projects"].append(self._project(project_id, config, marks, started))
                 except Exception as exc:
@@ -323,6 +346,16 @@ class Schedule:
                             "message": str(exc)[:300],
                         }
                     )
+        if record["error"] is None and config["connections"]:
+            try:
+                record["connections"] = self._connections(marks, started)
+            except Exception as exc:
+                log.exception("Scheduled Find connections failed")
+                record["connections"] = {
+                    "outcome": "failed",
+                    "reason": "UNEXPECTED",
+                    "message": str(exc)[:300],
+                }
         record["finished_at"] = now()
         counts = {"started": 0, "skipped": 0, "failed": 0}
         for item in record["projects"]:

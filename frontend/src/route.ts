@@ -3,6 +3,7 @@
 export type RouteView =
   | "projects"
   | "wiki"
+  | "graph"
   | "ingest"
   | "sources"
   | "health"
@@ -18,6 +19,7 @@ export type Route = {
 
 const projectViews: Record<string, RouteView> = {
   wiki: "wiki",
+  graph: "graph",
   add: "ingest",
   sources: "sources",
   health: "health",
@@ -25,6 +27,7 @@ const projectViews: Record<string, RouteView> = {
 };
 const projectPaths: Partial<Record<RouteView, string>> = {
   wiki: "wiki",
+  graph: "graph",
   ingest: "add",
   sources: "sources",
   health: "health",
