@@ -44,7 +44,10 @@ async def test_xbrl_filing_reads_as_tables_of_values():
     assert "Società Esempio S.r.l. \\| Milano" in text
     assert "| Debiti | (not reported) | EUR |" in text
     # The notes arrive as escaped HTML and read as prose under their own heading.
-    assert "### Nota integrativa (2025-01-01 to 2025-12-31)" in text
+    assert (
+        "### Nota integrativa (2025-01-01 to 2025-12-31; Tipo azioni dimension: Azioni ordinarie member)"
+        in text
+    )
     assert "I criteri di valutazione" in text and "<p>" not in text
 
 
