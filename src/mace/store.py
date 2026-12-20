@@ -390,9 +390,12 @@ class Store:
                     AND lower(id) NOT GLOB '*/index' AND lower(id) NOT GLOB '*/log'""",
                     (project_id,),
                 ).fetchone()[0]
+                # Captured sources only: a page snapshot is MACE's record of a page, not a source.
                 p["source_count"] = db.execute(
-                    "SELECT count(DISTINCT json_extract(metadata, '$.mace.source.id')) FROM pages WHERE project=? AND id GLOB 'references/*' AND diagnostic IS NULL",
-                    (project_id,),
+                    """SELECT count(DISTINCT json_extract(metadata, '$.mace.source.id')) FROM pages
+                    WHERE project=? AND id GLOB 'references/*' AND diagnostic IS NULL
+                    AND coalesce(json_extract(metadata, '$.mace.source.kind'), '') != ?""",
+                    (project_id, SNAPSHOT_KIND),
                 ).fetchone()[0]
                 p["connected"] = (
                     db.execute("SELECT 1 FROM participants WHERE project=?", (project_id,)).fetchone()
