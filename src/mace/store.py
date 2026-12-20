@@ -383,8 +383,12 @@ class Store:
                 raise MaceError("PROJECT_NOT_FOUND", "Project not found.", 404)
             p = json.loads(path.read_text())
             with self.sql() as db:
+                # Knowledge pages only: not sources, nor the index and log MACE generates.
                 p["page_count"] = db.execute(
-                    "SELECT count(*) FROM pages WHERE project=? AND diagnostic IS NULL", (project_id,)
+                    """SELECT count(*) FROM pages WHERE project=? AND diagnostic IS NULL
+                    AND id NOT GLOB 'references/*' AND lower(id) NOT IN ('index','log')
+                    AND lower(id) NOT GLOB '*/index' AND lower(id) NOT GLOB '*/log'""",
+                    (project_id,),
                 ).fetchone()[0]
                 p["source_count"] = db.execute(
                     "SELECT count(DISTINCT json_extract(metadata, '$.mace.source.id')) FROM pages WHERE project=? AND id GLOB 'references/*' AND diagnostic IS NULL",
@@ -860,6 +864,19 @@ class Store:
             if changes:
                 # Observe only: never rewrite an external file, including an invalid one.
                 self._index_changes(project_id, changes, "external:filesystem", "External change observed")
+                # The generated indexes are MACE's own: bring them in line with the pages as they are now.
+                generated = {
+                    rel: data
+                    for rel, data in self._index_files(project_id, root, {}).items()
+                    if data is None or not (root / rel).exists() or (root / rel).read_bytes() != data
+                }
+                for rel, data in generated.items():
+                    if data is None:
+                        (root / rel).unlink(missing_ok=True)
+                    else:
+                        atomic_write(root / rel, data)
+                if generated:
+                    self._index_changes(project_id, generated, "system:mace", "Indexes regenerated")
                 p = json.loads((root / "project.json").read_text())
                 p.update(revision=str(uuid.uuid4()), updated_at=now())
                 atomic_write(root / "project.json", dumps(p).encode())
@@ -1174,6 +1191,40 @@ class Store:
                 "read_only": okf.reserved(concept_id + ".md") or concept_id.startswith("references/"),
             }
 
+    def _index_files(self, project_id, root, changes):
+        """{path: bytes or None}: the generated indexes as they must read after `changes`.
+
+        Derived from page metadata, so they always list exactly the pages that exist.
+        """
+        out = {}
+        with self.sql() as db:
+            # The index needs titles and descriptions only; use the stored metadata.
+            existing = {
+                r["id"]: json.loads(r["metadata"])
+                for r in db.execute(
+                    "SELECT id,metadata FROM pages WHERE project=? AND diagnostic IS NULL", (project_id,)
+                )
+                if not okf.reserved(r["id"] + ".md")
+            }
+        for rel, data in changes.items():
+            if rel.startswith("wiki/") and rel.endswith(".md") and not okf.reserved(rel[5:]):
+                if data is None:
+                    existing.pop(rel[5:-3], None)
+                else:
+                    existing[rel[5:-3]] = okf.parse(data.decode(), rel[5:])[0]
+        generated = indexes.build(existing)
+        # A folder that no longer holds pages loses its sub-index.
+        wiki = root / "wiki"
+        for stale in (wiki / "concepts").rglob("index.md") if (wiki / "concepts").exists() else ():
+            rel = stale.relative_to(wiki).as_posix()
+            if rel not in generated:
+                out["wiki/" + rel] = None
+        for rel, text in generated.items():
+            path = wiki / rel
+            if rel == "index.md" or not path.exists() or path.read_text() != text:
+                out["wiki/" + rel] = text.encode()
+        return out
+
     def publish(
         self,
         project_id,
@@ -1231,32 +1282,7 @@ class Store:
                     # Every writer goes through here, so every write gets one spelling per tag.
                     markdown = okf.normalize_page(markdown, rel)
                 changes["wiki/" + rel] = markdown.encode() if markdown is not None else None
-            with self.sql() as db:
-                # The index needs titles and descriptions only; use the stored metadata.
-                existing = {
-                    r["id"]: json.loads(r["metadata"])
-                    for r in db.execute(
-                        "SELECT id,metadata FROM pages WHERE project=? AND diagnostic IS NULL", (project_id,)
-                    )
-                    if not okf.reserved(r["id"] + ".md")
-                }
-            for rel, data in changes.items():
-                if rel.startswith("wiki/") and rel.endswith(".md") and not okf.reserved(rel[5:]):
-                    if data is None:
-                        existing.pop(rel[5:-3], None)
-                    else:
-                        existing[rel[5:-3]] = okf.parse(data.decode(), rel[5:])[0]
-            generated = indexes.build(existing)
-            # A folder that no longer holds pages loses its sub-index.
-            wiki = root / "wiki"
-            for stale in (wiki / "concepts").rglob("index.md") if (wiki / "concepts").exists() else ():
-                rel = stale.relative_to(wiki).as_posix()
-                if rel not in generated:
-                    changes["wiki/" + rel] = None
-            for rel, text in generated.items():
-                path = wiki / rel
-                if rel == "index.md" or not path.exists() or path.read_text() != text:
-                    changes["wiki/" + rel] = text.encode()
+            changes.update(self._index_files(project_id, root, changes))
             old_log = (
                 (root / "wiki/log.md").read_text() if (root / "wiki/log.md").exists() else "# Change log\n"
             )
