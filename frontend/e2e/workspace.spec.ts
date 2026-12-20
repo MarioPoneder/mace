@@ -1234,7 +1234,7 @@ async function ingestText(page: any, id: string, headers: any, title: string) {
     .toEqual(["completed"]);
 }
 
-test("the intake panels read as a pair and one Improve dialog runs project work", async ({
+test("the intake panels read as a pair and project upkeep lives in Wiki health", async ({
   page,
 }) => {
   const { project, headers } = await apiProject(page, "Improve project");
@@ -1264,59 +1264,47 @@ test("the intake panels read as a pair and one Improve dialog runs project work"
     );
   expect(Math.abs(left - right)).toBeLessThan(2);
 
-  // One entry point replaces the separate rerun and merge buttons.
-  await expect(
-    page.getByRole("button", { name: /Rerun synthesis/ }),
-  ).toHaveCount(0);
-  await expect(
-    page.getByRole("button", { name: /Suggest merges/ }),
-  ).toHaveCount(0);
-  await page.getByRole("button", { name: "Improve…" }).click();
-  const dialog = page.getByRole("dialog", { name: "Improve this project" });
-  await expect(dialog).toBeVisible();
-  const rerun = dialog.getByRole("radio", { name: /Synthesize sources again/ });
-  await expect(rerun).toBeChecked();
-  await expect(rerun).toBeFocused();
-  await expect(dialog.getByLabel("All sources")).toBeChecked();
+  // Add knowledge is only for adding: project upkeep lives in Wiki health.
+  await expect(page.getByText("Assisted synthesis")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Improve/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Refresh wiki" })).toHaveCount(
+    0,
+  );
 
-  // Switching options shows each option's own choices.
-  await dialog.getByRole("radio", { name: /Merge duplicates/ }).check();
-  await expect(dialog.getByText("About 2 model calls")).toBeVisible();
-  await expect(dialog.getByLabel("All sources")).toHaveCount(0);
-  await dialog.getByRole("radio", { name: /Restructure and improve/ }).check();
-  await dialog.getByLabel("Selected folders").check();
-  await expect(dialog.getByRole("group", { name: "Folders" })).toBeVisible();
+  await page.getByRole("button", { name: "Wiki health", exact: true }).click();
+  await expect(page).toHaveURL(/\/health$/);
   await expect(
-    dialog.getByRole("button", { name: "Estimate cost" }),
-  ).toBeDisabled();
-  await expect(dialog.getByText("Choose at least one folder.")).toBeVisible();
-
-  // The model picker defaults to the model in Settings.
-  await dialog.getByRole("radio", { name: /Synthesize sources again/ }).check();
-  await expect(dialog.getByRole("button", { name: "Model" })).toContainText(
+    page.getByRole("heading", { name: "Wiki health", level: 1 }),
+  ).toBeVisible();
+  // One model choice serves every action, and defaults to the model in Settings.
+  await expect(page.getByRole("button", { name: "Model" })).toContainText(
     "Model in Settings",
   );
-  await dialog.getByRole("button", { name: "Estimate cost" }).click();
-  const estimate = dialog.getByRole("status", { name: "Estimate" });
-  await expect(estimate).toContainText("1 source");
-  await expect(estimate).toContainText("model call");
-  await dialog.getByRole("button", { name: "Start", exact: true }).click();
-  await expect(dialog).toHaveCount(0);
-
-  // The run shows above the activity list, with its progress.
-  const runs = page.getByRole("list", { name: "Project runs" });
-  await expect(runs).toContainText("Synthesize all sources again");
-  await expect(runs).toContainText("published");
+  await expect(page.getByRole("heading", { name: "Evidence" })).toBeVisible();
   await expect(
-    runs.getByRole("progressbar", { name: /Synthesize all sources again/ }),
+    page.getByRole("button", { name: "Check for duplicates" }),
   ).toBeVisible();
 
-  // Escape closes the dialog and focus returns to the button.
-  await page.getByRole("button", { name: "Improve…" }).click();
-  await expect(dialog).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(dialog).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Improve…" })).toBeFocused();
+  // Rebuilding shows its cost first, then runs as one batch shown at the top.
+  await page.getByText("Rebuild from all sources").click();
+  await page.getByRole("button", { name: "Estimate rebuild" }).click();
+  const estimate = page.getByRole("status", { name: "Estimate" });
+  await expect(estimate).toContainText("1 source");
+  await expect(estimate).toContainText("model call");
+  await estimate.getByRole("button", { name: "Start", exact: true }).click();
+  await expect(estimate).toHaveCount(0);
+  const runs = page.getByRole("list", { name: "Project runs" });
+  await expect(runs).toContainText("Rebuild from all sources");
+  await expect(
+    runs.getByRole("progressbar", { name: /Rebuild from all sources/ }),
+  ).toBeVisible();
+  await expect(runs).toContainText(/published|in review|Finished/);
+
+  // The tab survives a reload.
+  await page.reload();
+  await expect(
+    page.getByRole("heading", { name: "Wiki health", level: 1 }),
+  ).toBeVisible();
 });
 
 test("the wiki lists knowledge pages, not sources or the log", async ({
@@ -1428,16 +1416,23 @@ test("pages without supporting evidence are flagged, filtered and explained", as
       read.uncited.length,
     );
     await expect(page.locator(".prose .uncited-block").first()).toBeVisible();
-    await banner.getByRole("button", { name: /Improve this folder/ }).click();
-    const dialog = page.getByRole("dialog", { name: "Improve this project" });
+    await banner.getByRole("button", { name: /Fix in Wiki health/ }).click();
     await expect(
-      dialog.getByRole("radio", { name: /Restructure and improve/ }),
-    ).toBeChecked();
-    await expect(dialog.getByLabel("Selected folders")).toBeChecked();
+      page.getByRole("heading", { name: "Wiki health", level: 1 }),
+    ).toBeVisible();
+    const focused = page.locator(".health-folders > li.focused");
+    await expect(focused).toBeVisible();
+    await expect(
+      focused.getByRole("status", { name: "Estimate" }),
+    ).toContainText("model call");
+    await expect(
+      focused.getByRole("button", {
+        name: flagged.title || flagged.concept_id,
+      }),
+    ).toBeVisible();
   }
 });
 
-// needs feat/improve-backend: POST /improve estimates folder by folder.
 test("restructuring estimates each folder before it starts", async ({
   page,
 }) => {
@@ -1455,19 +1450,15 @@ test("restructuring estimates each folder before it starts", async ({
     { headers, data: { scope: "all", confirm: false } },
   );
   test.skip(probe.status() === 404, "needs feat/improve-backend");
-  await page.goto("/#/projects/" + project.id + "/add");
+  await page.goto("/#/projects/" + project.id + "/health");
   await page.reload();
-  await page.getByRole("button", { name: "Improve…" }).click();
-  const dialog = page.getByRole("dialog", { name: "Improve this project" });
-  await dialog.getByRole("radio", { name: /Restructure and improve/ }).check();
-  await dialog.getByLabel("Selected folders").check();
-  await dialog
-    .getByRole("group", { name: "Folders" })
-    .getByRole("checkbox")
-    .first()
-    .check();
-  await dialog.getByRole("button", { name: "Estimate cost" }).click();
-  const estimate = dialog.getByRole("status", { name: "Estimate" });
+  const row = page.locator(".health-folders > li").filter({ hasText: "Ops" });
+  await expect(row).toContainText(/\d+ pages?/);
+  await row.getByRole("button", { name: "Reorganise…" }).click();
+  const estimate = row.getByRole("status", { name: "Estimate" });
   await expect(estimate).toContainText("model call");
-  await expect(estimate.getByRole("table")).toBeVisible();
+  await estimate.getByRole("button", { name: "Start", exact: true }).click();
+  await expect(page.getByRole("list", { name: "Project runs" })).toContainText(
+    "Reorganise · Ops",
+  );
 });

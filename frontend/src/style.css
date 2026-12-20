@@ -2929,118 +2929,7 @@ tr.diff-del td {
   border-top: 1px solid var(--line);
   margin-top: 8px;
 }
-/* Improve dialog: option cards, the model, and the estimate. */
-.improve-dialog {
-  width: min(640px, 95vw);
-}
-.improve-dialog > h2 {
-  margin-bottom: 8px;
-}
-.improve-dialog > .banner {
-  margin: 0 0 16px;
-}
-.option-cards {
-  border: 0;
-  padding: 0;
-  margin: 0;
-  display: grid;
-  gap: 8px;
-}
-.option-cards legend {
-  margin-bottom: 8px;
-  padding: 0;
-}
-.option-card {
-  border: 1px solid var(--line);
-  border-radius: var(--radius-card);
-  background: var(--surface);
-  transition: border-color 0.15s;
-}
-.option-card:hover {
-  border-color: var(--line-strong);
-}
-.option-card.selected {
-  border-color: var(--text);
-}
-.option-card .option-head {
-  display: flex;
-  flex-direction: row;
-  align-items: flex-start;
-  gap: 12px;
-  margin: 0;
-  padding: 14px 16px;
-  cursor: pointer;
-}
-.option-head > input[type="radio"] {
-  margin-top: 11px;
-}
-.option-card:has(.option-head input:focus-visible) {
-  outline: 3px solid var(--focus);
-  outline-offset: 2px;
-}
-.option-icon {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 40px;
-  height: 40px;
-  border-radius: var(--radius-input);
-  background: var(--inset);
-  color: var(--muted);
-}
-.option-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  font-size: 14px;
-}
-.option-text small {
-  color: var(--muted);
-  font-weight: 400;
-  font-size: 12px;
-}
-.option-sub {
-  border: 0;
-  margin: 0;
-  padding: 0 16px 14px 82px;
-  display: grid;
-  gap: 2px;
-}
-p.option-sub {
-  padding-bottom: 14px;
-}
-.option-sub > label {
-  margin: 0;
-  min-height: 32px;
-}
-.folder-checklist {
-  margin-top: 6px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-input);
-  max-height: 200px;
-  overflow: auto;
-  padding: 4px 12px;
-}
-.folder-checklist label {
-  margin: 0;
-  min-height: 36px;
-  font-size: 13px;
-}
-.folder-checklist .folder-name {
-  flex: 1;
-  text-transform: capitalize;
-}
-.folder-checklist .folder-count {
-  font-family: var(--mono);
-  font-size: 11px;
-  color: var(--faint);
-}
-.improve-model {
-  display: grid;
-  gap: 8px;
-  margin-top: 20px;
-}
+/* A model's ID typed by hand, and the estimate shown before a run. */
 .custom-model {
   display: flex;
   gap: 8px;
@@ -3084,26 +2973,7 @@ p.option-sub {
   letter-spacing: 0.08em;
   color: var(--faint);
 }
-.improve-dialog .improve-footer {
-  margin-top: 20px;
-  padding-top: 16px;
-  border-top: 1px solid var(--line);
-}
-.improve-footer button {
-  min-height: 44px;
-  font-size: 14px;
-}
-.improve-hint {
-  text-align: right;
-  margin-top: 8px;
-}
-@media (max-width: 780px) {
-  .option-sub {
-    padding-left: 16px;
-  }
-}
-
-/* Whole-project runs above the ingestion activity. */
+/* Whole-project runs, at the top of Wiki health. */
 .batch-strip {
   list-style: none;
   padding: 0;
@@ -3266,4 +3136,215 @@ p.option-sub {
   .review-footer > button.primary {
     flex: 1 1 100%;
   }
+}
+
+.batch-strip progress:not([value])::-webkit-progress-bar {
+  background: linear-gradient(
+    90deg,
+    var(--inset-strong) 0%,
+    var(--text) 50%,
+    var(--inset-strong) 100%
+  );
+  background-size: 200% 100%;
+  animation: batch-working 1.6s linear infinite;
+}
+.batch-strip progress:not([value])::-moz-progress-bar {
+  background: transparent;
+}
+@keyframes batch-working {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .batch-strip progress:not([value])::-webkit-progress-bar {
+    animation: none;
+  }
+}
+
+/* Wiki health: what needs attention in a project, each with its fix. */
+.wiki-health .page-heading {
+  align-items: flex-end;
+}
+.health-model {
+  display: grid;
+  gap: 6px;
+  width: min(320px, 100%);
+}
+.health-section {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  padding: 20px 24px;
+  margin-bottom: 16px;
+}
+.health-section .section-heading {
+  margin: 0 0 6px;
+}
+.health-section .section-heading h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.health-section > p {
+  margin: 0 0 12px;
+  max-width: 70ch;
+}
+.health-section .estimate {
+  margin: 12px 0;
+}
+.health-section .estimate .actions {
+  justify-content: flex-end;
+}
+.health-totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  font-size: 13px;
+  color: var(--muted);
+  margin: 4px 0 12px;
+}
+.health-totals strong {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.health-folders,
+.health-pages,
+.health-failed {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.health-folders > li {
+  border-top: 1px solid var(--line);
+  padding: 8px 0;
+}
+.health-folders > li.focused {
+  background: var(--inset);
+  border-radius: var(--radius-input);
+  padding: 8px;
+  margin: 4px -8px;
+}
+.health-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 160px auto;
+  align-items: center;
+  gap: 16px;
+}
+.health-toggle {
+  display: flex;
+  justify-content: flex-start;
+  width: 100%;
+  color: var(--text);
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  background: none;
+  padding: 6px 0;
+  min-height: 36px;
+  font-weight: 600;
+  text-align: left;
+  min-width: 0;
+}
+.health-toggle:disabled {
+  opacity: 1;
+  cursor: default;
+}
+.health-toggle .chevron-space {
+  display: inline-block;
+  width: 16px;
+}
+.health-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.health-count {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--faint);
+  white-space: nowrap;
+}
+.health-status {
+  font-size: 12px;
+  white-space: nowrap;
+}
+.health-status.ok {
+  color: var(--muted);
+}
+.health-status.weak {
+  color: var(--text);
+  font-weight: 600;
+}
+.health-pages {
+  display: grid;
+  gap: 4px;
+  padding: 4px 0 8px 22px;
+}
+.health-pages li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.health-pages .link-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+.health-failed {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}
+.health-failed li {
+  display: grid;
+  gap: 2px;
+  font-size: 13px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+.health-advanced summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  cursor: pointer;
+  min-height: 32px;
+}
+.health-advanced[open] summary {
+  margin-bottom: 8px;
+}
+@media (max-width: 720px) {
+  .health-section {
+    padding: 16px;
+  }
+  .health-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .health-status {
+    grid-column: 1;
+  }
+  .health-model {
+    width: 100%;
+    margin: 0;
+    justify-self: stretch;
+  }
+}
+.health-pages .link-button {
+  border: 0;
+  background: none;
+  padding: 4px 0;
+  min-height: 28px;
+  color: var(--text);
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 3px;
+}
+.health-pages .link-button:hover {
+  text-decoration-color: currentColor;
 }
