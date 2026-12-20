@@ -2,7 +2,7 @@
 
 ## The rules
 
-1. Every change reaches `main` through a pull request whose **CI ok** check passed.
+1. Every change reaches `main` through a pull request and the merge queue: **CI ok** must pass on the pull request, then again in the queue on the pull request combined with `main`.
 2. `main` is always releasable. A release is an annotated tag `vX.Y.Z` on a `main` commit.
 3. The version lives in one place: `__version__` in `src/mace/__init__.py`. The package, `mace --version`, `/api/health`, the MCP server, and page attribution all read it.
 4. A published tag is never moved or reused. A broken release is fixed by the next patch version.
@@ -11,8 +11,9 @@
 
 | Trigger | Workflow | Runs |
 | --- | --- | --- |
-| Pull request | `ci.yml` | Linux with Python 3.11 and 3.14; Apple Silicon and Intel macOS with Python 3.14 |
-| Push to `main` | `ci.yml` | The same |
+| Pull request | `ci.yml` | Linux with Python 3.14: a quick check, about 4 minutes |
+| Merge queue | `ci.yml` | Linux with Python 3.11 and 3.14; Apple Silicon and Intel macOS with Python 3.14 |
+| Push to `main` | `ci.yml` | The same as the merge queue |
 | Tag `vX.Y.Z` | `release.yml` | Tag checks, the full `ci.yml` on the tagged commit, then the GitHub release |
 
 Each CI job runs `scripts/check.sh`, the same script you run locally:
@@ -25,6 +26,12 @@ Each CI job runs `scripts/check.sh`, the same script you run locally:
 **CI ok** is the only required check. It passes only when every job passed. Its name stays the same when jobs change, so branch protection never needs editing.
 
 A new push to a pull request cancels that pull request's running checks. Runs on `main` and on tags always finish.
+
+## Merging
+
+A pull request is never updated with `main` by hand. When its quick check passes, add it to the merge queue (**Merge when ready**, or `gh pr merge <n> --merge`). The queue tests it on every machine together with `main` and the pull requests queued ahead of it, then merges it; if that fails, it leaves the queue and `main` is unchanged. Two pull requests that each pass alone but break together are caught there.
+
+Keep pull requests small and short-lived: one change each, merged soon after it is opened, rather than branches that build on each other and wait.
 
 Intel macOS runs everything except OCR: the OCR check and the OCR test are skipped with `MACE_SKIP_OCR=1`. Homebrew no longer publishes Intel packages, so Tesseract builds from source for longer than any CI timeout. On an Intel Mac, OCR needs a Tesseract that you install yourself. Without the flag, a missing Tesseract fails the checks, so a broken installation elsewhere cannot pass unnoticed.
 
