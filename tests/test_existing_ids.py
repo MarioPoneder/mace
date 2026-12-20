@@ -252,7 +252,7 @@ def test_new_path_above_1000_bytes_is_refused(tmp_path):
     store.close()
 
 
-@pytest.mark.parametrize("code", [errno.EILSEQ, errno.EINVAL])
+@pytest.mark.parametrize("code", [errno.EILSEQ, errno.ENAMETOOLONG])
 def test_journal_with_a_name_that_the_filesystem_refuses_is_set_aside(tmp_path, monkeypatch, code):
     """Simulated: this filesystem accepts every name, so the error is raised by a stand-in."""
     root = tmp_path / "data"
@@ -270,3 +270,21 @@ def test_journal_with_a_name_that_the_filesystem_refuses_is_set_aside(tmp_path, 
     assert reopened.project(project)["id"] == project
     assert not journal.exists() and journal.with_suffix(".failed").exists()
     reopened.close()
+
+
+def test_journal_is_kept_when_storage_answers_einval(tmp_path, monkeypatch):
+    """Network file systems answer EINVAL for a directory fsync: retry at the next start."""
+    root = tmp_path / "data"
+    store = Store(root)
+    project = store.create_project("Research")["id"]
+    store.close()
+    journal = root / "projects" / project / "journal/stuck.json"
+    journal.write_text('{"id":"stuck","after":{"wiki/concepts/x.md":"eA=="}}')
+
+    def refuse(self, root, record):
+        raise OSError(errno.EINVAL, "Invalid argument")
+
+    monkeypatch.setattr(Store, "_apply", refuse)
+    with pytest.raises(OSError):
+        Store(root)
+    assert journal.exists() and not journal.with_suffix(".failed").exists()

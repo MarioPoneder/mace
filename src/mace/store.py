@@ -143,8 +143,11 @@ def excerpt(body, words):
     The snippet function of FTS5 takes time that grows with the square of the matches in a
     page: two seconds for one page in which the words of the query occur 21,600 times.
     """
-    folded = body.lower()
-    start = min((at for at in (folded.find(word) for word in words) if at >= 0), default=0)
+    # Match case-insensitively on the text itself: lower() can change the length of a string
+    # ("\u0130" becomes two characters), so an index into body.lower() can point elsewhere in body.
+    # Only the first 256 KiB are searched, which bounds the work for each result.
+    match = re.compile("|".join(map(re.escape, words)), re.I).search(body, 0, 262144) if words else None
+    start = match.start() if match else 0
     for _ in range(80):  # The match can begin inside a word. Go back to the start of that word.
         if not start or body[start - 1].isspace():
             break
@@ -496,7 +499,9 @@ class Store:
                 # path that the filesystem can never hold (a file where a folder must be, a
                 # name that is too long) is not such an error.
                 impossible = (FileExistsError, NotADirectoryError, IsADirectoryError)
-                refused_name = (errno.ENAMETOOLONG, errno.EILSEQ, errno.EINVAL)
+                # EINVAL is left out: SMB, FUSE and other network file systems also answer it
+                # for a directory fsync, and a journal that can still finish must not be dropped.
+                refused_name = (errno.ENAMETOOLONG, errno.EILSEQ)
                 if (
                     isinstance(exc, OSError)
                     and not isinstance(exc, impossible)

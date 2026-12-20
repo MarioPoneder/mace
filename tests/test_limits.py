@@ -179,3 +179,13 @@ def test_body_without_content_length_gets_the_same_refusal(client):
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call}).encode()
     small = client.post("/mcp", content=chunks(body), headers=headers)
     assert small.status_code == 200 and not small.json()["result"].get("isError"), small.text
+
+
+def test_search_excerpt_finds_the_match_after_text_that_lowercases_longer(store, project):
+    """lower() turns U+0130 into two characters, so an index into the lowered text drifts."""
+    body = "\u0130" * 300 + " filler " * 20 + "The needle sits here."
+    store.write_page(
+        project, "concepts/dotted", f"---\ntype: Concept\ntitle: Dotted\n---\n\n{body}\n", None, create=True
+    )
+    excerpt = store.search(project, "needle")["items"][0]["excerpt"]
+    assert "needle sits here." in excerpt
