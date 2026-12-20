@@ -1461,4 +1461,9 @@ test("restructuring estimates each folder before it starts", async ({
   await expect(page.getByRole("list", { name: "Project runs" })).toContainText(
     "Reorganise · Ops",
   );
+  // The run finishes: the test model proposes no change.
+  await expect(page.getByRole("list", { name: "Project runs" })).toContainText(
+    "Finished",
+    { timeout: 20000 },
+  );
 });

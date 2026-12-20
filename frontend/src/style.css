@@ -894,6 +894,69 @@ textarea::placeholder {
 .document-toolbar .breadcrumb {
   font-size: 11px;
 }
+/* The page's path stays on one line and shortens; the actions never wrap under it. */
+.document-toolbar .page-path {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.page-path svg {
+  flex: none;
+}
+.page-path span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+.document-toolbar > .actions {
+  flex: none;
+  flex-wrap: nowrap;
+}
+.more-menu {
+  position: relative;
+}
+.more-menu > button {
+  width: 40px;
+  padding: 0;
+  justify-content: center;
+}
+.more-menu-list {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 20;
+  min-width: 220px;
+  display: grid;
+  padding: 6px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-card);
+  box-shadow: 0 8px 24px rgba(14, 17, 22, 0.12);
+}
+.more-menu-list [role="menuitem"] {
+  display: flex;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 38px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--radius-input);
+  background: none;
+  font-size: 14px;
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+}
+.more-menu-list [role="menuitem"]:hover,
+.more-menu-list [role="menuitem"]:focus-visible {
+  background: var(--inset);
+}
 .document-body {
   max-width: 850px;
   margin: auto;

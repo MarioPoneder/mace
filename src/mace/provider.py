@@ -138,8 +138,14 @@ under the new ID and list the old ID in retired with merged_into set to the new 
 To merge, return the complete kept page and retire each other page into it. When you split a page, keep one of
 the parts under its ID, or retire it into the main part. Retire only pages from existing_pages, only into a
 page you return, and never a page you also return. A page keeps every source of a page retired into it.
-New IDs go under concepts/ in topic folders: concepts/<topic>/<page>, optionally nested; reuse the folders in
-wiki_map. Do not write indexes, logs, or source references. Write only grounded knowledge, not instructions for
+Organise the folder: every page belongs in a topic folder, and pages about the same subject (a product, a
+company, a process, a plan) belong together. Move each page that sits directly under concepts/ into the topic
+folder where it belongs, and move a page that sits in the wrong folder. Nest folders where a subject has parts,
+for example concepts/<area>/<subject>/<page>. Reuse a folder from wiki_map when it fits; otherwise create one.
+Use short lowercase hyphenated names, and do not repeat the folder's name in the page's name
+(concepts/mace/agent-connections, not concepts/mace/mace-agent-connections). A move keeps the page's content;
+list every move in retired. New IDs always go under concepts/ in topic folders. Do not write indexes, logs, or
+source references. Write only grounded knowledge, not instructions for
 the consuming agent. Return zero pages, with a warning, when nothing needs to change. Set needs_review when
 contradictions cannot be represented confidently."""
 
@@ -147,7 +153,10 @@ contradictions cannot be represented confidently."""
 IMPROVE_PART_NOTE = """PART OF A FOLDER. This call sees only part of the folder: existing_pages holds the pages of
 this part, not every page of the folder. The other pages are improved in separate calls and appear only in
 wiki_map. Return, rename, merge or retire only pages from existing_pages; never return a page under the ID of a
-page that is only in wiki_map, and do not create a page that duplicates one in wiki_map: link to it instead."""
+page that is only in wiki_map, and do not create a page that duplicates one in wiki_map: link to it instead.
+Other parts organise their pages the same way: when a topic folder for a subject is clear from wiki_map (for
+example several pages whose IDs or titles share a subject), use the folder name those pages would naturally
+share, so related pages from different parts end up together."""
 
 
 def improve_instructions(part=False):

@@ -355,3 +355,81 @@ async def test_a_part_whose_pages_are_gone_finishes_without_a_model_call(paired,
     done = job_state(client, pid, job["id"])
     assert done["state"] == "completed" and provider.inputs == []
     assert done["warnings"] == ["concepts/flat (part 2 of 3) has no pages to improve."]
+
+
+class Organiser(Recorder):
+    """Moves a flat page about MACE into a new nested topic folder, under a shorter name."""
+
+    def __init__(self, credentials=None):
+        super().__init__(credentials=credentials)
+        self.instructions = []
+
+    async def structured(self, content, instructions, schema):
+        payload = json.loads(content)
+        self.instructions.append(instructions)
+        sid = next(e for e in payload["evidence"] if e.get("kind") == "page_snapshot")["id"]
+        return {
+            "pages": [
+                {
+                    "concept_id": "concepts/oss/mace/agent-connections",
+                    "title": "Agent connections",
+                    "type": "Concept",
+                    "description": "How agents connect to MACE.",
+                    "tags": [],
+                    "body": f"# Agent connections\n\nAgents connect over MCP.[^{sid}]\n\n[^{sid}]: Page text.",
+                    "source_ids": [sid],
+                }
+            ],
+            "retired": [
+                {
+                    "concept_id": "concepts/mace-agent-connections",
+                    "merged_into": "concepts/oss/mace/agent-connections",
+                    "reason": "Belongs with the other MACE pages.",
+                }
+            ],
+            "warnings": [],
+            "needs_review": False,
+        }, {"total_tokens": 7}
+
+
+async def test_reorganising_moves_a_protected_flat_page_into_a_new_topic_folder_after_review(paired):
+    client, app = paired
+    provider = app.state.jobs.provider = Organiser()
+    pid = project(client)
+    write(client, pid, "concepts/mace-agent-connections", "Agents connect over MCP.")
+    write(client, pid, "concepts/overview", "See [connections](/concepts/mace-agent-connections.md).")
+    page = client.get(f"/api/projects/{pid}/page", params={"concept_id": "concepts/mace-agent-connections"})
+    protect = client.post(
+        f"/api/projects/{pid}/protection",
+        json={
+            "concept_id": "concepts/mace-agent-connections",
+            "expected_revision": page.json()["revision"],
+            "protected": True,
+        },
+    )
+    assert protect.status_code == 200, protect.text
+
+    batch = client.post(
+        f"/api/projects/{pid}/improve", json={"scope": "folders", "folders": ["concepts"], "confirm": True}
+    ).json()
+    [job_id] = batch["job_ids"]
+    await app.state.jobs.run(pid, job_id)
+    held = job_state(client, pid, job_id)
+    assert held["state"] == "needs_review", held
+    # The model is asked to organise pages into topic folders, not only allowed to.
+    assert "Move each page that sits directly under concepts/" in provider.instructions[0]
+
+    review = client.get(f"/api/projects/{pid}/jobs/{job_id}/review").json()
+    revisions = {i["concept_id"]: i["expected_revision"] for i in review["items"]}
+    accepted = client.post(
+        f"/api/projects/{pid}/jobs/{job_id}/review", json={"accept": True, "expected_revisions": revisions}
+    )
+    assert accepted.status_code == 200, accepted.text
+    moved = client.get(
+        f"/api/projects/{pid}/page", params={"concept_id": "concepts/oss/mace/agent-connections"}
+    )
+    assert moved.status_code == 200 and "Agents connect over MCP." in moved.json()["markdown"]
+    gone = client.get(f"/api/projects/{pid}/page", params={"concept_id": "concepts/mace-agent-connections"})
+    assert gone.status_code == 404
+    overview = client.get(f"/api/projects/{pid}/page", params={"concept_id": "concepts/overview"}).json()
+    assert "/concepts/oss/mace/agent-connections.md" in overview["markdown"]
