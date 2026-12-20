@@ -14,6 +14,8 @@ import {
   Database,
   HeartPulse,
   Download,
+  Package,
+  Hash,
   FileText,
   Folder,
   History,
@@ -1594,10 +1596,10 @@ function App() {
                     })
                   }
                 >
-                  Rescan files
+                  <RefreshCw size={13} aria-hidden="true" /> Rescan files
                 </button>
                 <button disabled={busy} onClick={() => setTagsOpen(true)}>
-                  Tags
+                  <Hash size={13} aria-hidden="true" /> Tags
                 </button>
                 <button
                   disabled={busy}
@@ -1607,12 +1609,14 @@ function App() {
                     setModal("rename");
                   }}
                 >
-                  Manage project
+                  <Settings2 size={13} aria-hidden="true" /> Manage project
                 </button>
                 <a href={"/api" + prefix + "/export?full=true"}>
-                  <Download size={14} /> Export project
+                  <Download size={13} aria-hidden="true" /> Export project
                 </a>
-                <a href={"/api" + prefix + "/export"}>Export OKF bundle</a>
+                <a href={"/api" + prefix + "/export"}>
+                  <Package size={13} aria-hidden="true" /> Export OKF bundle
+                </a>
               </div>
             </aside>
             <article className="document">

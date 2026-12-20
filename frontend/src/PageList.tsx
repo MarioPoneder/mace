@@ -110,6 +110,15 @@ function Row({
         ) : (
           <small>{p.concept_id}</small>
         )}
+        {evidence && (
+          <span
+            className={"evidence-badge " + p.support}
+            title={supportHint(p)}
+            aria-hidden="true"
+          >
+            {evidence}
+          </span>
+        )}
         {query && (
           <small className="result-meta">
             {[
@@ -124,18 +133,9 @@ function Row({
         )}
       </span>
       {evidence && (
-        <>
-          <span
-            className={"evidence-badge " + p.support}
-            title={supportHint(p)}
-            aria-hidden="true"
-          >
-            {evidence}
-          </span>
-          <span id={hintId} hidden>
-            {evidence}: {supportHint(p)}
-          </span>
-        </>
+        <span id={hintId} hidden>
+          {evidence}: {supportHint(p)}
+        </span>
       )}
       {updating && (
         <span

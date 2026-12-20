@@ -741,10 +741,11 @@ textarea::placeholder {
   flex: none;
   border-right: 1px solid var(--line);
   background: var(--inset);
-  padding: 24px 17px;
+  padding: 24px 17px 16px;
   display: flex;
   flex-direction: column;
-  max-height: calc(100vh - 76px);
+  /* The column fills the window's height, so it never stops short above the bottom. */
+  height: calc(100vh - 76px);
   position: sticky;
   top: 0;
 }
@@ -848,21 +849,32 @@ textarea::placeholder {
 .tree-footer {
   border-top: 1px solid var(--line);
   margin-top: auto;
-  padding-top: 18px;
+  padding-top: 10px;
   display: flex;
   flex-wrap: wrap;
-  gap: 9px;
+  gap: 2px 4px;
 }
 .tree-footer a,
 .tree-footer button {
-  font-size: 11px;
-  padding: 3px;
+  font-size: 12px;
+  font-weight: 500;
+  min-height: 30px;
+  padding: 4px 6px;
+  border-radius: var(--radius-input);
   color: var(--muted);
+  text-decoration: none;
   border: 0;
   background: none;
   display: flex;
-  gap: 5px;
+  justify-content: flex-start;
+  gap: 6px;
   align-items: center;
+  white-space: nowrap;
+}
+.tree-footer a:hover,
+.tree-footer button:hover:not(:disabled) {
+  background: var(--surface);
+  color: var(--text);
 }
 .document {
   background: var(--surface);
@@ -1945,6 +1957,7 @@ code {
   .page-tree {
     width: 100%;
     position: static;
+    height: auto;
     max-height: none;
     border-right: 0;
     border-bottom: 1px solid var(--line);
@@ -2314,6 +2327,11 @@ label > input[type="radio"] {
   margin-top: 4px;
 }
 .folder-toggle {
+  /* A folder's name stays in view while its pages scroll under it. */
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--inset);
   width: 100%;
   min-height: 32px;
   justify-content: flex-start;
@@ -2326,10 +2344,9 @@ label > input[type="radio"] {
   letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--faint);
-  background: transparent;
 }
 .folder-toggle:hover {
-  background: var(--surface);
+  color: var(--text);
 }
 .folder-toggle svg {
   transition: transform 0.12s;
@@ -3113,11 +3130,13 @@ tr.diff-del td {
   color: var(--text);
 }
 .page-link .evidence-badge {
+  display: inline-flex;
   flex: none;
   min-height: 18px;
+  margin-top: 4px;
   font-size: 10px;
   padding: 0 5px;
-  align-self: center;
+  overflow: visible;
 }
 .uncited-banner {
   border: 1px dashed var(--warn-line);
