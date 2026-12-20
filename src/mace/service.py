@@ -49,6 +49,10 @@ class Service:
                 if name == "search":
                     return self.workspace.search(principal, **{**args, "projects": projects})
                 return self.workspace.context(principal, **{**args, "projects": projects})
+        if name == "list_connections":
+            return self.workspace.list_connections(principal, args["project_id"], args["concept_id"])
+        if name == "get_topic":
+            return self.workspace.get_topic(principal, args["topic"])
         if name == "read_page":
             with self.store.lock(args["project_id"]):
                 self.store.project(args["project_id"])

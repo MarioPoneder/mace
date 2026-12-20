@@ -50,6 +50,11 @@ import { Review } from "./Review";
 import { ScheduleSettings } from "./Schedule";
 import { WikiHealth, topicFolder } from "./WikiHealth";
 import { Reviews } from "./Reviews";
+import {
+  ConnectionReviews,
+  ConnectionsHealth,
+  OtherProjects,
+} from "./Connections";
 // The graph and its drawing libraries load only when the Graph view opens.
 const Graph = React.lazy(() => import("./Graph"));
 import {
@@ -76,6 +81,7 @@ type Project = {
   name: string;
   description: string;
   archived: boolean;
+  connected?: boolean;
   page_count: number;
   source_count: number;
   updated_at: string;
@@ -2091,6 +2097,14 @@ function App() {
                           : []
                       }
                     />
+                    {!page.read_only && (
+                      <OtherProjects
+                        projectId={project.id}
+                        conceptId={page.concept_id}
+                        version={page.revision}
+                        onOpenCross={openCross}
+                      />
+                    )}
                     {page.read_only && (
                       <p className="readonly-note">
                         <LockKeyhole size={14} />
@@ -2727,6 +2741,16 @@ function App() {
             onOpenPage={openLinked}
           />
         )}
+        {view === "reviews" && project && (
+          <ConnectionReviews
+            projectId={project.id}
+            readOnly={project.archived}
+            version={activity?.version}
+            onOpenCross={openCross}
+            onChanged={setNotice}
+            onError={setError}
+          />
+        )}
         {view === "graph" && project && (
           <React.Suspense
             fallback={
@@ -2739,7 +2763,12 @@ function App() {
               key={project.id}
               prefix={prefix}
               version={activity?.version}
-              onOpenPage={openLinked}
+              connected={!!project.connected}
+              onOpenPage={(cid, pid) =>
+                pid && pid !== project.id
+                  ? openCross(pid, cid)
+                  : openLinked(cid)
+              }
               onOpenHealth={() => {
                 setHealthFocus(null);
                 navigate("health");
@@ -2770,7 +2799,21 @@ function App() {
                 setReview(await api(prefix + "/jobs/" + id + "/review")),
               )
             }
-          />
+          >
+            <ConnectionsHealth
+              project={project}
+              readOnly={project.archived}
+              version={activity?.version}
+              onProject={(p) => {
+                setProject({ ...project, ...p });
+                setProjects(
+                  projects.map((q) => (q.id === p.id ? { ...q, ...p } : q)),
+                );
+              }}
+              onOpenReviews={() => navigate("reviews")}
+              onError={setError}
+            />
+          </WikiHealth>
         )}
         {view === "settings" && (
           <section className="content settings-content">

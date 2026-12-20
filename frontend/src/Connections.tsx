@@ -1,0 +1,635 @@
+import { useEffect, useState } from "react";
+import { AlertTriangle, Check, Link2, Network, X } from "lucide-react";
+import { api } from "./api";
+
+export type Side = {
+  project_id: string;
+  project_name: string;
+  concept_id: string;
+  title: string;
+  quote?: string;
+};
+export type Connection = {
+  id: string;
+  relation: string;
+  topic: string;
+  status: string;
+  reason: string;
+  a: Side;
+  b: Side;
+};
+export type Conflict = {
+  id: string;
+  topic: string;
+  status: "open" | "resolved" | "scoped";
+  summary: string;
+  suggestion: "update_a" | "update_b" | "scoped" | "owner";
+  rule: string;
+  scope_note?: string;
+  a: Side & { claim: string; source_date?: string; primary?: boolean };
+  b: Side & { claim: string; source_date?: string; primary?: boolean };
+  proposals?: string[];
+};
+export type PageProposal = {
+  id: string;
+  project_id: string;
+  concept_id: string;
+  kind: string;
+  message: string;
+  before: string;
+  after: string;
+};
+type Run = {
+  id: string;
+  state: string;
+  created_at: string;
+  finished_at?: string;
+  error?: string;
+  stats?: Record<string, number>;
+  trigger?: string;
+};
+type Estimate = {
+  projects: { project_id: string; name: string }[];
+  pairs: number;
+  topics: number;
+  calls: number;
+  input_tokens: number;
+};
+
+export const RELATION: Record<string, string> = {
+  same_topic: "Same topic",
+  part_of: "Part of",
+  depends_on: "Depends on",
+  refines: "Refines",
+  contradicts: "Contradicts",
+};
+const fmt = (n: number) => n.toLocaleString();
+const plural = (n: number, word: string) =>
+  `${fmt(n)} ${word}${n === 1 ? "" : "s"}`;
+
+function SideLink({
+  side,
+  here,
+  onOpenCross,
+}: {
+  side: Side;
+  here?: string;
+  onOpenCross: (projectId: string, cid: string) => void;
+}) {
+  return (
+    <button
+      className="cross-side link-button"
+      onClick={() => onOpenCross(side.project_id, side.concept_id)}
+    >
+      <span className="project-chip">
+        {side.project_id === here ? "This project" : side.project_name}
+      </span>
+      {side.title}
+    </button>
+  );
+}
+
+// Wiki health: take part in connections between projects, and look for them.
+export function ConnectionsHealth({
+  project,
+  readOnly,
+  version,
+  onProject,
+  onOpenReviews,
+  onError,
+}: {
+  project: { id: string; name: string; connected?: boolean };
+  readOnly: boolean;
+  version: unknown;
+  onProject: (p: any) => void;
+  onOpenReviews: () => void;
+  onError: (message: string) => void;
+}) {
+  const [runs, setRuns] = useState<Run[]>([]);
+  const [connected, setConnected] = useState<string[]>([]);
+  const [estimate, setEstimate] = useState<Estimate | null>(null);
+  const [waiting, setWaiting] = useState(0);
+  const [conflicts, setConflicts] = useState(0);
+  const [pending, setPending] = useState(false);
+  const [tick, setTick] = useState(0);
+  const running = runs.some(
+    (r) => r.state === "queued" || r.state === "running",
+  );
+  useEffect(() => {
+    let live = true;
+    Promise.all([
+      api("/workspace/runs"),
+      api("/workspace/connections?status=proposed&project_id=" + project.id),
+      api("/workspace/conflicts?status=open&project_id=" + project.id).catch(
+        () => ({ items: [] }),
+      ),
+    ])
+      .then(([r, c, k]) => {
+        if (!live) return;
+        setRuns(r.items);
+        setConnected(r.connected);
+        setWaiting(c.items.length);
+        setConflicts(k.items.length);
+      })
+      .catch((e) => live && onError(e.message));
+    return () => {
+      live = false;
+    };
+  }, [project.id, project.connected, version, tick]);
+  useEffect(() => {
+    if (!running) return;
+    const t = setTimeout(() => setTick((n) => n + 1), 2000);
+    return () => clearTimeout(t);
+  }, [running, tick]);
+  const last = runs[0];
+  async function toggle(on: boolean) {
+    try {
+      onProject(
+        await api("/projects/" + project.id, "PATCH", { connected: on }),
+      );
+    } catch (e: any) {
+      onError(e.message);
+    }
+  }
+  async function find(confirm: boolean) {
+    setPending(true);
+    try {
+      const result = await api("/workspace/runs", "POST", { confirm });
+      if (confirm) {
+        setEstimate(null);
+        setTick((n) => n + 1);
+      } else setEstimate(result);
+    } catch (e: any) {
+      onError(e.message);
+    } finally {
+      setPending(false);
+    }
+  }
+  const others = connected.filter((id) => id !== project.id).length;
+  return (
+    <section
+      className="health-section connections-health"
+      aria-labelledby="connections-heading"
+    >
+      <div className="section-heading">
+        <h2 id="connections-heading">
+          <Network size={18} /> Connections & conflicts
+        </h2>
+      </div>
+      <p className="muted">
+        Projects that connect are compared with each other: MACE finds pages
+        about the same thing, proposes connections for you to accept, and lists
+        claims that disagree. Nothing is copied between projects.
+      </p>
+      <label className="switch-row">
+        <input
+          type="checkbox"
+          role="switch"
+          checked={!!project.connected}
+          disabled={readOnly}
+          onChange={(e) => void toggle(e.target.checked)}
+        />
+        <span>
+          <strong>Connect with other projects</strong>
+          <small>
+            {project.connected
+              ? others
+                ? `Connected with ${plural(others, "other project")}.`
+                : "No other project connects yet."
+              : "Off: this project is never sent to the model with another, and agents never see it from another project."}
+          </small>
+        </span>
+      </label>
+      <div className="connections-status">
+        {waiting > 0 && (
+          <button className="link-button" onClick={onOpenReviews}>
+            {plural(waiting, "connection")} to review
+          </button>
+        )}
+        {conflicts > 0 && (
+          <button className="link-button conflict" onClick={onOpenReviews}>
+            <AlertTriangle size={14} /> {plural(conflicts, "open conflict")}
+          </button>
+        )}
+        {last && (
+          <span className="muted small">
+            {last.state === "completed"
+              ? `Last run ${new Date(last.finished_at || last.created_at).toLocaleString()}: ${plural(last.stats?.proposed || 0, "connection")} proposed, ${plural(last.stats?.conflicts || 0, "conflict")} found.`
+              : last.state === "failed"
+                ? `Last run failed: ${last.error}`
+                : "Finding connections…"}
+          </span>
+        )}
+      </div>
+      {estimate ? (
+        <div className="estimate" role="status">
+          <p>
+            {estimate.pairs || estimate.topics
+              ? `${plural(estimate.pairs, "candidate pair")} across ${plural(estimate.projects.length, "project")} and ${plural(estimate.topics, "topic")} to check for conflicts: ${plural(estimate.calls, "model call")}, about ${fmt(estimate.input_tokens)} input tokens.`
+              : "No new candidate pairs and no topics to check: nothing would be sent."}
+          </p>
+          <div className="actions">
+            <button
+              className="primary"
+              disabled={pending || !(estimate.pairs || estimate.topics)}
+              onClick={() => void find(true)}
+            >
+              Start
+            </button>
+            <button onClick={() => setEstimate(null)}>Cancel</button>
+          </div>
+        </div>
+      ) : (
+        <button
+          disabled={
+            pending || running || !project.connected || others === 0 || readOnly
+          }
+          onClick={() => void find(false)}
+        >
+          {running ? "Finding connections…" : "Find connections…"}
+        </button>
+      )}
+    </section>
+  );
+}
+
+// Reviews: connections that involve this project, conflicts, and page changes they lead to.
+export function ConnectionReviews({
+  projectId,
+  readOnly,
+  version,
+  onOpenCross,
+  onChanged,
+  onError,
+}: {
+  projectId: string;
+  readOnly: boolean;
+  version: unknown;
+  onOpenCross: (projectId: string, cid: string) => void;
+  onChanged: (message: string) => void;
+  onError: (message: string) => void;
+}) {
+  const [connections, setConnections] = useState<Connection[]>([]);
+  const [conflicts, setConflicts] = useState<Conflict[]>([]);
+  const [proposals, setProposals] = useState<PageProposal[]>([]);
+  const [seeAlso, setSeeAlso] = useState<Record<string, boolean>>({});
+  const [busy, setBusy] = useState("");
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    let live = true;
+    Promise.all([
+      api("/workspace/connections?status=proposed&project_id=" + projectId),
+      api("/workspace/conflicts?status=open&project_id=" + projectId).catch(
+        () => ({ items: [] }),
+      ),
+      api("/workspace/proposals?project_id=" + projectId),
+    ])
+      .then(([c, k, p]) => {
+        if (!live) return;
+        setConnections(c.items);
+        setConflicts(k.items);
+        setProposals(p.items);
+      })
+      .catch((e) => live && onError(e.message));
+    return () => {
+      live = false;
+    };
+  }, [projectId, version, tick]);
+  async function act(key: string, path: string, body: unknown, done: string) {
+    setBusy(key);
+    try {
+      await api(path, "POST", body);
+      onChanged(done);
+      setTick((n) => n + 1);
+    } catch (e: any) {
+      onError(e.message);
+    } finally {
+      setBusy("");
+    }
+  }
+  if (!connections.length && !conflicts.length && !proposals.length)
+    return null;
+  return (
+    <section className="content cross-reviews" aria-labelledby="cross-heading">
+      <div className="section-heading">
+        <h2 id="cross-heading">
+          <Link2 size={18} /> Connections
+          <span>
+            {connections.length + conflicts.length + proposals.length}
+          </span>
+        </h2>
+      </div>
+      {connections.map((c) => (
+        <article
+          key={c.id}
+          className="cross-card"
+          aria-label={`Connection: ${c.a.title} and ${c.b.title}`}
+        >
+          <header>
+            <span className="relation">
+              {RELATION[c.relation] || c.relation}
+            </span>
+            <strong>{c.topic}</strong>
+          </header>
+          <div className="cross-sides">
+            {[c.a, c.b].map((side) => (
+              <div key={side.project_id + side.concept_id}>
+                <SideLink
+                  side={side}
+                  here={projectId}
+                  onOpenCross={onOpenCross}
+                />
+                {side.quote && <blockquote>{side.quote}</blockquote>}
+              </div>
+            ))}
+          </div>
+          {c.reason && <p className="muted small">{c.reason}</p>}
+          <footer>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={!!seeAlso[c.id]}
+                onChange={(e) =>
+                  setSeeAlso({ ...seeAlso, [c.id]: e.target.checked })
+                }
+              />
+              Also add a See also link to the pages
+            </label>
+            <div className="actions">
+              <button
+                disabled={!!busy || readOnly}
+                onClick={() =>
+                  void act(
+                    c.id,
+                    "/workspace/connections/" + c.id,
+                    { accept: false },
+                    "Connection rejected.",
+                  )
+                }
+              >
+                <X size={15} /> Reject
+              </button>
+              <button
+                className="primary"
+                disabled={!!busy || readOnly}
+                onClick={() =>
+                  void act(
+                    c.id,
+                    "/workspace/connections/" + c.id,
+                    { accept: true, see_also: !!seeAlso[c.id] },
+                    "Connection accepted.",
+                  )
+                }
+              >
+                <Check size={15} /> Accept connection
+              </button>
+            </div>
+          </footer>
+        </article>
+      ))}
+      {conflicts.map((k) => (
+        <ConflictCard
+          key={k.id}
+          conflict={k}
+          projectId={projectId}
+          busy={!!busy || readOnly}
+          onOpenCross={onOpenCross}
+          onAct={(action) =>
+            void act(
+              k.id,
+              "/workspace/conflicts/" + k.id,
+              { action },
+              action === "scoped"
+                ? "Marked as a scoped difference."
+                : action === "dismiss"
+                  ? "Conflict closed."
+                  : "Resolution proposed: review the page change below.",
+            )
+          }
+        />
+      ))}
+      {proposals.map((p) => (
+        <article
+          key={p.id}
+          className="cross-card"
+          aria-label={"Page change: " + p.concept_id}
+        >
+          <header>
+            <span className="relation">Page change</span>
+            <strong>{p.message}</strong>
+          </header>
+          <p className="small">
+            <button
+              className="link-button"
+              onClick={() => onOpenCross(p.project_id, p.concept_id)}
+            >
+              {p.concept_id}
+            </button>
+          </p>
+          <pre className="cross-diff">{addedLines(p.before, p.after)}</pre>
+          <footer>
+            <span />
+            <div className="actions">
+              <button
+                disabled={!!busy || readOnly}
+                onClick={() =>
+                  void act(
+                    p.id,
+                    "/workspace/proposals/" + p.id,
+                    { accept: false },
+                    "Page change rejected.",
+                  )
+                }
+              >
+                <X size={15} /> Reject
+              </button>
+              <button
+                className="primary"
+                disabled={!!busy || readOnly}
+                onClick={() =>
+                  void act(
+                    p.id,
+                    "/workspace/proposals/" + p.id,
+                    { accept: true },
+                    "Page change accepted.",
+                  )
+                }
+              >
+                <Check size={15} /> Accept change
+              </button>
+            </div>
+          </footer>
+        </article>
+      ))}
+    </section>
+  );
+}
+
+// The lines a page change adds, for a compact preview.
+function addedLines(before: string, after: string) {
+  const old = new Set(before.split("\n"));
+  return after
+    .split("\n")
+    .filter((l) => !old.has(l) && l.trim())
+    .map((l) => "+ " + l)
+    .join("\n");
+}
+
+export const SUGGESTION: Record<string, string> = {
+  scoped: "Both can be true in different scopes",
+  owner: "No rule decides: your call",
+};
+
+function ConflictCard({
+  conflict: k,
+  projectId,
+  busy,
+  onOpenCross,
+  onAct,
+}: {
+  conflict: Conflict;
+  projectId: string;
+  busy: boolean;
+  onOpenCross: (projectId: string, cid: string) => void;
+  onAct: (action: string) => void;
+}) {
+  const outdated =
+    k.suggestion === "update_a"
+      ? k.a
+      : k.suggestion === "update_b"
+        ? k.b
+        : null;
+  return (
+    <article
+      className="cross-card conflict"
+      aria-label={`Conflict: ${k.topic}`}
+    >
+      <header>
+        <span className="relation conflict">
+          <AlertTriangle size={13} /> Conflict
+        </span>
+        <strong>{k.topic}</strong>
+      </header>
+      <div className="cross-sides">
+        {[k.a, k.b].map((side) => (
+          <div key={side.project_id + side.concept_id}>
+            <SideLink side={side} here={projectId} onOpenCross={onOpenCross} />
+            <blockquote>{side.claim}</blockquote>
+            <small className="muted">
+              {[
+                side.source_date ? "Source dated " + side.source_date : "",
+                side.primary ? "Primary document" : "",
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </small>
+          </div>
+        ))}
+      </div>
+      <p className="small">
+        <strong>Suggested: </strong>
+        {outdated
+          ? `update “${outdated.title}” (${outdated.project_name}) — ${k.rule}`
+          : SUGGESTION[k.suggestion] +
+            (k.scope_note ? ` (${k.scope_note})` : "")}
+      </p>
+      <footer>
+        <span />
+        <div className="actions">
+          <button disabled={busy} onClick={() => onAct("dismiss")}>
+            Keep both as they are
+          </button>
+          <button disabled={busy} onClick={() => onAct("scoped")}>
+            Mark as scoped difference
+          </button>
+          {k.suggestion !== "scoped" && (
+            <>
+              <button
+                className={k.suggestion === "update_a" ? "primary" : ""}
+                disabled={busy}
+                onClick={() => onAct("update_a")}
+              >
+                Update “{k.a.title}”
+              </button>
+              <button
+                className={k.suggestion === "update_b" ? "primary" : ""}
+                disabled={busy}
+                onClick={() => onAct("update_b")}
+              >
+                Update “{k.b.title}”
+              </button>
+            </>
+          )}
+        </div>
+      </footer>
+    </article>
+  );
+}
+
+// The page reader's "In other projects" panel.
+export function OtherProjects({
+  projectId,
+  conceptId,
+  version,
+  onOpenCross,
+}: {
+  projectId: string;
+  conceptId: string;
+  version: unknown;
+  onOpenCross: (projectId: string, cid: string) => void;
+}) {
+  const [items, setItems] = useState<Connection[]>([]);
+  const [conflicts, setConflicts] = useState<Conflict[]>([]);
+  useEffect(() => {
+    let live = true;
+    api(
+      "/projects/" +
+        projectId +
+        "/connections?concept_id=" +
+        encodeURIComponent(conceptId),
+    )
+      .then((d) => {
+        if (!live) return;
+        setItems(d.items.filter((c: Connection) => c.status === "accepted"));
+        setConflicts(d.conflicts.filter((k: Conflict) => k.status === "open"));
+      })
+      .catch(() => live && setItems([]));
+    return () => {
+      live = false;
+    };
+  }, [projectId, conceptId, version]);
+  if (!items.length && !conflicts.length) return null;
+  return (
+    <div
+      className="other-projects"
+      role="region"
+      aria-label="In other projects"
+    >
+      <h3>
+        <Network size={16} /> In other projects
+        {conflicts.length > 0 && (
+          <span className="conflict-count">
+            <AlertTriangle size={13} />{" "}
+            {plural(conflicts.length, "open conflict")}
+          </span>
+        )}
+      </h3>
+      <ul>
+        {items.map((c) => {
+          const there =
+            c.a.project_id === projectId && c.a.concept_id === conceptId
+              ? c.b
+              : c.a;
+          return (
+            <li key={c.id}>
+              <SideLink side={there} onOpenCross={onOpenCross} />
+              <small className="muted">
+                {RELATION[c.relation] || c.relation} · {c.topic}
+              </small>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}

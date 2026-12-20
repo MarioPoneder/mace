@@ -193,6 +193,20 @@ def build_mcp(service, oauth=None):
         of kind cites). At most 5000 nodes; truncated says when some were left out."""
 
     @tool
+    def list_connections(project_id: str, concept_id: str):
+        """List the pages of other projects that the owner connected to this page: relation
+        (same_topic, part_of, depends_on, refines, contradicts), the topic, the other page with its
+        project, and a quote from each side, plus known conflicts. Only projects connected with
+        other projects and within this connection's scope appear. Read them with read_page on
+        their own project_id."""
+
+    @tool
+    def get_topic(topic: str):
+        """Read one topic of the workspace topic index: every page on it, grouped by project, with
+        summaries, and the known conflicts between them and their status. Topics come from
+        connections the owner accepted; list_connections names them."""
+
+    @tool
     def list_sources(project_id: str, cursor: str | None = None, limit: int = 100):
         """List captured sources and their immutable versions."""
 

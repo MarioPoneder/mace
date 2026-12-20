@@ -19,6 +19,7 @@ export type GraphNode = {
   // Set on nodes of another project, in the workspace graph and for cross-project links.
   project_id?: string;
   project_name?: string;
+  concept_id?: string;
   external?: boolean;
 };
 export type GraphEdge = {
@@ -107,26 +108,27 @@ export function folderLabel(folder: string) {
   return folderName(folder);
 }
 
+const loadWorkspace = () => api<GraphData>("/workspace/graph");
+
 export function Graph({
   prefix,
-  title = "Graph",
-  eyebrow = "HOW PAGES CONNECT",
-  load,
-  colorBy = "folder",
+  connected = false,
   onOpenPage,
   onOpenHealth,
   version,
 }: {
   prefix: string;
-  title?: string;
-  eyebrow?: string;
-  // Loads the graph; the project graph by default.
-  load?: (sources: boolean) => Promise<GraphData>;
-  colorBy?: "folder" | "project";
+  // The project connects with others: the workspace graph is on offer too.
+  connected?: boolean;
   onOpenPage: (cid: string, projectId?: string) => void;
   onOpenHealth?: () => void;
   version?: unknown;
 }) {
+  const [scope, setScope] = useState<"project" | "workspace">("project");
+  const load = connected && scope === "workspace" ? loadWorkspace : undefined;
+  const colorBy = load ? "project" : "folder";
+  const title = load ? "Workspace graph" : "Graph";
+  const eyebrow = load ? "HOW PROJECTS CONNECT" : "HOW PAGES CONNECT";
   const [data, setData] = useState<GraphData | null>(null);
   const [error, setError] = useState("");
   const [mode, setMode] = useState<"2d" | "3d">("2d");
@@ -149,7 +151,7 @@ export function Graph({
     let live = true;
     setError("");
     (load
-      ? load(showSources)
+      ? load()
       : api<GraphData>(prefix + "/graph?sources=" + (showSources ? 1 : 0))
     )
       .then((d) => live && setData(d))
@@ -157,7 +159,12 @@ export function Graph({
     return () => {
       live = false;
     };
-  }, [prefix, showSources, version, load]);
+  }, [prefix, showSources, version, scope, connected]);
+  useEffect(() => {
+    setSelected(null);
+    setFolder("");
+    setFocusDepth(0);
+  }, [scope]);
 
   const byId = useMemo(
     () => new Map((data?.nodes || []).map((n) => [n.id, n])),
@@ -524,6 +531,24 @@ export function Graph({
           </p>
         </div>
         <div className="graph-modes">
+          {connected && (
+            <div className="segmented" role="group" aria-label="Graph scope">
+              {(
+                [
+                  ["project", "This project"],
+                  ["workspace", "Workspace"],
+                ] as const
+              ).map(([k, label]) => (
+                <button
+                  key={k}
+                  aria-pressed={scope === k}
+                  onClick={() => setScope(k)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
           <div className="segmented" role="group" aria-label="Graph view">
             {(
               [
@@ -841,7 +866,9 @@ export function Graph({
               {sel.kind === "page" && (
                 <button
                   className="primary"
-                  onClick={() => onOpenPage(sel.id, sel.project_id)}
+                  onClick={() =>
+                    onOpenPage(sel.concept_id || sel.id, sel.project_id)
+                  }
                 >
                   Open page
                 </button>

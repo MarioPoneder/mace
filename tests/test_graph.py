@@ -21,7 +21,9 @@ def links(graph):
 
 @pytest.fixture
 def wiki(store, project):
-    write = lambda cid, md: store.write_page(project, cid, md, None, create=True)  # noqa: E731
+    def write(cid, md):
+        return store.write_page(project, cid, md, None, create=True)
+
     write(
         "concepts/ops/alpha",
         page(

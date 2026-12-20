@@ -4163,3 +4163,162 @@ tr.diff-del td {
 .cross-link.outside small {
   color: var(--faint);
 }
+
+/* Connections between projects: Wiki health, Reviews and the page reader. */
+.switch-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 4px 0 14px;
+}
+.switch-row input {
+  margin-top: 3px;
+}
+.switch-row span {
+  display: grid;
+  gap: 2px;
+}
+.switch-row small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.connections-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  margin-bottom: 12px;
+}
+.connections-status .link-button,
+.cross-side.link-button {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  font-weight: 600;
+  gap: 6px;
+  text-align: left;
+}
+.connections-status .link-button:hover,
+.cross-side.link-button:hover {
+  background: none;
+  text-decoration: underline;
+}
+.link-button.conflict,
+.conflict-count,
+.relation.conflict {
+  color: var(--danger);
+}
+.cross-reviews {
+  padding-top: 0;
+}
+.cross-card {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  padding: 18px 20px;
+  margin-bottom: 12px;
+  display: grid;
+  gap: 12px;
+}
+.cross-card.conflict {
+  border-color: var(--danger-line);
+}
+.cross-card header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.cross-card .relation {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.cross-sides {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+.cross-sides > div {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+}
+.cross-sides blockquote {
+  margin: 0;
+  padding: 6px 10px;
+  border-left: 3px solid var(--line-strong);
+  background: var(--inset);
+  border-radius: 0 6px 6px 0;
+  font-size: 13px;
+}
+.cross-card footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.cross-card footer .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.cross-card .check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+}
+.cross-diff {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--inset);
+  font: 12px/1.5 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.other-projects {
+  margin-top: 22px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+}
+.other-projects h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+.other-projects .conflict-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 500;
+}
+.other-projects ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.other-projects li {
+  display: grid;
+  gap: 1px;
+}
+@media (max-width: 780px) {
+  .cross-sides {
+    grid-template-columns: 1fr;
+  }
+}

@@ -60,6 +60,19 @@ class ProjectUpdate(StrictModel):
     connected: bool | None = None
 
 
+class ConnectionDecision(StrictModel):
+    accept: bool
+    see_also: bool = False
+
+
+class ProposalDecision(StrictModel):
+    accept: bool
+
+
+class WorkspaceRun(StrictModel):
+    confirm: bool = False
+
+
 class PageWrite(StrictModel):
     concept_id: str
     markdown: str
@@ -366,6 +379,7 @@ def create_app(
     schedule = Schedule(store, jobs)
     # Vault requests open on this computer's own desktop, so their links stay on loopback.
     service = Service(store, jobs, origin)
+    workspace = service.workspace
     vault = service.vault
     if announce:
         # Only the installed service reaches the owner's desktop. Tests and embedders do not.
@@ -450,6 +464,7 @@ def create_app(
                             asyncio.create_task(jobs.worker()),
                             asyncio.create_task(watcher()),
                             asyncio.create_task(schedule.loop()),
+                            asyncio.create_task(workspace.worker()),
                         ]
                     )
                 yield
@@ -477,6 +492,7 @@ def create_app(
     )
     app.state.mcp = mcp
     app.state.schedule = schedule
+    app.state.workspace = workspace
     app.state.oauth = oauth
     app.add_middleware(Boundary, credentials=credentials, origins=origins, oauth=oauth)
     app.router.routes.extend(oauth.routes())
@@ -771,7 +787,51 @@ def create_app(
 
     @app.get("/api/projects/{project_id}/graph")
     def graph(project_id: str, sources: bool = False, around: str | None = None, depth: int = 1):
-        return store.graph(project_id, sources=sources, around=around, depth=depth)
+        if around is not None or depth != 1:
+            return store.graph(project_id, sources=sources, around=around, depth=depth)
+        return workspace.project_graph(OWNER, project_id, sources=sources)
+
+    @app.get("/api/projects/{project_id}/connections")
+    def page_connections(project_id: str, concept_id: str):
+        store.project(project_id)
+        return {
+            "items": workspace.connections(OWNER, None, project_id, concept_id),
+            "conflicts": workspace.conflicts_for(OWNER, [(project_id, concept_id)]),
+        }
+
+    @app.get("/api/workspace/graph")
+    def workspace_graph():
+        return workspace.workspace_graph(OWNER)
+
+    @app.get("/api/workspace/connections")
+    def connections(status: str | None = None, project_id: str | None = None):
+        return {"items": workspace.connections(OWNER, status, project_id)}
+
+    @app.post("/api/workspace/connections/{connection_id}")
+    def decide_connection(connection_id: str, data: ConnectionDecision):
+        return workspace.decide(connection_id, data.accept, data.see_also)
+
+    @app.get("/api/workspace/topics")
+    def topics():
+        return {"items": workspace.topics(OWNER)}
+
+    @app.get("/api/workspace/runs")
+    def workspace_runs():
+        return {"items": workspace.runs(), "connected": workspace.store.connected_projects()}
+
+    @app.post("/api/workspace/runs")
+    def start_workspace_run(data: WorkspaceRun):
+        if not data.confirm:
+            return workspace.estimate()
+        return workspace.start(OWNER.label)
+
+    @app.get("/api/workspace/proposals")
+    def page_proposals(project_id: str | None = None):
+        return {"items": workspace.proposals(project_id)}
+
+    @app.post("/api/workspace/proposals/{proposal_id}")
+    def decide_page_proposal(proposal_id: str, data: ProposalDecision):
+        return workspace.decide_proposal(proposal_id, data.accept)
 
     @app.get("/api/projects/{project_id}/folders")
     def folders(project_id: str):
