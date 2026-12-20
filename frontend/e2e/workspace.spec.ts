@@ -125,8 +125,12 @@ test("pair, create, edit, search, ingestion, and agent settings", async ({
   await page
     .getByRole("button", { name: "Source library", exact: true })
     .click();
-  await expect(page.locator(".source-card")).toHaveCount(1);
-  await page
+  // The ingested text, plus a snapshot of the page it revised, labelled as such.
+  const ingested = page
+    .locator(".source-card")
+    .filter({ hasNot: page.getByText("Page snapshot", { exact: true }) });
+  await expect(ingested).toHaveCount(1);
+  await ingested
     .getByRole("button", { name: "Read extraction", exact: true })
     .click();
   await expect(

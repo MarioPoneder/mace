@@ -1969,10 +1969,10 @@ function App() {
                         ))}
                       </div>
                     )}
-                    {page.backlinks.length > 0 && (
+                    {page.backlinks.some(isWikiPage) && (
                       <div className="backlinks">
                         <h3>Linked from</h3>
-                        {page.backlinks.map((id) => (
+                        {page.backlinks.filter(isWikiPage).map((id) => (
                           <button
                             key={id}
                             onClick={() => void run(() => loadPage(id))}
