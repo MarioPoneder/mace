@@ -29,6 +29,12 @@ class BrowserProvider(FakeProvider):
             cid = payload["existing_pages"][0]["concept_id"]
             sid = next(e["id"] for e in payload["evidence"] if e.get("concept_id") == cid)
             title = cid.rsplit("/", 1)[-1].replace("-", " ").title()
+            # A page named "duplicate" is folded into the part's first page, so a review shows a deletion.
+            folded = [
+                {"concept_id": p["concept_id"], "merged_into": cid, "reason": "Repeats it."}
+                for p in payload["existing_pages"]
+                if p["concept_id"].endswith("/duplicate") and p["concept_id"] != cid
+            ]
             return {
                 "pages": [
                     {
@@ -41,7 +47,7 @@ class BrowserProvider(FakeProvider):
                         "source_ids": [sid],
                     }
                 ],
-                "retired": [],
+                "retired": folded,
                 "warnings": [],
                 "needs_review": False,
             }, {"total_tokens": 5}

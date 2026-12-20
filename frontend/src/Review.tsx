@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Check, FileText, GitMerge, X } from "lucide-react";
+import { Check, FileText, GitMerge, Trash2, X } from "lucide-react";
 import { api } from "./api";
 import {
   diffLines,
@@ -284,25 +284,55 @@ export function Review({
         (i) => i.retired && u.concept_ids.includes(i.concept_id),
       );
       const after = edits[u.unit] ?? kept.after;
+      // A page that only moves or is renamed is new under its new ID: compare it with the page
+      // it replaces, so the diff shows what changed instead of every line as added.
+      const movedFrom =
+        !kept.retired && !kept.before && retired.length === 1
+          ? retired[0]
+          : null;
+      const before = movedFrom ? movedFrom.before : kept.before;
       let lines: DiffLine[] = [];
       if (!kept.retired) {
         const cached = diffs.current.get(u.unit);
-        if (cached && cached.before === kept.before && cached.after === after)
+        if (cached && cached.before === before && cached.after === after)
           lines = cached.lines;
         else {
-          lines = diffLines(kept.before, after);
-          diffs.current.set(u.unit, { before: kept.before, after, lines });
+          lines = diffLines(before, after);
+          diffs.current.set(u.unit, { before, after, lines });
         }
       }
-      const shown = withoutSystemLines(lines, kept.before, after);
+      const shown = withoutSystemLines(lines, before, after);
+      // Every other page this unit retires is a deletion: its whole text, removed.
+      const folded = retired
+        .filter((r) => r !== movedFrom)
+        .map((r) => {
+          const gone = withoutSystemLines(
+            diffLines(r.before, ""),
+            r.before,
+            "",
+          );
+          return {
+            ...r,
+            lines: gone.lines,
+            hidden: gone.hidden,
+            stats: diffStats(gone.lines),
+          };
+        });
+      const stats = diffStats(shown.lines);
+      for (const f of folded) {
+        stats.added += f.stats.added;
+        stats.removed += f.stats.removed;
+      }
       return {
         ...u,
         kept,
         retired,
+        movedFrom,
+        folded,
         after,
         lines: shown.lines,
         hidden: shown.hidden,
-        stats: diffStats(shown.lines),
+        stats,
       };
     });
   }, [review, edits]);
@@ -602,11 +632,17 @@ export function Review({
                     <code>{u.unit}</code>
                     <span className="added">+{u.stats.added}</span>
                     <span className="removed">−{u.stats.removed}</span>
-                    {isNew && <span className="pill">New page</span>}
-                    {u.kind === "merge" && (
-                      <span className="pill">
-                        Merges {u.retired.length} page
-                        {u.retired.length === 1 ? "" : "s"}
+                    {u.movedFrom ? (
+                      <span className="pill" title={u.movedFrom.concept_id}>
+                        Moved from {u.movedFrom.concept_id}
+                      </span>
+                    ) : (
+                      isNew && <span className="pill">New page</span>
+                    )}
+                    {u.folded.length > 0 && (
+                      <span className="pill pill-removed">
+                        Folds in {u.folded.length} page
+                        {u.folded.length === 1 ? "" : "s"}
                       </span>
                     )}
                     {u.parts && (
@@ -733,15 +769,34 @@ export function Review({
                           />
                         </label>
                       )}
-                      {u.retired.map((r) => (
-                        <details className="retired" key={r.concept_id}>
-                          <summary>
-                            <code>{r.concept_id}</code> is retired into{" "}
-                            <code>{u.unit}</code>; links to it will point there
-                          </summary>
-                          <pre>{r.before}</pre>
-                        </details>
+                      {u.folded.map((r) => (
+                        <section
+                          className="review-deleted"
+                          key={r.concept_id}
+                          aria-label={"Deleted: " + r.concept_id}
+                        >
+                          <header>
+                            <Trash2 size={14} aria-hidden="true" />
+                            <code>{r.concept_id}</code>
+                            <span className="removed">−{r.stats.removed}</span>
+                            <span className="muted small">
+                              Deleted: folded into <code>{u.unit}</code>; links
+                              to it will point there.
+                            </span>
+                          </header>
+                          <DiffView
+                            lines={r.lines}
+                            split={false}
+                            hidden={r.hidden}
+                          />
+                        </section>
                       ))}
+                      {u.movedFrom && (
+                        <p className="muted small review-moved-note">
+                          <code>{u.movedFrom.concept_id}</code> is replaced by{" "}
+                          <code>{u.unit}</code>; links to it will point there.
+                        </p>
+                      )}
                     </div>
                   )}
                 </article>

@@ -1555,6 +1555,37 @@ test("a folder reorganised in parts ends as one review", async ({ page }) => {
   await expect(list).toContainText("2 pages");
 });
 
+test("a page folded into another shows in the review as deleted", async ({
+  page,
+}) => {
+  const { project, headers } = await apiProject(page, "Folding");
+  // Three pages make two parts; "duplicate" is folded into "alpha" in the first.
+  for (const name of ["alpha", "duplicate", "zeta"])
+    await page.request.post("/api/projects/" + project.id + "/pages", {
+      headers,
+      data: {
+        concept_id: "concepts/fold/" + name,
+        markdown: `---\ntype: Concept\ntitle: ${name}\n---\n\n# ${name}\n\nOnly ${name} says this.\n`,
+      },
+    });
+  await page.request.post("/api/projects/" + project.id + "/improve", {
+    headers,
+    data: { scope: "all", confirm: true },
+  });
+  expect((await finishedRun(page, project.id)).progress.in_review).toBe(1);
+  await page.goto("/#/projects/" + project.id + "/reviews");
+  await page.reload();
+  await page.getByRole("button", { name: "Review changes" }).click();
+  await page.getByRole("tab", { name: /Pages changed/ }).click();
+  const file = page.getByRole("article", { name: "concepts/fold/alpha" });
+  await expect(file).toContainText("Folds in 1 page");
+  const gone = file.getByRole("region", {
+    name: "Deleted: concepts/fold/duplicate",
+  });
+  await expect(gone).toContainText("Only duplicate says this.");
+  await expect(gone.locator(".removed").first()).toContainText("−");
+});
+
 test("scheduled upkeep is set up in Settings and runs from there", async ({
   page,
 }) => {
