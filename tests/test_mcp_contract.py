@@ -401,3 +401,44 @@ def test_agent_page_changes_match_their_output_schemas(client):
     )
     assert published["state"] == "published" and published["concept_id"] == "concepts/z"
     valid("suggest_merges", agent.ok("suggest_merges", project_id=project))
+
+
+def test_the_instructions_name_the_projects_this_connection_can_read(client):
+    shared = client.post(
+        "/api/projects", json={"name": "Harbor  Ltd", "description": "Shipping\nclient."}
+    ).json()
+    other = client.post("/api/projects", json={"name": "Private notes"}).json()
+    created = client.post("/api/clients", json={"label": "Scoped", "projects": [shared["id"]]}).json()
+
+    def instructions(token):
+        reply = client.post(
+            "/mcp",
+            headers={
+                "Authorization": "Bearer " + token,
+                "Accept": "application/json, text/event-stream",
+                "MCP-Protocol-Version": VERSION,
+                "Mcp-Method": "initialize",
+            },
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": VERSION,
+                    "capabilities": {},
+                    "clientInfo": {"name": "t", "version": "1"},
+                },
+            },
+        )
+        assert reply.status_code == 200, reply.text
+        return reply.json()["result"]["instructions"]
+
+    text = instructions(created["token"])
+    # The directive comes first and stands alone.
+    assert text.startswith("MACE is the owner's knowledge base")
+    assert "before saying you don't know" in text.split("\n\n")[0]
+    # Only this connection's projects, each on one line.
+    assert f"- Harbor Ltd (project_id {shared['id']}): Shipping client." in text
+    assert "Private notes" not in text and other["id"] not in text
+    full = Agent(client)
+    assert "Private notes" in instructions(full.token)

@@ -18,6 +18,10 @@ and security boundaries.
 | OAuth | Add the URL without a fixed bearer token, then start authentication | Browser approval; expiring access tokens and automatic refresh when supported |
 | Manual bearer token | Create a client token in MACE Settings and configure it in the agent | Fixed credential, valid for 30, 90 or 365 days or until you revoke it |
 
+## Making agents use MACE
+
+Agents call MACE when they judge a question needs it. MACE helps them judge: its MCP instructions tell every connected agent to look in MACE before answering about your work, and list the projects that connection can read. For Claude Code and Codex, the MACE plugin adds skills that teach when and how to use MACE (see the Claude Code and Codex sections below). In other clients, you can add a line to your own instructions, for example: "Before answering about my work, search MACE."
+
 ## Connect with OAuth
 
 1. Add MACE's endpoint to your agent as a **Streamable HTTP** MCP server without a fixed Authorization header. Leave an optional **Bearer token** field blank. If the client has an authentication selector, choose OAuth; a separate OAuth selector is not required. No copied token, external account, or OAuth client secret is needed for automatic registration.
@@ -82,7 +86,11 @@ Requesting these scopes makes the capabilities available on MACE's approval page
 
 MACE uses dynamic client registration. Current Codex selects that automatically; if diagnosing registration, `codex mcp login mace --oauth-client-registration dcr` explicitly selects it. Use `codex mcp logout mace` before a fresh authorization when changing permissions.
 
+Codex can also install MACE's skills, which tell it when to look things up in MACE, how to add knowledge and how to propose page edits: `codex plugin marketplace add mhl42/mace`, then install **MACE** from the plugin list. The Codex plugin adds the skills only; connect MACE as above. See the [plugin's README](https://github.com/mhl42/mace/tree/main/plugins/mace).
+
 ## Claude Code
+
+The simplest way is the MACE plugin, which adds the connection and skills that teach Claude when and how to use MACE: `/plugin install mace --marketplace mhl42/mace`, then enter your MACE address when asked and sign in from `/mcp`. See the [plugin's README](https://github.com/mhl42/mace/tree/main/plugins/mace). To connect without the plugin:
 
 Register a new local HTTP connection without an authentication header:
 
@@ -119,7 +127,9 @@ Remove any previous `--header` arguments and token environment variables for thi
 
 To diagnose a connection, read `~/Library/Logs/Claude/mcp.log` and `mcp-server-mace.log` in the same folder. Adding `--debug` to the bridge's arguments writes its OAuth log under `~/.mcp-auth/`.
 
-Desktop Extensions (`.mcpb` files, under **Extensions** in Claude Desktop's settings) package a local server for one-click installation. MACE does not ship one; use the configuration above. [Local MCP servers on Claude Desktop](https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop), [custom connectors](https://support.claude.com/en/articles/11175166-getting-started-with-custom-connectors-using-remote-mcp), [MCP local server setup](https://modelcontextprotocol.io/docs/develop/connect-local-servers).
+Desktop Extensions (`.mcpb` files, under **Extensions** in Claude Desktop's settings) package a local server for one-click installation. MACE does not ship one; use the configuration above.
+
+To help Claude use MACE without being asked, add MACE's skills: download the folders under [plugins/mace/skills](https://github.com/mhl42/mace/tree/main/plugins/mace/skills), zip each one, and upload it under **Settings → Capabilities → Skills**. [Local MCP servers on Claude Desktop](https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop), [custom connectors](https://support.claude.com/en/articles/11175166-getting-started-with-custom-connectors-using-remote-mcp), [MCP local server setup](https://modelcontextprotocol.io/docs/develop/connect-local-servers).
 
 ## Pi coding agent
 

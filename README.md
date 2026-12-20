@@ -111,6 +111,14 @@ On Linux, the installer writes a user systemd unit with restart-on-failure, owne
 
 ## Connect agents
 
+For Claude Code, the MACE plugin connects MACE and adds skills that tell Claude when to look things up, how to add knowledge and how to propose page edits:
+
+```text
+/plugin install mace --marketplace mhl42/mace
+```
+
+Codex users can install the same skills from the plugin marketplace `mhl42/mace`; see [plugins/mace](plugins/mace/README.md).
+
 See the [client connection guide](docs/agent-connections.md) for Claude Code/Desktop, Codex, Pi, OpenCode, and other MCP clients, with configuration examples and troubleshooting. It is also available under **Settings & agents → Connection setup** in the app.
 
 MACE supports both OAuth and manual bearer tokens. For **OAuth**, add the endpoint from **Settings & agents** (normally `http://127.0.0.1:7820/mcp`) using Streamable HTTP without a fixed bearer token. Save the server, then use the agent's Authenticate/Sign in action or login command to open MACE’s browser approval page. An unpaired browser asks for the pairing code first; pairing does not approve the connection. Review and approve what the agent can do: read, and optionally add sources, propose page changes (which wait in Reviews), or request vault access. Manual tokens expire after 90 days by default; Settings shows each connection's last use and activity. An OAuth dropdown is not required in the local HTTP dialog. No external login account or copied token is required. Revoke approved connections in Settings.

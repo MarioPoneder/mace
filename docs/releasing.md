@@ -69,7 +69,7 @@ Dependabot changes only `pyproject.toml`, never `requirements.lock`, so a Python
 
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0.0, a minor version may change behavior and a patch version only fixes.
 
-1. Open a pull request named "Release X.Y.Z" that sets `__version__` in `src/mace/__init__.py` and `VERSION=` in the README's install instructions. Merge it when **CI ok** passes.
+1. Open a pull request named "Release X.Y.Z" that sets `__version__` in `src/mace/__init__.py`, `VERSION=` in the README's install instructions, and `version` in the agent plugin's manifests (`.claude-plugin/marketplace.json`, `plugins/mace/.claude-plugin/plugin.json`, `plugins/mace/.codex-plugin/plugin.json`; a test checks they match). Merge it when **CI ok** passes.
 2. Tag the merge commit on `main` and push the tag:
 
    ```bash

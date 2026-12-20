@@ -1,0 +1,28 @@
+{
+  "name": "mace",
+  "owner": {
+    "name": "Mostly Harmless"
+  },
+  "metadata": {
+    "description": "Plugins that connect coding agents to a MACE knowledge base",
+    "version": "0.3.3"
+  },
+  "plugins": [
+    {
+      "name": "mace",
+      "source": "./plugins/mace",
+      "description": "Connects Claude Code to your MACE knowledge base and teaches it when to look things up, how to add knowledge and how to propose page edits",
+      "version": "0.3.3",
+      "keywords": [
+        "knowledge",
+        "wiki",
+        "memory",
+        "mcp"
+      ],
+      "author": {
+        "name": "Mostly Harmless",
+        "url": "https://mhl42.ai"
+      }
+    }
+  ]
+}
