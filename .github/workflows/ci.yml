@@ -1,7 +1,9 @@
 name: CI
-# Pull requests and main run the same checks; a release tag runs them again (release.yml).
+# A pull request gets a quick check on one machine. The merge queue, main and a release tag
+# (release.yml) run every machine, so nothing reaches main untested on any of them.
 on:
   pull_request:
+  merge_group:
   push:
     branches: [main]
   workflow_call:
@@ -21,14 +23,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # Oldest supported Python (pyproject.toml) and the one the docs install.
-          - { os: ubuntu-24.04, python: '3.11' }
-          - { os: ubuntu-24.04, python: '3.14', package: true }
-          - { os: macos-15, python: '3.14' }
-          # Homebrew no longer publishes Intel packages, so Tesseract would build from source for
-          # longer than any timeout. Intel Macs run everything except OCR.
-          - { os: macos-15-intel, python: '3.14', skip-ocr: true }
+        # Pull request: Linux with the Python the docs install. Everything else: also the oldest
+        # supported Python (pyproject.toml) and both Macs. Homebrew no longer publishes Intel
+        # packages, so Tesseract would build from source for longer than any timeout: Intel Macs
+        # run everything except OCR.
+        include: ${{ fromJSON(github.event_name == 'pull_request'
+          && '[{"os":"ubuntu-24.04","python":"3.14","package":true}]'
+          || '[{"os":"ubuntu-24.04","python":"3.11"},{"os":"ubuntu-24.04","python":"3.14","package":true},{"os":"macos-15","python":"3.14"},{"os":"macos-15-intel","python":"3.14","skip-ocr":true}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     permissions:
