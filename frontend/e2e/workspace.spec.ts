@@ -125,10 +125,18 @@ test("pair, create, edit, search, ingestion, and agent settings", async ({
   await page
     .getByRole("button", { name: "Source library", exact: true })
     .click();
-  // The ingested text, plus a snapshot of the page it revised, labelled as such.
-  const ingested = page
-    .locator(".source-card")
-    .filter({ hasNot: page.getByText("Page snapshot", { exact: true }) });
+  // The ingested text shows first; the snapshot of the page it revised sits behind a filter.
+  const filter = page.getByRole("group", { name: "Show sources" });
+  await expect(
+    filter.getByRole("button", { name: /Captured sources/ }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByText("Page snapshot", { exact: true })).toHaveCount(0);
+  await filter.getByRole("button", { name: /Page snapshots/ }).click();
+  await expect(
+    page.locator(".source-card").getByText("Page snapshot", { exact: true }),
+  ).not.toHaveCount(0);
+  await filter.getByRole("button", { name: /Captured sources/ }).click();
+  const ingested = page.locator(".source-card");
   await expect(ingested).toHaveCount(1);
   await ingested
     .getByRole("button", { name: "Read extraction", exact: true })
@@ -253,6 +261,14 @@ test("stale browser draft stays intact and protected ingestion opens review", as
   await page
     .getByRole("button", { name: "Synthesize text", exact: true })
     .click();
+  // Proposals are reviewed on the Reviews screen, not in Add knowledge.
+  await page
+    .getByRole("button", { name: "Open in Reviews" })
+    .click({ timeout: 20000 });
+  await expect(page).toHaveURL(/\/reviews$/);
+  await expect(
+    page.getByRole("button", { name: /^Reviews/ }).locator(".nav-count"),
+  ).toHaveText("1");
   const reviewButton = page.getByRole("button", {
     name: "Review changes",
     exact: true,
@@ -310,6 +326,11 @@ test("stale browser draft stays intact and protected ingestion opens review", as
   ).toBeDisabled();
   await page.getByRole("tab", { name: /Pages changed/ }).click();
   await file.getByRole("button", { name: "Accept", exact: true }).click();
+  // Decided: the proposal leaves Reviews, and Add knowledge shows it completed.
+  await expect(page.getByText("Nothing waits for you.")).toBeVisible();
+  await page
+    .getByRole("button", { name: "Add knowledge", exact: true })
+    .click();
   await expect(
     page.locator(".job").getByText("completed", { exact: true }),
   ).toBeVisible();
@@ -500,7 +521,10 @@ test("OAuth pairs locally, asks for consent, and creates a revocable connection"
   await expect(
     page.getByText("Browser OAuth agent", { exact: true }),
   ).toBeVisible();
-  await expect(page.getByLabel("Access level")).toHaveValue("read");
+  await expect(page.getByLabel("Access level")).toHaveAttribute(
+    "data-value",
+    "read",
+  );
   // The owner limits the connection to one project. No selection cannot be approved.
   const session = await (await page.request.get("/api/session")).json();
   const scoped = await page.request.post("/api/projects", {
@@ -509,8 +533,11 @@ test("OAuth pairs locally, asks for consent, and creates a revocable connection"
   });
   expect(scoped.status()).toBe(200);
   await page.reload();
-  await expect(page.getByLabel("Project access")).toHaveValue("all");
-  await page.getByLabel("Project access").selectOption("selected");
+  await expect(page.getByLabel("Project access")).toHaveAttribute(
+    "data-value",
+    "all",
+  );
+  await choose(page, "Project access", "Selected projects only");
   await expect(
     page.getByRole("button", { name: "Allow access", exact: true }),
   ).toBeDisabled();
@@ -525,7 +552,7 @@ test("OAuth pairs locally, asks for consent, and creates a revocable connection"
       () => document.documentElement.scrollWidth <= innerWidth,
     ),
   ).toBe(true);
-  await page.getByLabel("Access level").selectOption("write");
+  await choose(page, "Access level", "Read and write");
   await page.route("**/oauth-test-callback?*", (route) =>
     route.fulfill({ contentType: "text/plain", body: "Connected" }),
   );
@@ -578,9 +605,11 @@ test("OAuth pairs locally, asks for consent, and creates a revocable connection"
   await connection
     .getByRole("button", { name: "Change projects for Browser OAuth agent" })
     .click();
-  await connection
-    .getByLabel("Project access for Browser OAuth agent")
-    .selectOption("all");
+  await choose(
+    connection,
+    "Project access for Browser OAuth agent",
+    "All projects, including new ones",
+  );
   await connection
     .getByRole("button", { name: "Save projects", exact: true })
     .click();
@@ -1157,6 +1186,9 @@ test("accepting a page in review can mark it verified", async ({ page }) => {
       text: "Run staging before production and record release ownership.",
     },
   });
+  await page
+    .getByRole("button", { name: "Open in Reviews" })
+    .click({ timeout: 20000 });
   await page
     .getByRole("button", { name: "Review changes", exact: true })
     .click({ timeout: 20000 });

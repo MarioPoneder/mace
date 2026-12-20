@@ -13,6 +13,7 @@ import {
   Clock3,
   Database,
   HeartPulse,
+  Inbox,
   Download,
   Package,
   Hash,
@@ -46,6 +47,7 @@ import { MoreMenu } from "./MoreMenu";
 import { isWikiPage, PageList, SUPPORT_LABEL, supportHint } from "./PageList";
 import { Review } from "./Review";
 import { WikiHealth, topicFolder } from "./WikiHealth";
+import { Reviews } from "./Reviews";
 import {
   ActivityStatus,
   NotificationBell,
@@ -97,7 +99,14 @@ type Page = {
   uncited?: Uncited[];
 };
 type View =
-  "projects" | "wiki" | "ingest" | "sources" | "health" | "settings" | "vault";
+  | "projects"
+  | "wiki"
+  | "ingest"
+  | "sources"
+  | "health"
+  | "reviews"
+  | "settings"
+  | "vault";
 type Provider = "openai" | "anthropic" | "local";
 const providers: Record<
   Provider,
@@ -428,6 +437,9 @@ function App() {
   const [text, setText] = useState("");
   const [sourceTitle, setSourceTitle] = useState("");
   const [sources, setSources] = useState<any[]>([]);
+  const [sourceFilter, setSourceFilter] = useState<"captured" | "page">(
+    "captured",
+  );
   const [review, setReview] = useState<any | null>(null);
   const [diagnostics, setDiagnostics] = useState<any[]>([]);
   const [settings, setSettings] = useState<any | null>(null);
@@ -676,6 +688,20 @@ function App() {
   const { activity, waiting } = useActivity(
     !!connected && !oauthRequestId && !vaultRequestId,
   );
+  // A file dropped outside a drop zone would otherwise open in the tab and leave MACE.
+  useEffect(() => {
+    const block = (e: DragEvent) => {
+      if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
+    };
+    window.addEventListener("dragover", block);
+    window.addEventListener("drop", block);
+    return () => {
+      window.removeEventListener("dragover", block);
+      window.removeEventListener("drop", block);
+    };
+  }, []);
+  const projectReviews =
+    waiting?.reviews.filter((r) => r.project_id === project?.id).length ?? 0;
   const vaultPending = waiting?.counts.vault_requests ?? 0;
   // New waiting items get their own toast, so they never replace a result message.
   const [alert, setAlert] = useState("");
@@ -752,7 +778,7 @@ function App() {
     return () => window.removeEventListener("beforeunload", listener);
   }, [dirty]);
   const jobsUnfinished =
-    (view === "ingest" || view === "health") &&
+    (view === "ingest" || view === "health" || view === "reviews") &&
     jobs.some(
       (j) =>
         !["completed", "failed", "cancelled", "needs_review"].includes(j.state),
@@ -763,7 +789,7 @@ function App() {
     const pid = project.id;
     async function update() {
       try {
-        if (view === "ingest" || view === "health") {
+        if (view === "ingest" || view === "health" || view === "reviews") {
           const list = await allItems("/projects/" + pid + "/jobs");
           if (!cancelled) setJobs(list);
         }
@@ -1026,18 +1052,22 @@ function App() {
                 Return to
                 <code className="endpoint">{oauthRequest.redirect_uri}</code>
               </label>
-              <label>
-                Access level
-                <select
+              <div className="field">
+                <span className="field-label">Access level</span>
+                <Combobox
+                  label="Access level"
+                  className="input-sized"
                   value={oauthWritable ? "write" : "read"}
-                  onChange={(e) => setOauthWritable(e.target.value === "write")}
-                >
-                  <option value="read">Read-only</option>
-                  {oauthRequest.requested_scopes.includes("mace:write") && (
-                    <option value="write">Read and write</option>
-                  )}
-                </select>
-              </label>
+                  searchable={false}
+                  options={[
+                    { value: "read", label: "Read-only" },
+                    ...(oauthRequest.requested_scopes.includes("mace:write")
+                      ? [{ value: "write", label: "Read and write" }]
+                      : []),
+                  ]}
+                  onChange={(v) => setOauthWritable(v === "write")}
+                />
+              </div>
               <ProjectScope
                 label="Project access"
                 projects={projects}
@@ -1169,34 +1199,46 @@ function App() {
             },
           ]}
         />
-        {(["wiki", "ingest", "sources", "health"] as View[]).map((v, i) => (
-          <button
-            key={v}
-            disabled={!project || busy}
-            className={"nav-item " + (view === v ? "active" : "")}
-            onClick={() => {
-              if (v === "health") setHealthFocus(null);
-              navigate(v);
-            }}
-          >
-            {
-              [
-                <BookOpen size={18} />,
-                <Upload size={18} />,
-                <Database size={18} />,
-                <HeartPulse size={18} />,
-              ][i]
-            }
-            {
-              [
-                "Knowledge wiki",
-                "Add knowledge",
-                "Source library",
-                "Wiki health",
-              ][i]
-            }
-          </button>
-        ))}
+        {(["wiki", "reviews", "ingest", "sources", "health"] as View[]).map(
+          (v, i) => (
+            <button
+              key={v}
+              disabled={!project || busy}
+              className={"nav-item " + (view === v ? "active" : "")}
+              onClick={() => {
+                if (v === "health") setHealthFocus(null);
+                navigate(v);
+              }}
+            >
+              {
+                [
+                  <BookOpen size={18} />,
+                  <Inbox size={18} />,
+                  <Upload size={18} />,
+                  <Database size={18} />,
+                  <HeartPulse size={18} />,
+                ][i]
+              }
+              {
+                [
+                  "Knowledge wiki",
+                  "Reviews",
+                  "Add knowledge",
+                  "Source library",
+                  "Wiki health",
+                ][i]
+              }
+              {v === "reviews" && projectReviews > 0 && (
+                <span
+                  className="nav-count pending"
+                  aria-label={projectReviews + " proposals waiting for review"}
+                >
+                  {projectReviews}
+                </span>
+              )}
+            </button>
+          ),
+        )}
         <button
           className={"nav-item " + (view === "vault" ? "active" : "")}
           disabled={busy}
@@ -1267,10 +1309,15 @@ function App() {
               waiting={waiting}
               onReview={(pid, jid) =>
                 void run(() =>
-                  openFromBell(pid, async (id) =>
-                    setReview(
-                      await api("/projects/" + id + "/jobs/" + jid + "/review"),
-                    ),
+                  openFromBell(
+                    pid,
+                    async (id) =>
+                      setReview(
+                        await api(
+                          "/projects/" + id + "/jobs/" + jid + "/review",
+                        ),
+                      ),
+                    { view: "reviews" } as Route,
                   ),
                 )
               }
@@ -1455,26 +1502,30 @@ function App() {
                     >
                       <div className="card-top">
                         <span className="folder-icon">
-                          <Folder size={22} />
+                          <Folder size={18} />
                         </span>
-                        <ArrowUpRight size={20} />
+                        <ArrowUpRight size={18} />
                       </div>
                       <h2>
                         {p.name}{" "}
                         {p.archived && <span className="pill">Archived</span>}
                       </h2>
-                      <p>
+                      <p
+                        className="card-description"
+                        title={p.description || undefined}
+                      >
                         {p.description ||
                           "A shared knowledge base for this project."}
                       </p>
                       <div className="card-counts">
                         <span>
                           <FileText size={14} />
-                          {p.page_count} pages
+                          {p.page_count} {p.page_count === 1 ? "page" : "pages"}
                         </span>
                         <span>
                           <Database size={14} />
-                          {p.source_count} sources
+                          {p.source_count}{" "}
+                          {p.source_count === 1 ? "source" : "sources"}
                         </span>
                       </div>
                       <footer>Updated {fmtDate(p.updated_at)}</footer>
@@ -2073,8 +2124,18 @@ function App() {
                   "panel intake-card dropzone" + (dragging ? " over" : "")
                 }
                 aria-labelledby="intake-files-title"
-                onDragOver={(e) => {
+                // Every browser needs both cancelled to accept a drop (Safari checks dragenter),
+                // and "copy" shows the plus cursor instead of a refusal.
+                onDragEnter={(e) => {
+                  if (!e.dataTransfer.types.includes("Files")) return;
                   e.preventDefault();
+                  e.dataTransfer.dropEffect = "copy";
+                  setDragging(true);
+                }}
+                onDragOver={(e) => {
+                  if (!e.dataTransfer.types.includes("Files")) return;
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = "copy";
                   setDragging(true);
                 }}
                 onDragLeave={(e) => {
@@ -2090,8 +2151,18 @@ function App() {
                     );
                   else if (busy)
                     setError("Wait for the current action to finish.");
-                  else if (e.dataTransfer.files.length)
-                    void run(() => uploadFiles(e.dataTransfer.files));
+                  else if (e.dataTransfer.files.length) {
+                    const files = Array.from(e.dataTransfer.files);
+                    setNotice(
+                      files.length === 1
+                        ? "Uploading " + files[0].name + "…"
+                        : "Uploading " + files.length + " files…",
+                    );
+                    void run(() => uploadFiles(files));
+                  } else
+                    setError(
+                      "Nothing to add: drop files from your computer, or paste text below.",
+                    );
                 }}
               >
                 <div className="intake-head">
@@ -2106,7 +2177,7 @@ function App() {
                 <div className="intake-body">
                   <span className="mono-label">Files</span>
                   <div className="drop-target">
-                    <span>Drag files here</span>
+                    <span>{dragging ? "Drop to add" : "Drag files here"}</span>
                     <small>
                       {limits.max_input_mib} MiB per file · {limits.batch_items}{" "}
                       per batch
@@ -2310,17 +2381,8 @@ function App() {
                     </div>
                     <div className="actions">
                       {j.state === "needs_review" && (
-                        <button
-                          className="primary"
-                          onClick={() =>
-                            void run(async () =>
-                              setReview(
-                                await api(prefix + "/jobs/" + j.id + "/review"),
-                              ),
-                            )
-                          }
-                        >
-                          Review changes
+                        <button onClick={() => navigate("reviews")}>
+                          <Inbox size={15} /> Open in Reviews
                         </button>
                       )}
                       {j.state === "completed" && (
@@ -2362,6 +2424,7 @@ function App() {
                         "cancelled",
                         "failed",
                         "publishing",
+                        "needs_review",
                       ].includes(j.state) && (
                         <button
                           disabled={
@@ -2418,6 +2481,42 @@ function App() {
                 <Plus size={16} /> Add sources
               </button>
             </div>
+            {sources.some((s) => s.kind === "page") && (
+              <div
+                className="segmented source-filter"
+                role="group"
+                aria-label="Show sources"
+              >
+                {(
+                  [
+                    ["captured", "Captured sources"],
+                    ["page", "Page snapshots"],
+                  ] as const
+                ).map(([k, label]) => (
+                  <button
+                    key={k}
+                    aria-pressed={sourceFilter === k}
+                    onClick={() => setSourceFilter(k)}
+                  >
+                    {label}{" "}
+                    <span className="count">
+                      {
+                        sources.filter(
+                          (s) => (s.kind === "page") === (k === "page"),
+                        ).length
+                      }
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+            {sourceFilter === "page" &&
+              sources.some((s) => s.kind === "page") && (
+                <p className="muted small source-filter-note">
+                  Copies of wiki pages that Reorganise kept as evidence, so a
+                  claim can be traced to the page text it came from.
+                </p>
+              )}
             {sources.length === 0 ? (
               <div className="empty-state">
                 <Database size={36} />
@@ -2428,102 +2527,139 @@ function App() {
                 </p>
               </div>
             ) : (
-              sources.map((s) => (
-                <article className="panel source-card" key={s.source_id}>
-                  <div>
-                    <Database size={22} />
-                    <h2>{s.title}</h2>
-                  </div>
-                  <p className="muted">
-                    {s.kind === "page" && (
-                      <span className="pill source-kind">Page snapshot</span>
-                    )}{" "}
-                    {s.origin ||
-                      (s.kind === "page"
-                        ? "A wiki page kept as evidence"
-                        : "Local document or pasted text")}
-                  </p>
-                  <FilePicker
-                    className="subtle"
-                    disabled={busy || project.archived}
-                    onFiles={([file]) =>
-                      void run(async () => {
-                        const form = new FormData();
-                        form.append("file", file);
-                        await api(
-                          prefix + "/sources/" + s.source_id + "/replace",
-                          "POST",
-                          form,
-                        );
-                        setNotice(
-                          "Replacement queued. Previous source versions are preserved.",
-                        );
-                        setView("ingest");
-                      })
-                    }
-                  >
-                    Add replacement version
-                  </FilePicker>
-                  <button
-                    className="subtle"
-                    disabled={busy || project.archived}
-                    title="Ask the model again with the stored capture and the current pages. Nothing is fetched again."
-                    onClick={() =>
-                      void run(async () => {
-                        await api(
-                          prefix + "/sources/" + s.source_id + "/resynthesize",
-                          "POST",
-                          {},
-                        );
-                        setJobs(await allItems(prefix + "/jobs"));
-                        setNotice("Synthesizing this source again.");
-                        setView("ingest");
-                      })
-                    }
-                  >
-                    Synthesize again
-                  </button>
-                  {s.versions.map((v: any) => (
-                    <div className="source-version" key={v.hash}>
-                      <span>
-                        {fmtDate(v.captured_at)} ·{" "}
-                        <code>{v.hash.slice(0, 12)}</code>
-                      </span>
-                      <div className="actions">
-                        <button
-                          onClick={() =>
-                            void run(async () => {
-                              await refreshProject();
-                              await loadPage(
-                                "references/" + s.source_id + "/" + v.hash,
-                              );
-                            })
-                          }
-                        >
-                          Read extraction
-                        </button>
-                        <a
-                          className="button"
-                          href={
-                            "/api" +
-                            prefix +
-                            "/assets/" +
-                            s.source_id +
-                            "/" +
-                            v.hash
-                          }
-                        >
-                          <Download size={14} /> Original
-                        </a>
-                      </div>
+              sources
+                .filter(
+                  (s) =>
+                    !sources.some((x) => x.kind === "page") ||
+                    (s.kind === "page") === (sourceFilter === "page"),
+                )
+                .map((s) => (
+                  <article className="panel source-card" key={s.source_id}>
+                    <div>
+                      <Database size={22} />
+                      <h2>{s.title}</h2>
                     </div>
-                  ))}
-                </article>
-              ))
+                    <p className="muted">
+                      {s.kind === "page" && (
+                        <span className="pill source-kind">Page snapshot</span>
+                      )}{" "}
+                      {s.origin ||
+                        (s.kind === "page"
+                          ? "A wiki page kept as evidence"
+                          : "Local document or pasted text")}
+                    </p>
+                    <FilePicker
+                      className="subtle"
+                      disabled={busy || project.archived}
+                      onFiles={([file]) =>
+                        void run(async () => {
+                          const form = new FormData();
+                          form.append("file", file);
+                          await api(
+                            prefix + "/sources/" + s.source_id + "/replace",
+                            "POST",
+                            form,
+                          );
+                          setNotice(
+                            "Replacement queued. Previous source versions are preserved.",
+                          );
+                          setView("ingest");
+                        })
+                      }
+                    >
+                      Add replacement version
+                    </FilePicker>
+                    <button
+                      className="subtle"
+                      disabled={busy || project.archived}
+                      title="Ask the model again with the stored capture and the current pages. Nothing is fetched again."
+                      onClick={() =>
+                        void run(async () => {
+                          await api(
+                            prefix +
+                              "/sources/" +
+                              s.source_id +
+                              "/resynthesize",
+                            "POST",
+                            {},
+                          );
+                          setJobs(await allItems(prefix + "/jobs"));
+                          setNotice("Synthesizing this source again.");
+                          setView("ingest");
+                        })
+                      }
+                    >
+                      Synthesize again
+                    </button>
+                    {s.versions.map((v: any) => (
+                      <div className="source-version" key={v.hash}>
+                        <span>
+                          {fmtDate(v.captured_at)} ·{" "}
+                          <code>{v.hash.slice(0, 12)}</code>
+                        </span>
+                        <div className="actions">
+                          <button
+                            onClick={() =>
+                              void run(async () => {
+                                await refreshProject();
+                                await loadPage(
+                                  "references/" + s.source_id + "/" + v.hash,
+                                );
+                              })
+                            }
+                          >
+                            Read extraction
+                          </button>
+                          <a
+                            className="button"
+                            href={
+                              "/api" +
+                              prefix +
+                              "/assets/" +
+                              s.source_id +
+                              "/" +
+                              v.hash
+                            }
+                          >
+                            <Download size={14} /> Original
+                          </a>
+                        </div>
+                      </div>
+                    ))}
+                  </article>
+                ))
             )}
           </section>
         )}
 
+        {view === "reviews" && project && (
+          <Reviews
+            jobs={jobs}
+            proposals={(waiting?.reviews || []).filter(
+              (r) => r.project_id === project.id,
+            )}
+            readOnly={project.archived}
+            busy={busy}
+            onReview={(id) =>
+              void run(async () =>
+                setReview(await api(prefix + "/jobs/" + id + "/review")),
+              )
+            }
+            onDiscard={(id) => {
+              if (
+                !window.confirm(
+                  "Discard this proposal? Its changes are not published. You can synthesize the source again later.",
+                )
+              )
+                return;
+              void run(async () => {
+                await api(prefix + "/jobs/" + id + "/cancel", "POST");
+                setJobs(await allItems(prefix + "/jobs"));
+              });
+            }}
+            onOpenPage={openLinked}
+          />
+        )}
         {view === "health" && project && (
           <WikiHealth
             prefix={prefix}
@@ -2982,16 +3118,20 @@ function App() {
                       maxLength={100}
                     />
                   </label>
-                  <label>
-                    Capability
-                    <select
+                  <div className="field">
+                    <span className="field-label">Capability</span>
+                    <Combobox
+                      label="Capability"
+                      className="input-sized"
                       value={writable ? "write" : "read"}
-                      onChange={(e) => setWritable(e.target.value === "write")}
-                    >
-                      <option value="read">Read-only</option>
-                      <option value="write">Read and write</option>
-                    </select>
-                  </label>
+                      searchable={false}
+                      options={[
+                        { value: "read", label: "Read-only" },
+                        { value: "write", label: "Read and write" },
+                      ]}
+                      onChange={(v) => setWritable(v === "write")}
+                    />
+                  </div>
                 </div>
                 <ProjectScope
                   label="Project access"

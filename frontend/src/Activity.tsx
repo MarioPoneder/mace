@@ -136,9 +136,19 @@ export function useActivity(enabled: boolean) {
         .catch(() => {});
     };
     poll();
-    // Background tabs don't poll; coming back refreshes at once.
+    // A visible tab polls every 3 seconds. A background tab polls only when desktop
+    // notifications are on, every 20 seconds, so news can reach the owner while they
+    // are elsewhere; coming back refreshes at once.
+    let last = Date.now();
     const timer = setInterval(() => {
-      if (!document.hidden) poll();
+      const background =
+        document.hidden &&
+        stored("mace-desktop-notifications") === "on" &&
+        Date.now() - last >= 20000;
+      if (!document.hidden || background) {
+        last = Date.now();
+        poll();
+      }
     }, 3000);
     const visible = () => {
       if (!document.hidden) poll();

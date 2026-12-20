@@ -1,7 +1,14 @@
 // The address keeps the open screen, project, and page, so a reload or a shared link reopens them
 // and the browser's back and forward buttons move between them. A hash needs no server routes.
 export type RouteView =
-  "projects" | "wiki" | "ingest" | "sources" | "health" | "settings" | "vault";
+  | "projects"
+  | "wiki"
+  | "ingest"
+  | "sources"
+  | "health"
+  | "reviews"
+  | "settings"
+  | "vault";
 
 export type Route = {
   view: RouteView;
@@ -14,12 +21,14 @@ const projectViews: Record<string, RouteView> = {
   add: "ingest",
   sources: "sources",
   health: "health",
+  reviews: "reviews",
 };
 const projectPaths: Partial<Record<RouteView, string>> = {
   wiki: "wiki",
   ingest: "add",
   sources: "sources",
   health: "health",
+  reviews: "reviews",
 };
 
 export function parseRoute(hash: string): Route {
