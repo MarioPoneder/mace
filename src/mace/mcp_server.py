@@ -159,10 +159,15 @@ def build_mcp(service, oauth=None):
         include_inactive: bool = False,
         tags: list[str] | None = None,
         support: str | None = None,
+        projects: str | list[str] | None = None,
     ):
         """Search local full text, excluding draft/deprecated pages by default.
         Results must have every tag in tags (and tag). support (supported, partial, or
-        unsupported) keeps only pages with that support status."""
+        unsupported) keeps only pages with that support status.
+
+        projects searches other projects too: "all", or a list of project IDs. Only projects
+        connected with other projects take part (when project_id is not, only it is searched);
+        each result names its project_id and project_name. One page of results, no cursor."""
 
     @tool
     def get_context(
@@ -171,8 +176,13 @@ def build_mcp(service, oauth=None):
         max_tokens: int = 8000,
         seed_pages: list[str] | None = None,
         include_inactive: bool = False,
+        projects: str | list[str] | None = None,
     ):
-        """Get cited current concepts within 512–32000 byte-v1 tokens. Sources require explicit seeds."""
+        """Get cited current concepts within 512–32000 byte-v1 tokens. Sources require explicit seeds.
+
+        projects ("all" or a list of IDs) adds connected projects: the budget is split between
+        them, each passage names its project, and known conflicts between the pages returned are
+        listed with their status. Seed pages belong to project_id."""
 
     @tool
     def get_graph(project_id: str, around: str | None = None, depth: int = 1, sources: bool = False):

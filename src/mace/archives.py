@@ -134,7 +134,7 @@ def import_project(store, payload, name="Imported knowledge"):
             else data
             for path, data in wiki.items()
         }
-        p = {k: v for k, v in p.items() if k not in ("page_count", "source_count")}
+        p = {k: v for k, v in p.items() if k not in ("page_count", "source_count", "connected")}
         p.update(revision=str(uuid.uuid4()), updated_at=now())
         changes["project.json"] = dumps(p).encode()
         store._transaction(p["id"], changes, "human:owner", "Import project")

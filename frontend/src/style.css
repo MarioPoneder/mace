@@ -4146,3 +4146,20 @@ tr.diff-del td {
     display: none;
   }
 }
+
+/* Links to pages of other projects. */
+.cross-link .project-chip {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 0 6px;
+  border-radius: var(--radius-chip);
+  background: var(--inset);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  text-decoration: none;
+  vertical-align: 1px;
+}
+.cross-link.outside small {
+  color: var(--faint);
+}

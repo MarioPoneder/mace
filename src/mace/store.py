@@ -251,6 +251,10 @@ class Store:
             CREATE TABLE IF NOT EXISTS maintenance (project TEXT, name TEXT, at TEXT,
                 PRIMARY KEY(project,name));
             CREATE TABLE IF NOT EXISTS schedule (id INTEGER PRIMARY KEY CHECK (id=1), data TEXT);
+            CREATE TABLE IF NOT EXISTS participants (project TEXT PRIMARY KEY, since TEXT);
+            CREATE TABLE IF NOT EXISTS xlinks (project TEXT, source TEXT, target_project TEXT, target TEXT,
+                PRIMARY KEY(project,source,target_project,target));
+            CREATE INDEX IF NOT EXISTS xlinks_target ON xlinks(target_project,target);
         """)
         if "projects" not in {row["name"] for row in self.db.execute("PRAGMA table_info(clients)")}:
             # Connections made before project scopes keep access to every project.
@@ -319,6 +323,17 @@ class Store:
                     self.rescan(p.name)
         with self.sql() as db:
             db.execute("PRAGMA user_version=3")
+            if db.execute("SELECT 1 FROM maintenance WHERE project='*' AND name='xlinks'").fetchone() is None:
+                # Links to other projects, indexed from pages written before they were indexed.
+                db.execute("DELETE FROM xlinks")
+                for row in db.execute(
+                    "SELECT project,id,body FROM pages WHERE diagnostic IS NULL AND id NOT GLOB 'references/*'"
+                ).fetchall():
+                    db.executemany(
+                        "INSERT OR IGNORE INTO xlinks VALUES (?,?,?,?)",
+                        [(row["project"], row["id"], tp, t) for tp, t in okf.cross_links(row["body"])],
+                    )
+                db.execute("INSERT INTO maintenance VALUES ('*','xlinks',?)", (now(),))
         for p in (self.root / "projects").iterdir():
             if p.is_dir() and not p.is_symlink() and (p / "project.json").exists():
                 try:
@@ -375,7 +390,70 @@ class Store:
                     "SELECT count(DISTINCT json_extract(metadata, '$.mace.source.id')) FROM pages WHERE project=? AND id GLOB 'references/*' AND diagnostic IS NULL",
                     (project_id,),
                 ).fetchone()[0]
+                p["connected"] = (
+                    db.execute("SELECT 1 FROM participants WHERE project=?", (project_id,)).fetchone()
+                    is not None
+                )
             return p
+
+    def set_connected(self, project_id, connected):
+        """Turn "Connect with other projects" on or off. Off hides the project's connections; it keeps them."""
+        with self.lock(project_id):
+            self.project(project_id)
+            with self.sql() as db:
+                if connected:
+                    db.execute("INSERT OR IGNORE INTO participants VALUES (?,?)", (project_id, now()))
+                else:
+                    db.execute("DELETE FROM participants WHERE project=?", (project_id,))
+            return self.project(project_id)
+
+    def connected_projects(self):
+        """IDs of the projects that connect with other projects, archived ones left out."""
+        with self.sql() as db:
+            ids = [r[0] for r in db.execute("SELECT project FROM participants ORDER BY project")]
+        return [i for i in ids if (summary := self.project_summary(i)) and not summary["archived"]]
+
+    def redirect_cross_links(self, project_id, redirects):
+        """Rewrite mace:// links to moved or retired pages of `project_id`, in every project.
+
+        Call it without holding a project lock: it takes the lock of each project it rewrites.
+        """
+        if not redirects:
+            return
+        marks = ",".join("?" * len(redirects))
+        with self.sql() as db:
+            rows = db.execute(
+                f"SELECT DISTINCT project,source FROM xlinks WHERE target_project=? AND target IN ({marks})",
+                (project_id, *redirects),
+            ).fetchall()
+        by_project = {}
+        for row in rows:
+            by_project.setdefault(row["project"], []).append(row["source"])
+        for other, sources in by_project.items():
+            try:
+                with self.lock(other):
+                    pages, bases = {}, {}
+                    with self.sql() as db:
+                        found = db.execute(
+                            f"SELECT id,markdown,revision FROM pages WHERE project=? AND diagnostic IS NULL "
+                            f"AND id IN ({','.join('?' * len(sources))})",
+                            (other, *sources),
+                        ).fetchall()
+                    for row in found:
+                        try:
+                            meta, body = okf.parse(row["markdown"], row["id"] + ".md")
+                        except MaceError:
+                            continue
+                        changed = okf.redirect_cross(body, project_id, redirects)
+                        if changed != body:
+                            okf.relinked(meta, body, meta, changed)
+                            pages[row["id"]], bases[row["id"]] = okf.render(meta, changed), row["revision"]
+                    if pages:
+                        self.publish(
+                            other, pages, bases, SYSTEM, "Redirect links to pages of another project"
+                        )
+            except MaceError:
+                continue  # An archived or unavailable project keeps its links; readers show them as outside.
 
     def project_summary(self, project_id):
         """A project's ID, name and archived flag from project.json alone, or None if it is gone.
@@ -438,6 +516,7 @@ class Store:
             p = self.project(project_id)
             p.pop("page_count", None)
             p.pop("source_count", None)
+            p.pop("connected", None)
             if name is not None:
                 if not name.strip() or len(name) > 120:
                     raise MaceError("VALIDATION_ERROR", "Name must contain 1–120 characters.")
@@ -660,6 +739,7 @@ class Store:
                     continue
                 cid = rel[5:-3]
                 db.execute("DELETE FROM edges WHERE project=? AND source=?", (project_id, cid))
+                db.execute("DELETE FROM xlinks WHERE project=? AND source=?", (project_id, cid))
                 old_row = db.execute(
                     "SELECT rowid,revision,markdown FROM pages WHERE project=? AND id=?", (project_id, cid)
                 ).fetchone()
@@ -712,6 +792,15 @@ class Store:
                     db.executemany(
                         "INSERT INTO edges VALUES (?,?,?)", [(project_id, cid, target) for target in links]
                     )
+                    if not cid.startswith("references/"):
+                        try:
+                            crossing = okf.cross_links(body)
+                        except Exception:
+                            crossing = []  # Never raise after the commit point.
+                        db.executemany(
+                            "INSERT OR IGNORE INTO xlinks VALUES (?,?,?,?)",
+                            [(project_id, cid, tp, t) for tp, t in crossing],
+                        )
                 if diagnostic is None and not okf.reserved(cid + ".md"):
                     db.execute(
                         "INSERT INTO search(rowid,project,id,title,tags,body) VALUES (?,?,?,?,?,?)",
@@ -1429,6 +1518,12 @@ class Store:
         return pages, bases
 
     def move(self, project_id, concept_id, new_id, expected_revision):
+        result = self._move(project_id, concept_id, new_id, expected_revision)
+        # Links from other projects follow the page, after this project's lock is released.
+        self.redirect_cross_links(project_id, {concept_id: new_id})
+        return result
+
+    def _move(self, project_id, concept_id, new_id, expected_revision):
         with self.lock(project_id):
             old = self.read_page(project_id, concept_id)
             if old["read_only"] or okf.reserved(new_page_path(new_id)) or okf.system_area(new_id):

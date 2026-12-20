@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { formatRoute, parseRoute, type Route } from "./route";
-import Markdown from "react-markdown";
+import Markdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
   ArrowUpRight,
@@ -101,7 +101,20 @@ type Page = {
   support?: "supported" | "partial" | "unsupported";
   uncited_blocks?: number;
   uncited?: Uncited[];
+  cross_links?: CrossLink[];
 };
+// A mace:// link to a page of another project, as the server resolved it.
+type CrossLink = {
+  href: string;
+  state: "linked" | "outside" | "unknown";
+  project_id?: string;
+  project_name?: string;
+  concept_id?: string;
+  title?: string;
+};
+// Markdown links keep mace:// so that links to other projects can be resolved.
+const keepMaceLinks = (url: string) =>
+  url.startsWith("mace://") ? url : defaultUrlTransform(url);
 type View =
   | "projects"
   | "wiki"
@@ -204,11 +217,15 @@ function Reader({
   prefix,
   onOpenPage,
   highlight = [],
+  crossLinks = [],
+  onOpenCross,
 }: {
   markdown: string;
   cid: string;
   prefix: string;
   onOpenPage: (cid: string) => void;
+  crossLinks?: CrossLink[];
+  onOpenCross?: (projectId: string, cid: string) => void;
   // Lines of the rendered body whose blocks are marked as lacking evidence.
   highlight?: [number, number][];
 }) {
@@ -246,6 +263,7 @@ function Reader({
       <Markdown
         remarkPlugins={[remarkGfm]}
         skipHtml
+        urlTransform={keepMaceLinks}
         components={{
           ...blocks,
           img: ({ src, alt }) => (
@@ -260,6 +278,35 @@ function Reader({
           ),
           a: ({ href, children, ...props }) => {
             if (!href) return <span>{children}</span>;
+            if (href.startsWith("mace://")) {
+              const link = crossLinks.find((l) => l.href === href);
+              if (link?.state === "linked" && onOpenCross)
+                return (
+                  <a
+                    href={href}
+                    className="cross-link"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      onOpenCross(link.project_id!, link.concept_id!);
+                    }}
+                  >
+                    {children}
+                    <span className="project-chip">{link.project_name}</span>
+                  </a>
+                );
+              return (
+                <span className="cross-link outside">
+                  {children}{" "}
+                  <small>
+                    (
+                    {link?.state === "unknown"
+                      ? "outside this bundle"
+                      : "outside this project"}
+                    )
+                  </small>
+                </span>
+              );
+            }
             if (href.startsWith("#"))
               return (
                 <a href={href} {...props}>
@@ -583,6 +630,17 @@ function App() {
   }
   function openLinked(cid: string) {
     if (canLeave()) void run(() => loadPage(cid));
+  }
+  // A page of another project, from a mace:// link, a connection, or the workspace graph.
+  function openCross(projectId: string, cid: string) {
+    if (projectId === project?.id) return openLinked(cid);
+    const target = projects.find((p) => p.id === projectId);
+    if (!target) {
+      setNotice("That project is no longer available.");
+      return;
+    }
+    if (canLeave())
+      void run(() => openProject(target, { view: "wiki", pageId: cid }));
   }
   async function selectProject(p: Project) {
     if (canLeave()) await openProject(p);
@@ -2025,6 +2083,8 @@ function App() {
                       cid={page.concept_id}
                       prefix={prefix}
                       onOpenPage={openLinked}
+                      crossLinks={page.cross_links}
+                      onOpenCross={openCross}
                       highlight={
                         showUncited && page.uncited?.length
                           ? bodyRanges(page.markdown, page.uncited)

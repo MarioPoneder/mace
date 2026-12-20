@@ -57,6 +57,7 @@ class ProjectUpdate(StrictModel):
     name: str | None = None
     description: str | None = None
     archived: bool | None = None
+    connected: bool | None = None
 
 
 class PageWrite(StrictModel):
@@ -635,7 +636,13 @@ def create_app(
 
     @app.patch("/api/projects/{project_id}")
     def update_project(project_id: str, data: ProjectUpdate):
-        return store.update_project(project_id, **data.model_dump())
+        values = data.model_dump()
+        connected = values.pop("connected")
+        if connected is not None:
+            store.set_connected(project_id, connected)
+        if any(v is not None for v in values.values()) or connected is None:
+            return store.update_project(project_id, **values)
+        return store.project(project_id)
 
     @app.get("/api/projects/{project_id}/export")
     def export(project_id: str, full: bool = False):
@@ -683,7 +690,7 @@ def create_app(
 
     @app.get("/api/projects/{project_id}/page")
     def page(project_id: str, concept_id: str):
-        return store.read_page(project_id, concept_id)
+        return service.call("read_page", OWNER, project_id=project_id, concept_id=concept_id)
 
     @app.post("/api/projects/{project_id}/pages")
     def create_page(project_id: str, data: PageWrite):
@@ -797,7 +804,22 @@ def create_app(
         cursor: str | None = None,
         verification: str | None = None,
         support: str | None = None,
+        projects: list[str] | None = Query(None),
     ):
+        if projects:
+            return service.workspace.search(
+                OWNER,
+                project_id,
+                query,
+                "all" if projects == ["all"] else projects,
+                limit,
+                cursor,
+                type=type,
+                tag=tag,
+                tags=tags,
+                verification=verification,
+                support=support,
+            )
         return store.search(
             project_id,
             query,

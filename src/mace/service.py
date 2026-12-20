@@ -4,6 +4,7 @@ from . import okf
 from .auth import authorize
 from .errors import MaceError
 from .vault import Vault
+from .workspace import Workspace
 
 
 def url_title(url):
@@ -20,6 +21,7 @@ class Service:
     def __init__(self, store, jobs, origin="http://127.0.0.1:7820"):
         self.store, self.jobs = store, jobs
         self.vault = Vault(store, origin)
+        self.workspace = Workspace(store, jobs)
 
     def call(self, name, principal, **args):
         writes = {
@@ -40,6 +42,19 @@ class Service:
             return self.vault.request_import(principal, **args)
         if name == "list_projects":
             return self.store.projects(**args, only=principal.projects)
+        if name in ("search", "get_context"):
+            projects = args.pop("projects", None)
+            if projects is not None:
+                # Across projects: no project lock is held while other projects are read.
+                if name == "search":
+                    return self.workspace.search(principal, **{**args, "projects": projects})
+                return self.workspace.context(principal, **{**args, "projects": projects})
+        if name == "read_page":
+            with self.store.lock(args["project_id"]):
+                self.store.project(args["project_id"])
+                page = self.store.read_page(**args)
+            page["cross_links"] = self.workspace.resolve_links(principal, args["project_id"], page["body"])
+            return page
         methods = {
             "get_project": self.store.project,
             "list_pages": self.store.pages,
