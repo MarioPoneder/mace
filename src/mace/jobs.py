@@ -97,6 +97,12 @@ def _using(model):
             model_override.reset(token)
 
 
+# A footnote label is a source ID: one line, no brackets. A class that only excludes "]" scans
+# from each "[^" of the model output to the end of the text, which takes quadratic time.
+CITATION = re.compile(r"\[\^([^\]\[\n]+)\]")
+DEFINITION = re.compile(r"^\[\^([^\]\[\n]+)\]:", re.M)
+
+
 def _touched(job):
     """The pages a job's proposal writes and the pages it retires, or None before there is one."""
     proposal = job.get("proposal")
@@ -1591,8 +1597,8 @@ class Jobs:
                 raise MaceError(
                     "VALIDATION_ERROR", "Every machine-authored page must cite supplied evidence."
                 )
-            labels = set(re.findall(r"\[\^([^\]]+)\]", item["body"]))
-            definitions = set(re.findall(r"^\[\^([^\]]+)\]:", item["body"], re.M))
+            labels = set(CITATION.findall(item["body"]))
+            definitions = set(DEFINITION.findall(item["body"]))
             if not labels or labels != definitions or labels != set(item["source_ids"]):
                 raise MaceError(
                     "VALIDATION_ERROR", "Citation labels, definitions, and supplied source IDs must agree."

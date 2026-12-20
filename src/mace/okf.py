@@ -10,7 +10,8 @@ import yaml
 from .errors import MaceError
 
 MAX_PAGE_BYTES = 2 * 1024 * 1024
-LINK = re.compile(r"(?<!!)\[[^\]]*\]\(([^\s)]+)(?:\s+[^)]*)?\)")
+# The destination and the optional title of an inline link, from the "](" after its text.
+DESTINATION = re.compile(r"\]\(([^\s)]+)(?:\s+[^)]*)?\)")
 
 
 # Folders only MACE writes: captured source versions and their assets.
@@ -131,8 +132,42 @@ def target_id(path: str, href: str):
     return target[:-3] if target.endswith(".md") and not target.startswith("../") else None
 
 
+def inline_links(body):
+    """Yield (start, end, href) for each inline link ``[text](href "title")``. Images are skipped.
+
+    One pass over the text. A single pattern for the whole link scans from each "[" to the end
+    of the text when no "]" or ")" follows: quadratic time for text such as "[a](" repeated,
+    and the indexer runs after the commit point.
+    """
+    limit = body.rfind(")") + 1  # Nothing after the last ")" can complete a link.
+    position = floor = 0
+    while True:
+        pivot = body.find("](", position, limit)
+        if pivot < 0:
+            return
+        # The text of a link holds no "]": it starts after the "]" before this one.
+        start = body.find("[", max(floor, body.rfind("]", floor, pivot) + 1), pivot)
+        while start > 0 and body[start - 1] == "!":
+            start = body.find("[", start + 1, pivot)
+        match = DESTINATION.match(body, pivot, limit) if start >= 0 else None
+        if match:
+            yield start, match.end(), match.group(1)
+            position = floor = match.end()
+        else:
+            position = pivot + 2
+
+
+def rewrite_links(body, replace):
+    """Return the body with each inline link replaced by ``replace(link, href)``."""
+    parts, position = [], 0
+    for start, end, href in inline_links(body):
+        parts += [body[position:start], replace(body[start:end], href)]
+        position = end
+    return "".join(parts) + body[position:]
+
+
 def links(path, body, meta):
-    hrefs = LINK.findall(body) + [s["resource"] for s in meta.get("sources", [])]
+    hrefs = [href for _, _, href in inline_links(body)] + [s["resource"] for s in meta.get("sources", [])]
     return sorted({t for href in hrefs if (t := target_id(path, href)) is not None})
 
 
@@ -249,15 +284,14 @@ def redirect(concept_id, body, redirects):
     if not redirects:
         return body
 
-    def replace(match):
-        href = match.group(1)
+    def replace(link, href):
         target = target_id(concept_id + ".md", href)
         if target not in redirects:
-            return match.group(0)
+            return link
         suffix = "#" + href.split("#", 1)[1] if "#" in href else ""
-        return match.group(0).replace(href, "/" + redirects[target] + ".md" + suffix)
+        return link.replace(href, "/" + redirects[target] + ".md" + suffix)
 
-    return LINK.sub(replace, body)
+    return rewrite_links(body, replace)
 
 
 MAX_TAGS, MAX_TAG_LENGTH = 64, 64
