@@ -5,7 +5,7 @@ import json
 import pytest
 from engine_fakes import Recorder, ingest, job_state, project
 
-from mace.provider import IMPROVE_INSTRUCTIONS
+from mace.provider import IMPROVE_INSTRUCTIONS, IMPROVE_PART_NOTE, improve_instructions
 from mace.store import snapshot_source_id
 
 
@@ -103,7 +103,8 @@ async def test_folders_and_an_estimate_per_folder_without_a_model_call(paired):
 async def test_a_folder_too_large_is_split_by_subfolder_and_a_page_group_too_large_left_out(paired):
     client, app = paired
     credentials = app.state.credentials
-    credentials.save_settings(provider="local", model="small", input_budget=200_000)
+    # The output budget is ample here: only the input budget splits.
+    credentials.save_settings(provider="local", model="small", input_budget=200_000, output_budget=100_000)
     app.state.jobs.provider = Improver(credentials=credentials)
     pid = project(client)
     write(client, pid, "concepts/a/small", "Small.")
@@ -117,11 +118,12 @@ async def test_a_folder_too_large_is_split_by_subfolder_and_a_page_group_too_lar
     estimate = client.post(f"/api/projects/{pid}/improve", json={"scope": "all"}).json()
     groups = [(f["folder"], f["include_subfolders"], f["pages"]) for f in estimate["folders"]]
     assert groups == [("concepts/a", False, 1), ("concepts/a/sub", True, 2)]
-    assert estimate["too_large"] == ["concepts/huge"]
+    # A single page too large for the input budget is left out by its concept ID.
+    assert estimate["too_large"] == ["concepts/huge/page"]
     assert all(f["input_bytes"] <= estimate["input_budget"] for f in estimate["folders"])
 
     batch = client.post(f"/api/projects/{pid}/improve", json={"scope": "all", "confirm": True}).json()
-    assert batch["skipped"] == ["concepts/huge"] and len(batch["job_ids"]) == 2
+    assert batch["skipped"] == ["concepts/huge/page"] and len(batch["job_ids"]) == 2
     titles = [job_state(client, pid, j)["title"] for j in batch["job_ids"]]
     assert titles == ["Improve concepts/a", "Improve concepts/a/sub"]
 
@@ -228,3 +230,128 @@ def test_long_source_texts_are_shortened_to_fit():
     shortened = _fit_texts(items, 8_000)
     assert shortened == ["big", "bigger"] and items[0]["text"] == "short"
     assert sum(token_count(i) for i in items) <= 8_000 and items[1]["truncated"]
+
+
+def flat_folder(client, pid, count, body="Fact."):
+    ids = [f"concepts/flat/p{n:02d}" for n in range(1, count + 1)]
+    # Written out of order: parts follow concept-ID order, not the order pages were written in.
+    for cid in reversed(ids):
+        write(client, pid, cid, body)
+    return ids
+
+
+async def test_a_flat_folder_over_the_page_cap_is_improved_in_ordered_parts(paired, monkeypatch):
+    client, app = paired
+    app.state.jobs.provider = Improver()
+    monkeypatch.setattr("mace.jobs.IMPROVE_MAX_PAGES", 2)
+    pid = project(client)
+    ids = flat_folder(client, pid, 5)
+    write(client, pid, "concepts/other/one", "One.")
+
+    estimate = client.post(f"/api/projects/{pid}/improve", json={"scope": "all"}).json()
+    parts = [f for f in estimate["folders"] if f["folder"] == "concepts/flat"]
+    assert [f["pages_ids"] for f in parts] == [ids[0:2], ids[2:4], ids[4:5]]
+    assert [(f["part"], f["parts"]) for f in parts] == [(1, 3), (2, 3), (3, 3)]
+    assert all(f["include_subfolders"] is False and f["model_calls"] == 1 for f in parts)
+    assert [f["pages"] for f in parts] == [2, 2, 1]
+    [other] = [f for f in estimate["folders"] if f["folder"] == "concepts/other"]
+    assert other["pages_ids"] is None and other["part"] is None and other["parts"] is None
+    assert estimate["model_calls"] == 4 and estimate["too_large"] == []
+    assert "in parts" in estimate["note"]
+
+
+async def test_the_output_budget_splits_a_folder_and_one_oversize_page_is_left_out(paired, monkeypatch):
+    client, app = paired
+    app.state.jobs.provider = Improver()
+    pid = project(client)
+    ids = flat_folder(client, pid, 4, "Fact. " + "x" * 3000)
+    whole = client.post(f"/api/projects/{pid}/improve", json={"scope": "all"}).json()
+    [item] = whole["folders"]
+    assert item["pages_ids"] is None and item["pages"] == 4
+
+    # Room for the output of about two of these pages: the folder is improved in two parts.
+    monkeypatch.setattr("mace.jobs.FALLBACK_OUTPUT_BUDGET", 2 * 2 * 3300)
+    split = client.post(f"/api/projects/{pid}/improve", json={"scope": "all"}).json()
+    assert [f["pages_ids"] for f in split["folders"]] == [ids[0:2], ids[2:4]]
+    assert [f["part"] for f in split["folders"]] == [1, 2]
+
+    # A page that alone does not fit the input budget is left out by its ID; the rest still run.
+    write(client, pid, "concepts/flat/p99", "Huge. " + "z" * 60_000)
+    monkeypatch.setattr("mace.jobs.FALLBACK_INPUT_BUDGET", 50_000)
+    big = client.post(f"/api/projects/{pid}/improve", json={"scope": "all"}).json()
+    assert big["too_large"] == ["concepts/flat/p99"]
+    assert [p for f in big["folders"] for p in f["pages_ids"]] == ids
+
+
+async def test_a_confirmed_run_queues_one_job_per_part_and_a_part_sees_only_its_pages(paired, monkeypatch):
+    client, app = paired
+    provider = app.state.jobs.provider = Improver()
+    monkeypatch.setattr("mace.jobs.IMPROVE_MAX_PAGES", 2)
+    pid = project(client)
+    ids = flat_folder(client, pid, 3)
+
+    batch = client.post(f"/api/projects/{pid}/improve", json={"scope": "all", "confirm": True}).json()
+    assert len(batch["job_ids"]) == 2
+    jobs = [job_state(client, pid, j) for j in batch["job_ids"]]
+    assert [j["title"] for j in jobs] == [
+        "Improve concepts/flat (part 1 of 2)",
+        "Improve concepts/flat (part 2 of 2)",
+    ]
+    assert [j["concept_ids"] for j in jobs] == [ids[0:2], ids[2:3]]
+    assert [(j["part"], j["parts"]) for j in jobs] == [(1, 2), (2, 2)]
+    # Confirming again while they wait queues no part twice, and keeps the parts apart.
+    again = client.post(f"/api/projects/{pid}/improve", json={"scope": "all", "confirm": True}).json()
+    assert again["job_ids"] == batch["job_ids"]
+
+    # The first part may not retire a page of the second part, even into a page it writes.
+    first = ids[0]
+    snap = snapshot_source_id(first)
+
+    async def structured(content, instructions, schema):
+        provider.inputs.append((json.loads(content), instructions))
+        return {
+            "pages": [
+                {
+                    "concept_id": first,
+                    "title": "P01",
+                    "type": "Concept",
+                    "description": "The first page.",
+                    "tags": [],
+                    "body": f"# P01\n\nFact.[^{snap}]\n\n[^{snap}]: Earlier text of the page.",
+                    "source_ids": [snap],
+                }
+            ],
+            "retired": [{"concept_id": ids[2], "merged_into": first, "reason": "Duplicate."}],
+            "warnings": [],
+            "needs_review": False,
+        }, {}
+
+    provider.structured = structured
+    await app.state.jobs.run(pid, batch["job_ids"][0])
+    [(payload, instructions)] = provider.inputs
+    assert [p["concept_id"] for p in payload["existing_pages"]] == ids[0:2]
+    assert {e["id"] for e in payload["evidence"]} == {snapshot_source_id(c) for c in ids[0:2]}
+    # The map still lists every page, so the part links to the others instead of duplicating them.
+    assert {i["concept_id"] for i in payload["wiki_map"]} >= set(ids)
+    assert instructions == improve_instructions(True) and IMPROVE_PART_NOTE in instructions
+    failed = job_state(client, pid, batch["job_ids"][0])
+    assert failed["state"] == "failed", failed
+    assert "may retire only pages it was given" in failed["error"]["message"]
+    assert client.get(f"/api/projects/{pid}/page", params={"concept_id": ids[2]}).status_code == 200
+    # Synthesizing the part again keeps it a part, with the same pages.
+    again = app.state.jobs.resynthesize_job(pid, batch["job_ids"][0], "human:owner")
+    assert again["concept_ids"] == ids[0:2] and again["title"] == "Improve concepts/flat (part 1 of 2)"
+
+
+async def test_a_part_whose_pages_are_gone_finishes_without_a_model_call(paired, monkeypatch):
+    client, app = paired
+    provider = app.state.jobs.provider = Improver()
+    pid = project(client)
+    job = app.state.jobs.enqueue_improve(
+        pid, "human:owner", "concepts/flat", False, concept_ids=["concepts/flat/gone"], part=2, parts=3
+    )
+    assert job["title"] == "Improve concepts/flat (part 2 of 3)"
+    await app.state.jobs.run(pid, job["id"])
+    done = job_state(client, pid, job["id"])
+    assert done["state"] == "completed" and provider.inputs == []
+    assert done["warnings"] == ["concepts/flat (part 2 of 3) has no pages to improve."]
