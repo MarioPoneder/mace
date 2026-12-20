@@ -96,7 +96,7 @@ def test_unencodable_file_on_disk_gets_a_diagnostic_and_cannot_stop_startup(tmp_
     (root / "projects" / project / "wiki/concepts/external.md").write_bytes(poison)
     diagnostics = store.rescan(project)["items"]
     assert {d["id"] for d in diagnostics} == {"references/s/h", "concepts/external"}
-    assert store.project(project)["page_count"] == 3  # index, log, and the valid page
+    assert store.project(project)["page_count"] == 1  # the valid page; the index and log are not counted
     assert not list((root / "projects" / project / "journal").glob("*.json"))
     store.close()
     reopened = Store(root)
