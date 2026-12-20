@@ -35,6 +35,7 @@ from .util import (
 )
 
 LOG_ENTRIES = 1000
+MAX_QUERY = 32000  # Characters. The largest context budget, which the query must fit in.
 LOG_TRIMMED = "## Older entries\n\n- Earlier entries were removed to keep this log bounded.\n"
 # Changes MACE makes on its own, such as tag normalization. Never the owner's writing.
 SYSTEM = "mace:system"
@@ -126,6 +127,35 @@ def trim_log(entries):
 def check_verification_filter(verification):
     if verification is not None and verification not in okf.VERIFICATION_STATES:
         raise MaceError("VALIDATION_ERROR", "verification must be verified, stale, or unverified.")
+
+
+def query_words(query):
+    """The words that a search uses: the first 30 different ones, in lower case.
+
+    A repeated word adds nothing to the result, and the full-text index pays for each one.
+    """
+    return list(dict.fromkeys(word.lower() for word in re.findall(r"\w+", query, re.UNICODE)))[:30]
+
+
+def excerpt(body, words):
+    """About 40 words of a page around the first query word, in one pass over the text.
+
+    The snippet function of FTS5 takes time that grows with the square of the matches in a
+    page: two seconds for one page in which the words of the query occur 21,600 times.
+    """
+    folded = body.lower()
+    start = min((at for at in (folded.find(word) for word in words) if at >= 0), default=0)
+    for _ in range(80):  # The match can begin inside a word. Go back to the start of that word.
+        if not start or body[start - 1].isspace():
+            break
+        start -= 1
+    lead = body[max(0, start - 200) : start].split()
+    tail = body[start : start + 2000].split()
+    before = lead[-5:]
+    after = tail[: 40 - len(before)]
+    begins = start > 200 or len(lead) > len(before)
+    ends = len(tail) > len(after) or start + 2000 < len(body)
+    return (chr(0x2026) if begins else "") + " ".join(before + after) + (chr(0x2026) if ends else "")
 
 
 class Store:
@@ -1316,13 +1346,16 @@ class Store:
         include_sources=True,
         tags=None,
         verification=None,
+        excerpts=True,
     ):
         wanted = filter_tags(tag, tags)
         check_verification_filter(verification)
+        if len(query) > MAX_QUERY:
+            raise MaceError("LIMIT_EXCEEDED", f"A search query holds at most {MAX_QUERY:,} characters.")
         with self.lock(project_id):
             self.project(project_id)
             paginate([], cursor, limit)
-            words = re.findall(r"\w+", query, re.UNICODE)[:30]
+            words = query_words(query)
             if not words:
                 return {"project_id": project_id, "items": [], "next_cursor": None}
             expr = " OR ".join('"' + w + '"' for w in words)
@@ -1360,11 +1393,12 @@ class Store:
             items = []
             with self.sql() as db:
                 for row in rows[:limit]:
-                    excerpt = db.execute(
-                        "SELECT snippet(search,4,'','','…',40) FROM search WHERE rowid=? AND search MATCH ?",
-                        (row["search_rowid"], expr),
-                    ).fetchone()[0]
-                    items.append({**self._summary(row), "excerpt": excerpt, "rank": row["rank"]})
+                    body = ""
+                    if excerpts:
+                        body = db.execute(
+                            "SELECT body FROM pages WHERE rowid=?", (row["search_rowid"],)
+                        ).fetchone()[0]
+                    items.append({**self._summary(row), "excerpt": excerpt(body, words), "rank": row["rank"]})
             return {
                 "project_id": project_id,
                 "items": items,
@@ -1384,10 +1418,19 @@ class Store:
                 "token_count": 0,
                 "truncated": False,
             }
+            if token_count(result) > max_tokens:
+                # The result repeats the query, and it is serialised again for each passage.
+                # Refuse a query that cannot fit before the search and the page reads.
+                raise MaceError("LIMIT_EXCEEDED", "Query and context envelope exceed the token budget.")
             if len(seed_pages or []) > 200:
                 raise MaceError("LIMIT_EXCEEDED", "Provide at most 200 seed pages.")
             search_result = self.search(
-                project_id, query, 200, include_inactive=include_inactive, include_sources=False
+                project_id,
+                query,
+                200,
+                include_inactive=include_inactive,
+                include_sources=False,
+                excerpts=False,
             )
             result["truncated"] = search_result["next_cursor"] is not None
             ids = list(dict.fromkeys((seed_pages or []) + [i["concept_id"] for i in search_result["items"]]))
@@ -1400,6 +1443,14 @@ class Store:
                     )
                     if not row["id"].startswith("references/") and not okf.reserved(row["id"] + ".md")
                 }
+            # Sections are ranked with the words that the search used: the first 30 different
+            # ones. Every word of a long query, counted in every section, held the lock for minutes.
+            words = query_words(query)
+
+            def relevance(section):
+                text = section.lower()
+                return -sum(text.count(word) for word in words)
+
             for cid in ids:
                 if cid in visited:
                     continue
@@ -1423,8 +1474,7 @@ class Store:
                     notes = "\n".join(
                         line for line in page["body"].splitlines() if re.match(r"^\[\^[^]]+\]:", line)
                     )
-                    words = query.lower().split()
-                    sections.sort(key=lambda s: -sum(s.lower().count(w) for w in words))
+                    sections.sort(key=relevance)
                     for section in sections:
                         passage = {**passage, "markdown": section + "\n\n" + notes}
                         result["passages"].append(passage)
