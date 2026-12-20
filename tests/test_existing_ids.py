@@ -19,7 +19,7 @@ from mace.jobs import Jobs
 from mace.service import Service
 from mace.store import Store
 
-WRITER = Principal("abc123", "agent:abc123", True)
+WRITER = Principal("abc123", "agent:abc123", True, direct_publish=True)
 READER = Principal("def456", "agent:def456", False)
 PAGE = "---\ntype: Concept\ntitle: {title}\nsources:\n  - resource: https://example.com/x\n---\n\n{body}\n"
 BODY = "The staging checklist. See [ok](/concepts/ok.md)."

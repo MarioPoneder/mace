@@ -338,5 +338,41 @@ OUTPUT = {
     "request_vault_import": VAULT_REQUEST,
     "collect_vault_response": obj(["status"], status=STR, payload=obj()),
 }
-# A page write answers with the page as read_page gives it.
-OUTPUT["create_page"] = OUTPUT["update_page"] = OUTPUT["read_page"]
+# An agent's page change waits for the owner's review: the job, with a summary instead of page text.
+PROPOSAL = {
+    **JOB,
+    "required": [*JOB["required"], "job_id"],
+    "properties": {
+        **JOB["properties"],
+        "job_id": STR,
+        "summary": obj(
+            ["pages"],
+            pages=arr(STR),
+            retired=ANY,
+            decided=INT,
+            units=INT,
+        ),
+        "agent_change": obj(
+            ["action", "concept_id"],
+            action={"type": "string", "enum": ["create", "update", "move", "delete"]},
+            concept_id=STR,
+            new_concept_id=STR,
+            reason=STR,
+        ),
+    },
+}
+PUBLISHED = {
+    **OUTPUT["read_page"],
+    "properties": {
+        **OUTPUT["read_page"]["properties"],
+        "state": {"const": "published", "description": "Published directly; the owner allowed it."},
+    },
+}
+# A page write is a proposal (state needs_review), or the page as read_page gives it when the
+# connection may publish directly or the owner writes.
+OUTPUT["create_page"] = OUTPUT["update_page"] = {"type": "object", "anyOf": [PROPOSAL, PUBLISHED]}
+OUTPUT["propose_page_move"] = OUTPUT["propose_page_delete"] = PROPOSAL
+OUTPUT["get_job"] = OUTPUT["suggest_merges"] = OUTPUT["cancel_job"] = {
+    **JOB,
+    "properties": {**JOB["properties"], "job_id": STR, "summary": PROPOSAL["properties"]["summary"]},
+}

@@ -43,8 +43,11 @@ WRITE_TOOLS = {
     "cancel_job",
     "create_page",
     "update_page",
-    "request_vault_import",
+    "propose_page_move",
+    "propose_page_delete",
 }
+# Vault tools need the vault capability (OAuth mace:vault), which no connection has by default.
+VAULT_TOOLS = {"request_vault_access", "request_vault_import", "collect_vault_response"}
 
 
 class Agent:
@@ -114,7 +117,7 @@ async def world(paired, topic):  # noqa: F811
 def test_tools_carry_annotations_descriptions_and_schemas(client):
     agent = Agent(client)
     tools = {t["name"]: t for t in agent.rpc("tools/list")["result"]["tools"]}
-    assert set(tools) >= READ_TOOLS | WRITE_TOOLS
+    assert set(tools) >= READ_TOOLS | WRITE_TOOLS | VAULT_TOOLS
     assert "reorganise_project" not in tools
     # Paid model runs on demand stay with the owner.
     assert not {"find_evidence", "reorganise", "improve"} & set(tools)
@@ -132,6 +135,8 @@ def test_tools_carry_annotations_descriptions_and_schemas(client):
             assert "mace:read" in tool["description"], name
         if name in WRITE_TOOLS:
             assert "mace:write" in tool["description"], name
+        if name in VAULT_TOOLS:
+            assert "mace:vault" in tool["description"], name
     assert "untrusted" in tools["read_page"]["description"]
     assert "poll get_job" in tools["ingest_text"]["description"]
     for name in ("ingest_url", "ingest_text", "create_page"):
@@ -244,9 +249,18 @@ def test_a_read_only_connection_is_refused_every_write(client):
             "markdown": "x",
             "expected_revision": "r",
         },
+        "propose_page_move": {
+            "project_id": project,
+            "concept_id": "concepts/x",
+            "new_concept_id": "concepts/y",
+            "reason": "r",
+        },
+        "propose_page_delete": {"project_id": project, "concept_id": "concepts/x", "reason": "r"},
+        "request_vault_access": {"purpose": "p", "fields": ["a"]},
         "request_vault_import": {"purpose": "p", "filename": "a.pdf", "data_base64": "AA==", "fields": {}},
+        "collect_vault_response": {"request_id": "x"},
     }
-    assert set(arguments) == WRITE_TOOLS
+    assert set(arguments) == WRITE_TOOLS | VAULT_TOOLS
     for name, args in arguments.items():
         assert agent.error(name, **args)["code"] == "FORBIDDEN", name
     assert client.app.state.store.project(project)["page_count"] == 0
@@ -343,3 +357,47 @@ def test_owner_and_agents_share_the_service_contract(client):
     service = client.app.state.service
     with pytest.raises(Exception, match="Unknown application operation"):
         service.call("reorganise_project", OWNER, project_id=project)
+
+
+def test_agent_page_changes_match_their_output_schemas(client):
+    project = client.post("/api/projects", json={"name": "Proposals"}).json()["id"]
+    agent = Agent(client, writable=True)
+    schemas = {t["name"]: t["outputSchema"] for t in agent.rpc("tools/list")["result"]["tools"]}
+
+    def valid(name, result):
+        errors = sorted(Draft202012Validator(schemas[name]).iter_errors(result), key=str)
+        assert not errors, (name, [e.message for e in errors])
+        return result
+
+    cited = "---\ntype: Concept\ntitle: X\nsources:\n- resource: https://example.com/x\n---\n\n# X\n\nY.\n"
+    proposal = valid(
+        "create_page", agent.ok("create_page", project_id=project, concept_id="concepts/x", markdown=cited)
+    )
+    assert proposal["state"] == "needs_review" and proposal["summary"]["pages"] == ["concepts/x"]
+    valid("get_job", agent.ok("get_job", project_id=project, job_id=proposal["job_id"]))
+    [pending] = valid("list_reviews", agent.ok("list_reviews", project_id=project))["items"]
+    assert pending["job_id"] == proposal["job_id"] and pending["job_kind"] == "agent_edit"
+    client.post(
+        f"/api/projects/{project}/pages", json={"concept_id": "concepts/old", "markdown": page("Old", "Text")}
+    )
+    moved = agent.ok(
+        "propose_page_move",
+        project_id=project,
+        concept_id="concepts/old",
+        new_concept_id="concepts/new",
+        reason="r",
+    )
+    valid("propose_page_move", moved)
+    # A connection that may publish directly gets the page back.
+    direct = client.post(
+        "/api/clients", json={"label": "Direct", "capabilities": ["pages"], "direct_publish": True}
+    ).json()
+    agent.token = direct["token"]
+    published = valid(
+        "create_page",
+        agent.ok(
+            "create_page", project_id=project, concept_id="concepts/z", markdown=cited.replace("X", "Z")
+        ),
+    )
+    assert published["state"] == "published" and published["concept_id"] == "concepts/z"
+    valid("suggest_merges", agent.ok("suggest_merges", project_id=project))

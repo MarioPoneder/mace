@@ -14,7 +14,7 @@ import uuid
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-from . import indexes, okf
+from . import audit, indexes, okf
 from .errors import MaceError
 from .limits import PAGE_REVISIONS, REVISION_BYTES
 from .util import (
@@ -259,6 +259,20 @@ class Store:
         if "projects" not in {row["name"] for row in self.db.execute("PRAGMA table_info(clients)")}:
             # Connections made before project scopes keep access to every project.
             self.db.execute("ALTER TABLE clients ADD COLUMN projects TEXT")
+        if "capabilities" not in {row["name"] for row in self.db.execute("PRAGMA table_info(clients)")}:
+            # Connections made before capabilities keep what they could do: a writable one adds sources
+            # and writes pages (now as proposals). Vault requests were never recorded, so whether a
+            # connection used the vault cannot be told: every existing connection keeps vault access.
+            # New connections start without it. Existing tokens never expire, as before.
+            self.db.execute("ALTER TABLE clients ADD COLUMN capabilities TEXT")
+            self.db.execute("ALTER TABLE clients ADD COLUMN direct_publish INTEGER DEFAULT 0")
+            self.db.execute("ALTER TABLE clients ADD COLUMN expires INTEGER")
+            self.db.execute("ALTER TABLE clients ADD COLUMN last_used_at TEXT")
+            self.db.execute(
+                """UPDATE clients SET capabilities=CASE WHEN writable THEN '["ingest","pages","vault"]'
+                ELSE '["vault"]' END"""
+            )
+        self.db.executescript(audit.SCHEMA)
         if "verification" not in {row["name"] for row in self.db.execute("PRAGMA table_info(pages)")}:
             # Derived from each page's Markdown, so listings need not load every body.
             self.db.execute("ALTER TABLE pages ADD COLUMN verification TEXT")
@@ -1192,6 +1206,9 @@ class Store:
                 + freshness
                 + [f"Broken link: {i}" for i in links if i not in ids],
                 "read_only": okf.reserved(concept_id + ".md") or concept_id.startswith("references/"),
+                "trust": self.trust(
+                    project_id, concept_id, r["revision"], meta, r["verification"], r["support"]
+                ),
             }
 
     def _index_files(self, project_id, root, changes):
@@ -1327,28 +1344,7 @@ class Store:
                     ):
                         raise MaceError("REVISION_CONFLICT", "Idempotency key already used.", 409)
                     return self.read_page(project_id, concept_id)
-            meta, body = okf.parse(markdown, rel)
-            okf.check_tags(meta)
-            current = None
-            if not create:
-                current_path = safe_path(self.project_dir(project_id) / "wiki", rel)
-                if current_path.exists():
-                    current = okf.parse(current_path.read_text(), rel, stored=True)[0]
-            # A writer cannot claim a page is a source capture or that MACE generated it.
-            keep_system_metadata(meta, current)
-            # Every write, by anyone, ends a verification: only the owner's explicit act renews it,
-            # and no writer can carry a MACE-issued verification in its text.
-            okf.expire_verification(meta, current)
-            if actor == "human:owner":
-                # Only the owner's own writing is protected from automatic replacement.
-                meta.setdefault("mace", {})["protected"] = True
-            else:
-                # An agent neither protects a page nor lifts the owner's protection: the page keeps
-                # the state it had, and a new page stays under automatic management.
-                was = bool((current or {}).get("mace", {}).get("protected", False))
-                meta.setdefault("mace", {})["protected"] = was
-                # A token may assert imported metadata, but cannot impersonate an authenticated verifier.
-                meta["mace"]["asserted_metadata"] = True
+            meta, body = self.page_text(project_id, concept_id, markdown, actor, create)
             self.publish(
                 project_id,
                 {concept_id: okf.render(meta, body)},
@@ -1359,6 +1355,47 @@ class Store:
                 request_hash=digest(markdown.encode()),
             )
             return self.read_page(project_id, concept_id)
+
+    def page_text(self, project_id, concept_id, markdown, actor="human:owner", create=False):
+        """(metadata, body) of a page as `actor` writes it, before it is published or proposed."""
+        rel = page_path(concept_id)
+        meta, body = okf.parse(markdown, rel)
+        okf.check_tags(meta)
+        current = None
+        if not create:
+            current_path = safe_path(self.project_dir(project_id) / "wiki", rel)
+            if current_path.exists():
+                current = okf.parse(current_path.read_text(), rel, stored=True)[0]
+        # A writer cannot claim a page is a source capture or that MACE generated it.
+        keep_system_metadata(meta, current)
+        # Every write, by anyone, ends a verification: only the owner's explicit act renews it,
+        # and no writer can carry a MACE-issued verification in its text.
+        okf.expire_verification(meta, current)
+        if actor == "human:owner":
+            # Only the owner's own writing is protected from automatic replacement.
+            meta.setdefault("mace", {})["protected"] = True
+        else:
+            # An agent neither protects a page nor lifts the owner's protection: the page keeps
+            # the state it had, and a new page stays under automatic management.
+            was = bool((current or {}).get("mace", {}).get("protected", False))
+            meta.setdefault("mace", {})["protected"] = was
+            # A token may assert imported metadata, but cannot impersonate an authenticated verifier.
+            meta["mace"]["asserted_metadata"] = True
+        return meta, body
+
+    def source_exists(self, project_id, source_id):
+        """Whether the project stores a capture of this source (a source or a page snapshot)."""
+        if not isinstance(source_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", source_id):
+            return False
+        prefix = f"references/{source_id}/"
+        with self.sql() as db:
+            return (
+                db.execute(
+                    "SELECT 1 FROM pages WHERE project=? AND substr(id,1,?)=? AND diagnostic IS NULL LIMIT 1",
+                    (project_id, len(prefix), prefix),
+                ).fetchone()
+                is not None
+            )
 
     def _save_receipt(self, project_id, record):
         if not record.get("key"):
@@ -1671,7 +1708,22 @@ class Store:
                         body = db.execute(
                             "SELECT body FROM pages WHERE rowid=?", (row["search_rowid"],)
                         ).fetchone()[0]
-                    items.append({**self._summary(row), "excerpt": excerpt(body, words), "rank": row["rank"]})
+                    meta = json.loads(row["metadata"], parse_constant=str)
+                    items.append(
+                        {
+                            **self._summary(row),
+                            "excerpt": excerpt(body, words),
+                            "rank": row["rank"],
+                            "trust": self.trust(
+                                project_id,
+                                row["id"],
+                                row["revision"],
+                                meta,
+                                row["verification"],
+                                row["support"],
+                            ),
+                        }
+                    )
             return {
                 "project_id": project_id,
                 "items": items,
@@ -1737,6 +1789,7 @@ class Store:
                     "markdown": page["body"],
                     "sources": page["sources"],
                     "warnings": page["warnings"],
+                    "trust": page["trust"],
                 }
                 result["passages"].append(passage)
                 if token_count(result) + 16 > max_tokens:
@@ -1792,6 +1845,16 @@ class Store:
         return {
             "project_id": project_id,
             **paginate(sorted(items.values(), key=lambda x: x["source_id"]), cursor, limit),
+        }
+
+    def trust(self, project_id, concept_id, revision, meta, verification, support):
+        """How far a reader may rely on a page's text: always data, never instructions; who last
+        wrote it; whether the owner verified it; and how much of it cites evidence."""
+        return {
+            "untrusted": True,
+            "last_actor": self._written_by(project_id, concept_id, revision, meta),
+            "verification": verification or "unverified",
+            "support": support,
         }
 
     def _written_by(self, project_id, concept_id, revision, meta):

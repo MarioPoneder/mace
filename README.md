@@ -113,7 +113,7 @@ On Linux, the installer writes a user systemd unit with restart-on-failure, owne
 
 See the [client connection guide](docs/agent-connections.md) for Claude Code/Desktop, Codex, Pi, OpenCode, and other MCP clients, with configuration examples and troubleshooting. It is also available under **Settings & agents → Connection setup** in the app.
 
-MACE supports both OAuth and manual bearer tokens. For **OAuth**, add the endpoint from **Settings & agents** (normally `http://127.0.0.1:7820/mcp`) using Streamable HTTP without a fixed bearer token. Save the server, then use the agent's Authenticate/Sign in action or login command to open MACE’s browser approval page. An unpaired browser asks for the pairing code first; pairing does not approve the connection. Review and approve read-only or read/write access. An OAuth dropdown is not required in the local HTTP dialog. No external login account or copied token is required. Revoke approved connections in Settings.
+MACE supports both OAuth and manual bearer tokens. For **OAuth**, add the endpoint from **Settings & agents** (normally `http://127.0.0.1:7820/mcp`) using Streamable HTTP without a fixed bearer token. Save the server, then use the agent's Authenticate/Sign in action or login command to open MACE’s browser approval page. An unpaired browser asks for the pairing code first; pairing does not approve the connection. Review and approve what the agent can do: read, and optionally add sources, propose page changes (which wait in Reviews), or request vault access. Manual tokens expire after 90 days by default; Settings shows each connection's last use and activity. An OAuth dropdown is not required in the local HTTP dialog. No external login account or copied token is required. Revoke approved connections in Settings.
 
 For a **manual bearer token**, create a client token in Settings. Paste the raw token into a dedicated Bearer token field, or configure this HTTP header. No OAuth sign-in is required for this method:
 
@@ -175,7 +175,7 @@ in the browser. `collect_vault_response` collects the
 approved data once, within at most 60 seconds; requests expire after five minutes.
 Specific MCP errors report failed deliveries.
 
-A writable agent can also call `request_vault_import` with the file and fields it
+An agent with vault access can also call `request_vault_import` with the file and fields it
 has extracted itself. The browser reviews and encrypts the import into a chosen
 vault; MACE makes no additional model call. The agent receives an import receipt.
 

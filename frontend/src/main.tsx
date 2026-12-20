@@ -41,7 +41,13 @@ import agentConnectionsGuide from "../../docs/agent-connections.md?raw";
 import ingestionGuide from "../../docs/ingestion.md?raw";
 import "./style.css";
 import { PageHistory } from "./PageHistory";
-import { ProjectScope, scopeSummary } from "./ProjectScope";
+import { ProjectScope } from "./ProjectScope";
+import {
+  AgentClients,
+  CapabilityPicker,
+  capabilitySummary,
+  type Capability,
+} from "./AgentAccess";
 import { Vault } from "./Vault";
 import { VaultApproval } from "./VaultApproval";
 import { Combobox } from "./Combobox";
@@ -507,10 +513,6 @@ function App() {
   const [settings, setSettings] = useState<any | null>(null);
   const [apiKey, setApiKey] = useState("");
   const [localModels, setLocalModels] = useState<string[]>([]);
-  const [clients, setClients] = useState<any[]>([]);
-  const [clientLabel, setClientLabel] = useState("");
-  const [writable, setWritable] = useState(false);
-  const [newToken, setNewToken] = useState("");
   const [oauthRequestId, setOauthRequestId] = useState(() =>
     new URLSearchParams(location.search).get("oauth_request"),
   );
@@ -518,14 +520,9 @@ function App() {
   const [vaultRequestId] = useState(() =>
     new URLSearchParams(location.search).get("vault_request"),
   );
-  const [oauthWritable, setOauthWritable] = useState(false);
+  const [oauthCaps, setOauthCaps] = useState<Capability[]>([]);
   // null: every project. A list: only those projects.
   const [oauthScope, setOauthScope] = useState<string[] | null>(null);
-  const [clientScope, setClientScope] = useState<string[] | null>(null);
-  const [scopeEdit, setScopeEdit] = useState<{
-    id: string;
-    projects: string[] | null;
-  } | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const dirty = editing && draft !== originalDraft;
   const activeProject = useRef<string | null>(null);
@@ -943,7 +940,6 @@ function App() {
     if (view === "settings")
       void run(async () => {
         setSettings(await api("/settings"));
-        setClients((await api("/clients")).items);
       });
   }, [view]);
   useEffect(() => {
@@ -1149,9 +1145,9 @@ function App() {
                 <strong>{oauthRequest.client_name}</strong> wants to access your
                 knowledge.
               </p>
-              <p className="muted small">
-                The name is supplied by the connecting app. Check its client ID
-                and callback before approving.
+              <p className="unverified-note">
+                Client name supplied by the agent — unverified. Check its client
+                ID and callback before approving.
               </p>
               <label>
                 Client ID
@@ -1161,22 +1157,18 @@ function App() {
                 Return to
                 <code className="endpoint">{oauthRequest.redirect_uri}</code>
               </label>
-              <div className="field">
-                <span className="field-label">Access level</span>
-                <Combobox
-                  label="Access level"
-                  className="input-sized"
-                  value={oauthWritable ? "write" : "read"}
-                  searchable={false}
-                  options={[
-                    { value: "read", label: "Read-only" },
-                    ...(oauthRequest.requested_scopes.includes("mace:write")
-                      ? [{ value: "write", label: "Read and write" }]
-                      : []),
-                  ]}
-                  onChange={(v) => setOauthWritable(v === "write")}
-                />
-              </div>
+              <CapabilityPicker
+                value={oauthCaps}
+                onChange={setOauthCaps}
+                allowed={[
+                  ...(oauthRequest.requested_scopes.includes("mace:write")
+                    ? (["ingest", "pages"] as Capability[])
+                    : []),
+                  ...(oauthRequest.requested_scopes.includes("mace:vault")
+                    ? (["vault"] as Capability[])
+                    : []),
+                ]}
+              />
               <ProjectScope
                 label="Project access"
                 projects={projects}
@@ -1184,9 +1176,8 @@ function App() {
                 onChange={setOauthScope}
               />
               <p>
-                {oauthWritable
-                  ? "This agent can search and read knowledge, add sources, and create or update wiki pages."
-                  : "This agent can search and read wiki pages, context, and captured sources."}
+                {capabilitySummary(oauthCaps)}. Page changes wait for your
+                review in Reviews.
               </p>
               <p className="muted small">
                 You can change the projects or revoke access in Settings &
@@ -1208,7 +1199,7 @@ function App() {
                           allow
                             ? {
                                 allow,
-                                writable: oauthWritable,
+                                capabilities: oauthCaps,
                                 projects: oauthScope,
                               }
                             : { allow },
@@ -3321,8 +3312,8 @@ function App() {
               <p>
                 For OAuth, add this endpoint without a fixed bearer token, then
                 use your agent's Authenticate or Sign in action. Pair the
-                browser if needed, then approve read-only or read/write access.
-                No external account is required.
+                browser if needed, then choose what the agent can do. No
+                external account is required.
               </p>
               <details className="connection-guide">
                 <summary>
@@ -3335,160 +3326,11 @@ function App() {
                   </Markdown>
                 </div>
               </details>
-              <h3>Manual client token</h3>
-              <p className="muted small">
-                For clients that require a fixed authentication header.
-              </p>
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void run(async () => {
-                    const d = await api("/clients", "POST", {
-                      label: clientLabel,
-                      writable,
-                      projects: clientScope,
-                    });
-                    setNewToken(d.token);
-                    setClientLabel("");
-                    setClientScope(null);
-                    setClients((await api("/clients")).items);
-                  });
-                }}
-              >
-                <div className="two-columns">
-                  <label>
-                    Client label
-                    <input
-                      value={clientLabel}
-                      onChange={(e) => setClientLabel(e.target.value)}
-                      placeholder="e.g. Research assistant"
-                      required
-                      maxLength={100}
-                    />
-                  </label>
-                  <div className="field">
-                    <span className="field-label">Capability</span>
-                    <Combobox
-                      label="Capability"
-                      className="input-sized"
-                      value={writable ? "write" : "read"}
-                      searchable={false}
-                      options={[
-                        { value: "read", label: "Read-only" },
-                        { value: "write", label: "Read and write" },
-                      ]}
-                      onChange={(v) => setWritable(v === "write")}
-                    />
-                  </div>
-                </div>
-                <ProjectScope
-                  label="Project access"
-                  projects={projects}
-                  value={clientScope}
-                  onChange={setClientScope}
-                />
-                <button
-                  className="primary"
-                  disabled={busy || clientScope?.length === 0}
-                >
-                  <Plus size={16} /> Create client token
-                </button>
-              </form>
-              {newToken && (
-                <div className="token-box">
-                  <strong>Copy this token now. It is shown only once.</strong>
-                  <code>{newToken}</code>
-                  <button
-                    onClick={() =>
-                      void run(async () => {
-                        await navigator.clipboard.writeText(newToken);
-                        setNotice("Token copied.");
-                      })
-                    }
-                  >
-                    Copy token
-                  </button>
-                  <button onClick={() => setNewToken("")}>Dismiss</button>
-                  <p className="small">
-                    Send it as <code>Authorization: Bearer TOKEN</code>.
-                  </p>
-                </div>
-              )}
-              <div className="client-list">
-                {clients.map((c) => (
-                  <div className="client" key={c.id}>
-                    <span>
-                      <strong>{c.label}</strong>
-                      <small>
-                        {c.method === "oauth" ? "OAuth · " : "Token · "}
-                        {c.revoked
-                          ? "Revoked"
-                          : c.writable
-                            ? "Read and write"
-                            : "Read-only"}{" "}
-                        · {scopeSummary(c.projects, projects)} ·{" "}
-                        {fmtDate(c.created)}
-                      </small>
-                    </span>
-                    <span className="client-actions">
-                      <button
-                        disabled={!!c.revoked || busy}
-                        aria-label={"Change projects for " + c.label}
-                        onClick={() =>
-                          setScopeEdit(
-                            scopeEdit?.id === c.id
-                              ? null
-                              : { id: c.id, projects: c.projects },
-                          )
-                        }
-                      >
-                        Projects
-                      </button>
-                      <button
-                        disabled={!!c.revoked || busy}
-                        onClick={() =>
-                          void run(async () => {
-                            await api("/clients/" + c.id, "DELETE");
-                            setClients((await api("/clients")).items);
-                            setScopeEdit(null);
-                            setNotice("Connection revoked.");
-                          })
-                        }
-                      >
-                        Revoke
-                      </button>
-                    </span>
-                    {scopeEdit && scopeEdit.id === c.id && (
-                      <div className="client-scope">
-                        <ProjectScope
-                          label={"Project access for " + c.label}
-                          projects={projects}
-                          value={scopeEdit.projects}
-                          onChange={(value) =>
-                            setScopeEdit({ id: c.id, projects: value })
-                          }
-                        />
-                        <button
-                          className="primary"
-                          disabled={busy || scopeEdit.projects?.length === 0}
-                          onClick={() =>
-                            void run(async () => {
-                              await api("/clients/" + c.id, "PATCH", {
-                                projects: scopeEdit.projects,
-                              });
-                              setClients((await api("/clients")).items);
-                              setScopeEdit(null);
-                              setNotice("Projects updated.");
-                            })
-                          }
-                        >
-                          Save projects
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
+              <AgentClients
+                projects={projects}
+                onNotice={setNotice}
+                onError={setError}
+              />
             </section>
             <button
               className="subtle"
@@ -3496,7 +3338,6 @@ function App() {
                 void run(async () => {
                   await api("/logout", "POST");
                   setCsrf("");
-                  setNewToken("");
                   location.reload();
                 })
               }

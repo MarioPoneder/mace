@@ -146,13 +146,13 @@ test("vault encrypts locally, recovers backups, and discloses only approved info
   const agent = await (
     await page.request.post("/api/clients", {
       headers,
-      data: { label: "Visa assistant" },
+      data: { label: "Visa assistant", capabilities: ["vault"] },
     })
   ).json();
   const other = await (
     await page.request.post("/api/clients", {
       headers,
-      data: { label: "Other assistant" },
+      data: { label: "Other assistant", capabilities: ["vault"] },
     })
   ).json();
   async function call(name: string, args: unknown, token = agent.token) {
@@ -511,9 +511,13 @@ test("vault encrypts locally, recovers backups, and discloses only approved info
   await expect(
     approvalPage.getByRole("heading", { name: "Approve vault access?" }),
   ).toBeVisible();
+  // The connection's own label, capabilities and project scope, not only the request.
+  const connection = approvalPage.locator(".connection-summary");
   await expect(
-    approvalPage.getByText("Visa assistant", { exact: true }),
+    connection.getByText("Visa assistant", { exact: true }),
   ).toBeVisible();
+  await expect(connection).toContainText("Read, request vault access");
+  await expect(connection).toContainText("All projects");
   await expect(
     approvalPage.getByRole("heading", { name: "Add a confidential document" }),
   ).toHaveCount(0);
@@ -785,7 +789,7 @@ test("named vaults isolate passphrases, review model fields, and accept agent im
   const agent = await (
     await page.request.post("/api/clients", {
       headers,
-      data: { label: "Vault importer", writable: true },
+      data: { label: "Vault importer", capabilities: ["vault"] },
     })
   ).json();
   async function call(name: string, args: unknown) {

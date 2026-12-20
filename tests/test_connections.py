@@ -21,7 +21,7 @@ def setup(client):
     def write(p, cid, md, who=OWNER):
         return service.call("create_page", who, project_id=ids[p], concept_id=cid, markdown=md)
 
-    _, writer = agent(client, writable=True)
+    _, writer = agent(client, writable=True, direct_publish=True)
     write("North", "concepts/acme", page("Acme", "Acme builds rockets. VAT IT12345678901.", True), writer)
     write("North", "concepts/weather", page("Weather", "It rains in spring."))
     write("South", "concepts/acme", page("Acme", "Acme sells rockets abroad. VAT IT 123 456 789 01."))

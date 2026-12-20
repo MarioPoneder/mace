@@ -61,7 +61,7 @@ def test_client_capability_and_revocation(client, markdown):
     c = client.post("/api/clients", json={"label": "Reader"}).json()
     assert not c["writable"]
     principal = client.app.state.credentials.client(c["token"])
-    with pytest.raises(MaceError, match="read-only"):
+    with pytest.raises(MaceError, match="pages capability"):
         client.app.state.service.call(
             "create_page",
             principal,

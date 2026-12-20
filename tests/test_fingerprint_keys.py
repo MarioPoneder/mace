@@ -19,7 +19,7 @@ from mace.jobs import Jobs
 from mace.service import Service
 from mace.store import Store
 
-WRITER = Principal("abc123", "agent:abc123", True)
+WRITER = Principal("abc123", "agent:abc123", True, direct_publish=True)
 MIXED = {
     "number and text": "note: {1: a, b: c}",
     "boolean and text": "note: {true: a, b: c}",

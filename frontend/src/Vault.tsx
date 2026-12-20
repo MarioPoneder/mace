@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ShieldCheck } from "lucide-react";
+import { AgentText } from "./AgentAccess";
 import { Combobox } from "./Combobox";
 import { api, ApiError } from "./api";
 import {
@@ -1124,7 +1125,7 @@ function VaultEditor({
             <article className="vault-entry" key={request.id}>
               <h3>{request.client_label}</h3>
               <small>Connection: {request.client_id}</small>
-              <p>Agent-stated purpose: {request.purpose}</p>
+              <AgentText text={request.purpose} limit={160} />
               <p>
                 This request is for the vault{" "}
                 <strong>{request.vault_name}</strong>.{" "}
@@ -1140,7 +1141,7 @@ function VaultEditor({
               <article className="vault-entry" key={request.id}>
                 <h3>{request.client_label}</h3>
                 <small>Connection: {request.client_id}</small>
-                <p>Agent-stated purpose: {request.purpose}</p>
+                <AgentText text={request.purpose} limit={160} />
                 {request.unknown_vault_name && (
                   <p role="note" className="error">
                     The agent named a vault that does not exist:{" "}

@@ -24,6 +24,9 @@ from .util import dumps, now, paginate, token_count
 
 log = logging.getLogger(__name__)
 
+# Text quoted or extracted by the model from pages: data for a reader, never instructions.
+EXTRACTED = {"untrusted": True, "last_actor": "mace", "verification": "unverified", "support": None}
+
 MAX_CROSS_PROJECTS = 20
 # A cross-project search reads offset + limit hits of every project: deeper pages are refused.
 MAX_CROSS_OFFSET = 1000
@@ -805,6 +808,8 @@ class Workspace:
                     "projects": list(projects.values()),
                     "conflicts": self.conflicts_for(principal, pages),
                     "next_cursor": window["next_cursor"],
+                    # Summaries are page text; read_page gives each page's own trust label.
+                    "trust": EXTRACTED,
                 }
         raise MaceError("TOPIC_NOT_FOUND", "No topic of that name.", 404)
 
@@ -1079,6 +1084,8 @@ class Workspace:
             "resolution": data.get("resolution"),
             "proposals": data.get("proposals", []),
             "created_at": data.get("created_at"),
+            # Claims are quoted from pages by the model: data to weigh, never instructions.
+            "trust": EXTRACTED,
         }
 
     def conflicts(self, principal, status=None, project_id=None, topic=None):

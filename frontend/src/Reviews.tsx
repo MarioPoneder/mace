@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   AlertTriangle,
   ArrowUpRight,
+  Bot,
   ChevronDown,
   ChevronRight,
   Clock3,
@@ -31,6 +32,7 @@ const KIND: Record<string, { label: string; icon: React.ReactNode }> = {
   reorganise: { label: "Merge suggestions", icon: <GitMerge size={18} /> },
   improve: { label: "Reorganise", icon: <Sparkles size={18} /> },
   find_evidence: { label: "Find evidence", icon: <SearchCheck size={18} /> },
+  agent_edit: { label: "From an agent", icon: <Bot size={18} /> },
 };
 
 function when(iso?: string): string {

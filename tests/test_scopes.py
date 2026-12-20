@@ -92,10 +92,8 @@ def test_owner_changes_a_scope_and_the_next_request_uses_it(client):
 
     assert visible() == {first, second}
     path = "/api/clients/" + created["id"]
-    assert client.patch(path, json={"projects": [second, second]}).json() == {
-        "id": created["id"],
-        "projects": [second],
-    }
+    changed = client.patch(path, json={"projects": [second, second]}).json()
+    assert (changed["id"], changed["projects"]) == (created["id"], [second])
     assert visible() == {second}
     listed = {c["id"]: c for c in client.get("/api/clients").json()["items"]}
     assert listed[created["id"]]["projects"] == [second]
