@@ -1246,8 +1246,8 @@ function App() {
                 agents. This does not grant access to API keys or
                 administration.
               </p>
-              <div className="actions">
-                {[true, false].map((allow) => (
+              <div className="actions consent-actions">
+                {[false, true].map((allow) => (
                   <button
                     key={String(allow)}
                     className={allow ? "primary" : ""}
@@ -1284,7 +1284,7 @@ function App() {
             </p>
           )}
           <button
-            className="ghost"
+            className="link-button back-link"
             onClick={() => {
               history.replaceState(null, "", "/");
               setOauthRequestId(null);
