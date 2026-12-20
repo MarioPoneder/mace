@@ -699,7 +699,12 @@ function App() {
       setView(route.view);
       return;
     }
-    const target = list.find((p) => p.id === route.projectId);
+    let target = list.find((p) => p.id === route.projectId);
+    // A project made since the list was loaded (by an agent, or in another tab): look again.
+    if (!target)
+      target = (await refreshProjects().catch(() => list)).find(
+        (p) => p.id === route.projectId,
+      );
     if (!target) {
       setView("projects");
       setNotice("That project is no longer available.");
