@@ -1,7 +1,13 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Check, FileText, GitMerge, X } from "lucide-react";
 import { api } from "./api";
-import { diffLines, diffStats, withContext, type DiffLine } from "./diff";
+import {
+  diffLines,
+  diffStats,
+  withContext,
+  withoutSystemLines,
+  type DiffLine,
+} from "./diff";
 import { useDialog } from "./useDialog";
 
 export type ReviewItem = {
@@ -33,47 +39,80 @@ export type ReviewData = {
   outdated: string[];
 };
 
-function DiffView({ lines, split }: { lines: DiffLine[]; split: boolean }) {
+function DiffView({
+  lines,
+  split,
+  hidden = 0,
+}: {
+  lines: DiffLine[];
+  split: boolean;
+  hidden?: number;
+}) {
   const [all, setAll] = useState(false);
   const shown = all ? lines : withContext(lines);
+  // Number columns as wide as the largest line number, not a fixed width.
+  const digits = String(
+    lines.reduce((n, l) => Math.max(n, l.old ?? 0, l.new ?? 0), 1),
+  ).length;
+  const ln = { width: `calc(${digits}ch + 20px)` };
+  const note =
+    hidden > 0 ? (
+      <p className="diff-note muted small">
+        {hidden} line{hidden === 1 ? "" : "s"} of MACE bookkeeping in the
+        frontmatter hidden.
+      </p>
+    ) : null;
   const gapButton = (n: number) => (
     <button className="gap-button" onClick={() => setAll(true)}>
       Show {n} unchanged line{n === 1 ? "" : "s"}
     </button>
   );
   if (!lines.some((l) => l.kind !== "same"))
-    return <p className="muted small diff-empty">No changes to the text.</p>;
+    return (
+      <>
+        <p className="muted small diff-empty">No changes to the text.</p>
+        {note}
+      </>
+    );
   if (!split)
     return (
-      <table className="diff-table" aria-label="Changes">
-        <tbody>
-          {shown.map((l, i) =>
-            "gap" in l ? (
-              <tr className="diff-gap" key={i}>
-                <td colSpan={3}>{gapButton(l.gap)}</td>
-              </tr>
-            ) : (
-              <tr className={"diff-" + l.kind} key={i}>
-                <td className="ln">{l.old ?? ""}</td>
-                <td className="ln">{l.new ?? ""}</td>
-                <td className="code">
-                  <span className="sign" aria-hidden="true">
-                    {l.kind === "add" ? "+" : l.kind === "del" ? "−" : " "}
-                  </span>
-                  <span className="sr-only">
-                    {l.kind === "add"
-                      ? "Added: "
-                      : l.kind === "del"
-                        ? "Removed: "
-                        : ""}
-                  </span>
-                  {l.text}
-                </td>
-              </tr>
-            ),
-          )}
-        </tbody>
-      </table>
+      <>
+        <table className="diff-table" aria-label="Changes">
+          <colgroup>
+            <col style={ln} />
+            <col style={ln} />
+            <col />
+          </colgroup>
+          <tbody>
+            {shown.map((l, i) =>
+              "gap" in l ? (
+                <tr className="diff-gap" key={i}>
+                  <td colSpan={3}>{gapButton(l.gap)}</td>
+                </tr>
+              ) : (
+                <tr className={"diff-" + l.kind} key={i}>
+                  <td className="ln">{l.old ?? ""}</td>
+                  <td className="ln">{l.new ?? ""}</td>
+                  <td className="code">
+                    <span className="sign" aria-hidden="true">
+                      {l.kind === "add" ? "+" : l.kind === "del" ? "−" : " "}
+                    </span>
+                    <span className="sr-only">
+                      {l.kind === "add"
+                        ? "Added: "
+                        : l.kind === "del"
+                          ? "Removed: "
+                          : ""}
+                    </span>
+                    {l.text}
+                  </td>
+                </tr>
+              ),
+            )}
+          </tbody>
+        </table>
+        {note}
+      </>
     );
   // Split view: pair removed and added lines side by side.
   const rows: { left?: DiffLine; right?: DiffLine; gap?: number }[] = [];
@@ -98,36 +137,51 @@ function DiffView({ lines, split }: { lines: DiffLine[]; split: boolean }) {
   }
   flush();
   return (
-    <table className="diff-table split" aria-label="Changes side by side">
-      <tbody>
-        {rows.map((r, i) =>
-          r.gap !== undefined ? (
-            <tr className="diff-gap" key={i}>
-              <td colSpan={4}>{gapButton(r.gap)}</td>
-            </tr>
-          ) : (
-            <tr key={i}>
-              <td className="ln">{r.left?.old ?? ""}</td>
-              <td
-                className={
-                  "code " + (r.left ? "diff-" + r.left.kind : "diff-none")
-                }
-              >
-                {r.left?.text}
-              </td>
-              <td className="ln">{r.right?.new ?? ""}</td>
-              <td
-                className={
-                  "code " + (r.right ? "diff-" + r.right.kind : "diff-none")
-                }
-              >
-                {r.right?.text}
-              </td>
-            </tr>
-          ),
-        )}
-      </tbody>
-    </table>
+    <>
+      <table className="diff-table split" aria-label="Changes side by side">
+        <colgroup>
+          <col style={ln} />
+          <col />
+          <col style={ln} />
+          <col />
+        </colgroup>
+        <tbody>
+          {rows.map((r, i) =>
+            r.gap !== undefined ? (
+              <tr className="diff-gap" key={i}>
+                <td colSpan={4}>{gapButton(r.gap)}</td>
+              </tr>
+            ) : (
+              <tr key={i}>
+                <td className="ln">{r.left?.old ?? ""}</td>
+                <td
+                  className={
+                    "code " + (r.left ? "diff-" + r.left.kind : "diff-none")
+                  }
+                >
+                  {r.left && r.left.kind === "del" && (
+                    <span className="sr-only">Removed: </span>
+                  )}
+                  {r.left?.text}
+                </td>
+                <td className="ln">{r.right?.new ?? ""}</td>
+                <td
+                  className={
+                    "code " + (r.right ? "diff-" + r.right.kind : "diff-none")
+                  }
+                >
+                  {r.right && r.right.kind === "add" && (
+                    <span className="sr-only">Added: </span>
+                  )}
+                  {r.right?.text}
+                </td>
+              </tr>
+            ),
+          )}
+        </tbody>
+      </table>
+      {note}
+    </>
   );
 }
 
@@ -154,6 +208,17 @@ export function Review({
 }) {
   const [tab, setTab] = useState<"files" | "conversation">("files");
   const [split, setSplit] = useState(false);
+  // Side by side needs room: on a narrow screen the diff is always unified.
+  const [wide, setWide] = useState(
+    () => window.matchMedia?.("(min-width: 900px)").matches ?? true,
+  );
+  useEffect(() => {
+    const query = window.matchMedia?.("(min-width: 900px)");
+    if (!query) return;
+    const change = () => setWide(query.matches);
+    query.addEventListener("change", change);
+    return () => query.removeEventListener("change", change);
+  }, []);
   const [viewed, setViewed] = useState<Record<string, boolean>>({});
   const [mode, setMode] = useState<Record<string, "diff" | "preview" | "edit">>(
     {},
@@ -223,7 +288,16 @@ export function Review({
           diffs.current.set(u.unit, { before: kept.before, after, lines });
         }
       }
-      return { ...u, kept, retired, after, lines, stats: diffStats(lines) };
+      const shown = withoutSystemLines(lines, kept.before, after);
+      return {
+        ...u,
+        kept,
+        retired,
+        after,
+        lines: shown.lines,
+        hidden: shown.hidden,
+        stats: diffStats(shown.lines),
+      };
     });
   }, [review, edits]);
   const totals = units.reduce(
@@ -465,14 +539,20 @@ export function Review({
             aria-labelledby={tabIds.files}
           >
             <div className="review-toolbar">
-              <div className="segmented" role="group" aria-label="Diff layout">
-                <button aria-pressed={!split} onClick={() => setSplit(false)}>
-                  Unified
-                </button>
-                <button aria-pressed={split} onClick={() => setSplit(true)}>
-                  Split
-                </button>
-              </div>
+              {wide && (
+                <div
+                  className="segmented"
+                  role="group"
+                  aria-label="Diff layout"
+                >
+                  <button aria-pressed={!split} onClick={() => setSplit(false)}>
+                    Unified
+                  </button>
+                  <button aria-pressed={split} onClick={() => setSplit(true)}>
+                    Split
+                  </button>
+                </div>
+              )}
               <span className="muted small">
                 {Object.values(viewed).filter(Boolean).length} of {units.length}{" "}
                 viewed
@@ -497,7 +577,8 @@ export function Review({
                           setViewed({ ...viewed, [u.unit]: e.target.checked })
                         }
                       />
-                      <span className="sr-only">Viewed {u.unit}</span>
+                      <span aria-hidden="true">Viewed</span>
+                      <span className="sr-only"> {u.unit}</span>
                     </label>
                     {u.kind === "merge" ? (
                       <GitMerge
@@ -607,7 +688,11 @@ export function Review({
                   {!viewed[u.unit] && !decided && (
                     <div className="review-file-body">
                       {m === "diff" && (
-                        <DiffView lines={u.lines} split={split} />
+                        <DiffView
+                          lines={u.lines}
+                          split={split && wide}
+                          hidden={u.hidden}
+                        />
                       )}
                       {m === "preview" && (
                         <div className="review-preview">

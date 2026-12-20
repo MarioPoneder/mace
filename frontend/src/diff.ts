@@ -53,14 +53,32 @@ export function diffLines(before: string, after: string): DiffLine[] {
         });
         i++;
         j++;
-      } else if (j < m && (i === n || table[i][j + 1] >= table[i + 1][j])) {
-        out.push({ kind: "add", text: midB[j], new: start + j + 1 });
-        j++;
-      } else {
+      } else if (i < n && (j === m || table[i + 1][j] >= table[i][j + 1])) {
+        // Removals first on a tie, so a replaced line reads old, then new.
         out.push({ kind: "del", text: midA[i], old: start + i + 1 });
         i++;
+      } else {
+        out.push({ kind: "add", text: midB[j], new: start + j + 1 });
+        j++;
       }
     }
+  }
+  // Within each run of changes, every removal comes before every addition, as in a pull request.
+  for (let k = 0; k < out.length;) {
+    if (out[k].kind === "same") {
+      k++;
+      continue;
+    }
+    let end = k;
+    while (end < out.length && out[end].kind !== "same") end++;
+    const run = out.slice(k, end);
+    out.splice(
+      k,
+      run.length,
+      ...run.filter((l) => l.kind === "del"),
+      ...run.filter((l) => l.kind === "add"),
+    );
+    k = end;
   }
   const shift = b.length - a.length;
   for (let i = endA; i < a.length; i++)
@@ -101,4 +119,34 @@ export function withContext(
   });
   if (gap) out.push({ gap });
   return out;
+}
+
+// MACE's own bookkeeping in the frontmatter (the `mace:` and `generated:` blocks) says nothing about
+// the knowledge, so the review hides it. Returns the 1-based line numbers to hide.
+const SYSTEM_KEYS = /^(mace|generated):/;
+export function systemLines(markdown: string): Set<number> {
+  const hidden = new Set<number>();
+  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+  if (lines[0] !== "---") return hidden;
+  let inside = false;
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (line === "---") break;
+    if (/^\S/.test(line)) inside = SYSTEM_KEYS.test(line);
+    if (inside) hidden.add(i + 1);
+  }
+  return hidden;
+}
+
+export function withoutSystemLines(
+  lines: DiffLine[],
+  before: string,
+  after: string,
+): { lines: DiffLine[]; hidden: number } {
+  const old = systemLines(before);
+  const fresh = systemLines(after);
+  const kept = lines.filter((l) =>
+    l.kind === "add" ? !fresh.has(l.new!) : !old.has(l.old!),
+  );
+  return { lines: kept, hidden: lines.length - kept.length };
 }
