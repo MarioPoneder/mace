@@ -20,6 +20,14 @@ export type Batch = {
     done: number;
     failed: number;
     waiting: number;
+    // Folders improved in parts that are still working: one job each, on part `part` of `parts`.
+    groups?: {
+      job_id: string;
+      folder: string;
+      part: number;
+      parts: number;
+      stage: string;
+    }[];
   };
 };
 
@@ -41,10 +49,18 @@ function label(b: Batch): string {
     : "Rebuild from all sources";
 }
 
+// A folder improved in parts is one job; its progress is the part it is on.
+function partText(g: NonNullable<Batch["progress"]["groups"]>[number]) {
+  return `${folderName(g.folder)} · part ${g.part} of ${g.parts}`;
+}
+
 // What a run is doing now, in words: a running model call can take minutes.
 function counts(b: Batch): string {
   const p = b.progress;
   const parts = [];
+  // With several folders, the one working in parts says which part it is on.
+  if (p.groups?.length && (b.folders?.length ?? 0) > 1)
+    parts.push(...p.groups.map(partText));
   if (p.running) parts.push(`${p.running} working`);
   if (p.queued) parts.push(`${p.queued} queued`);
   if (p.waiting) parts.push(`${p.waiting} waiting`);
@@ -54,10 +70,30 @@ function counts(b: Batch): string {
   return parts.join(" · ") || "Starting";
 }
 
-const RECENT_MS = 24 * 60 * 60 * 1000;
+// Finished runs with failures the owner has put away, by batch ID, in this browser.
+const DISMISSED = "mace-dismissed-runs";
+function dismissedRuns(): string[] {
+  try {
+    return JSON.parse(localStorage.getItem(DISMISSED) || "[]");
+  } catch {
+    return [];
+  }
+}
+function dismissRun(id: string) {
+  try {
+    localStorage.setItem(
+      DISMISSED,
+      JSON.stringify([id, ...dismissedRuns()].slice(0, 100)),
+    );
+  } catch {
+    // Storage refused: the run stays hidden until reload.
+  }
+}
 
-// Running and recent whole-project runs, above the ingestion activity list. It polls
-// while a run is running and the tab is visible; `version` reloads it after a change.
+// Whole-project runs still working, above the ingestion activity list. A finished run
+// leaves the strip (its proposals wait in Reviews), unless something in it failed: it
+// stays, with its failed count, until the failures are retried or the run is dismissed.
+// It polls while a run is running and the tab is visible; `version` reloads it after a change.
 export function BatchStrip({
   prefix,
   version,
@@ -71,6 +107,7 @@ export function BatchStrip({
 }) {
   const [batches, setBatches] = useState<Batch[]>([]);
   const [cancelling, setCancelling] = useState<string | null>(null);
+  const [dismissed, setDismissed] = useState<string[]>(dismissedRuns);
   async function load() {
     try {
       setBatches((await api<{ items: Batch[] }>(prefix + "/batches")).items);
@@ -90,12 +127,11 @@ export function BatchStrip({
     return () => clearInterval(t);
   }, [prefix, running]);
 
-  const now = Date.now();
   const shown = batches
     .filter(
       (b) =>
         b.state === "running" ||
-        now - new Date(b.created_at).getTime() < RECENT_MS,
+        (b.progress.failed > 0 && !dismissed.includes(b.id)),
     )
     .slice(0, 3);
   if (!shown.length) return null;
@@ -103,7 +139,17 @@ export function BatchStrip({
     <ul className="batch-strip" aria-label="Project runs">
       {shown.map((b) => {
         const p = b.progress;
-        const name = label(b);
+        const groups = p.groups ?? [];
+        // One folder working in parts reads as one run: "Reorganise · Ops · part 3 of 5".
+        const name =
+          label(b) +
+          (groups.length === 1 && (b.folders?.length ?? 0) <= 1
+            ? ` · part ${groups[0].part} of ${groups[0].parts}`
+            : "");
+        // Parts count as steps of the run, so the bar moves part by part.
+        const total = p.total + groups.reduce((n, g) => n + g.parts - 1, 0);
+        const finished =
+          p.finished + groups.reduce((n, g) => n + g.part - 1, 0);
         return (
           <li key={b.id} className={"batch " + b.state}>
             <div className="batch-main">
@@ -111,19 +157,19 @@ export function BatchStrip({
                 <strong>{name}</strong>
                 <span className="mono-label">
                   {b.state === "running"
-                    ? `${p.finished} of ${p.total}`
+                    ? `${finished} of ${total}`
                     : b.state === "cancelled"
                       ? "Cancelled"
                       : "Finished"}
                 </span>
               </div>
               <progress
-                max={p.total || 1}
+                max={total || 1}
                 // While nothing has finished yet, the bar moves instead of sitting empty.
                 value={
                   b.state !== "running"
-                    ? p.total || 1
-                    : p.finished || (p.running ? undefined : 0)
+                    ? total || 1
+                    : finished || (p.running ? undefined : 0)
                 }
                 aria-label={name + " progress"}
               />
@@ -137,6 +183,17 @@ export function BatchStrip({
                 )}
               </span>
             </div>
+            {b.state !== "running" && (
+              <button
+                aria-label={"Dismiss " + name}
+                onClick={() => {
+                  dismissRun(b.id);
+                  setDismissed([b.id, ...dismissed]);
+                }}
+              >
+                Dismiss
+              </button>
+            )}
             {b.state === "running" && (
               <button
                 disabled={readOnly || cancelling === b.id}

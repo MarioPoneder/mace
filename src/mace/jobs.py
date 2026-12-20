@@ -5,6 +5,7 @@ import contextlib
 import json
 import logging
 import mimetypes
+import os
 import re
 import threading
 import uuid
@@ -43,8 +44,11 @@ MERGE_KINDS = ("suggest_merges", "reorganise")
 MERGE_TITLE = "Merge suggestions"
 # Jobs that work on existing pages and the sources they cite, without a source of their own.
 PAGE_KINDS = (*MERGE_KINDS, "improve")
-IMPROVE_TITLE = "Improve {folder}"
-IMPROVE_PART_TITLE = "Improve {folder} (part {part} of {parts})"
+IMPROVE_TITLE = "Reorganise {folder}"
+# A folder improved in parts is one job: its parts run one after another and are reviewed as one proposal.
+IMPROVE_PARTS_TITLE = "Reorganise {folder} · {parts} parts"
+# Jobs saved before parts were grouped: each part was a job and a review of its own.
+IMPROVE_PART_TITLE = "Reorganise {folder} (part {part} of {parts})"
 # The input budget assumed for estimates when the provider has no settings (tests, fakes).
 FALLBACK_INPUT_BUDGET = 400_000
 # The output budget assumed for improve planning when the provider has no settings (tests, fakes).
@@ -179,6 +183,8 @@ def _improve_instructions(job, guidance):
 
 
 def _improve_label(job):
+    if job.get("part_pages"):
+        return f"{job['folder']} (part {job.get('part') or 1} of {job['parts']})"
     if job.get("part"):
         return f"{job['folder']} (part {job['part']} of {job['parts']})"
     return job["folder"]
@@ -187,6 +193,26 @@ def _improve_label(job):
 def _merge_warning(retired):
     merges = "; ".join(f"{cid} into {into}" for cid, into in sorted(retired.items()))
     return f"Review required: this change merges and removes pages: {merges}."
+
+
+def _resolve_chains(retired):
+    """Retirements with chains collapsed: A into B and B into C become A into C (a cycle is refused)."""
+    final = {}
+    for cid in retired:
+        into, seen = retired[cid], {cid}
+        while into in retired:
+            if into in seen:
+                raise MaceError("VALIDATION_ERROR", f"The parts retire {cid!r} in a circle.")
+            seen.add(into)
+            into = retired[into]
+        final[cid] = into
+    return final
+
+
+def _link_targets(cid, markdown):
+    """Pages a page's body links to."""
+    body = okf.parse(markdown, cid + ".md")[1]
+    return {t for _, _, href in okf.inline_links(body) if (t := okf.target_id(cid + ".md", href))}
 
 
 def _owner_edited(submitted, proposed, rel):
@@ -496,8 +522,9 @@ class Jobs:
                 job.get("include_subfolders", True),
                 model=job.get("requested_model"),
                 concept_ids=job.get("concept_ids"),
-                part=job.get("part"),
-                parts=job.get("parts"),
+                part=None if job.get("part_pages") else job.get("part"),
+                parts=None if job.get("part_pages") else job.get("parts"),
+                part_pages=job.get("part_pages"),
             )
         if not job.get("source_id"):
             raise MaceError(
@@ -792,11 +819,19 @@ class Jobs:
                 if still != job["combined_jobs"]:
                     fresh = True
                     job["combined_jobs"] = still
+            # A folder improved in parts resumes at the part that failed or was cancelled: the replies of
+            # the parts before it are kept. A proposal that was in review runs every part again.
+            keep_parts = bool(
+                job.get("part_pages")
+                and job["state"] in ("failed", "cancelled")
+                and not job.get("review_outcome")
+                and not (model and model != job.get("requested_model"))
+            )
             if model:
                 job["requested_model"] = model
             if batch_id:
                 job["batch_id"] = batch_id
-            self._requeue(job, fresh)
+            self._requeue(job, fresh, keep_parts)
             self._save(job)
         self._after(project_id, job_id)
         return self.get(project_id, job_id)
@@ -809,12 +844,12 @@ class Jobs:
             return False
         return other["state"] == "waiting" and (other.get("waiting") or {}).get("combined_into") == lead_id
 
-    def _requeue(self, job, fresh=True):
+    def _requeue(self, job, fresh=True, keep_parts=False):
         # A proposal sent back from review returns to review with the same pages: until then it keeps
         # holding them, so jobs waiting for those pages are not released only to wait again.
         held = sorted(self._pending_pages(job)) if job["state"] == "needs_review" else []
         if fresh:
-            self._discard_proposal(job)
+            self._discard_proposal(job, keep_parts)
         for key in (
             "error",
             "waiting",
@@ -825,13 +860,23 @@ class Jobs:
             "held_pages",
         ):
             job.pop(key, None)
+        if job.get("part_pages"):
+            held = sorted({*held, *(job.get("concept_ids") or [])})
         if held:
             job["held_pages"] = held
         job.update(state="queued", cancel_requested=False)
 
-    def _discard_proposal(self, job):
-        stage = self.store.project_dir(job["project_id"]) / "staging" / job["id"]
+    def _discard_proposal(self, job, keep_parts=False):
+        """Remove a job's saved reply; for a folder improved in parts, every part's too unless kept."""
+        staging = os.path.realpath(self.store.project_dir(job["project_id"]) / "staging")
+        stage = Path(staging) / job["id"]
         (stage / "proposal.json").unlink(missing_ok=True)
+        if not keep_parts:
+            for k in range(1, len(job.get("part_pages") or []) + 1):
+                # Only ever a file inside this project's staging folder.
+                part = os.path.realpath(stage / f"part-{k}.json")
+                if part.startswith(staging + os.sep) and os.path.exists(part):
+                    os.unlink(part)
         job.pop("proposal", None)
 
     def request_changes(self, project_id, job_id, note):
@@ -977,6 +1022,10 @@ class Jobs:
                     "pages": pages,
                     "retired": retired,
                     "cancel_requested": job.get("cancel_requested", False),
+                    # A folder improved in parts is one job: the part it is on.
+                    **(
+                        {"part": job.get("part") or 1, "parts": job["parts"]} if job.get("part_pages") else {}
+                    ),
                     **(
                         {"waiting": job.get("waiting"), "waiting_reason": job.get("waiting_reason")}
                         if stage == "waiting"
@@ -1507,13 +1556,28 @@ class Jobs:
             )
             held = sorted(set(touched) & pending)
             if held:
-                blockers.append({"job_id": other["id"], "title": other["title"], "concept_ids": held})
+                blockers.append(
+                    {
+                        "job_id": other["id"],
+                        "title": other["title"],
+                        "concept_ids": held,
+                        "in_review": other["state"] == "needs_review",
+                    }
+                )
         return blockers
 
     @staticmethod
     def _wait_text(blockers):
-        parts = [f"{', '.join(b['concept_ids'])} (in “{b['title']}”)" for b in blockers]
-        return "Waiting for your review of " + "; ".join(parts) + "."
+        reviews = [b for b in blockers if b.get("in_review", True)]
+        running = [b for b in blockers if not b.get("in_review", True)]
+        out = []
+        if reviews:
+            parts = [f"{', '.join(b['concept_ids'])} (in “{b['title']}”)" for b in reviews]
+            out.append("Waiting for your review of " + "; ".join(parts) + ".")
+        if running:
+            titles = "; ".join(f"“{b['title']}”" for b in running)
+            out.append(f"Waiting for {titles} to finish: it is changing the same pages.")
+        return " ".join(out)
 
     def _park(self, job, touched):
         """Hold a finished synthesis while a page it touches is in another job's review.
@@ -1872,6 +1936,7 @@ class Jobs:
             staged = self._staged(job)
             pages, _, _, retired = self._validate(job, staged)
             units = _units(pages, retired)
+            needs = self._needs(project_id, pages, units)
             decisions = job.get("decisions") or {}
             bases = self._review_bases(job, [*pages, *retired])
             stale = set(self._stale(project_id, bases))
@@ -1905,6 +1970,10 @@ class Jobs:
                         "kind": "merge" if len(ids) > 1 else "page",
                         "concept_ids": ids,
                         "decision": decisions[unit]["decision"] if unit in decisions else None,
+                        # Accepting this unit also accepts these; rejecting one of them rejects this unit.
+                        "needs": needs[unit],
+                        # The parts of a folder improved in parts that wrote this page, when more than one.
+                        "parts": (job.get("part_overlaps") or {}).get(unit),
                     }
                     for unit, ids in units.items()
                 ],
@@ -1917,6 +1986,16 @@ class Jobs:
                 "warnings": job["warnings"],
                 "outdated": [i["concept_id"] for i in items if i["outdated"]],
             }
+
+    def _needs(self, project_id, pages, units, texts=None):
+        """{unit: the units it needs}: new pages of this proposal that its page links to.
+
+        A page that links to a page this proposal creates, such as the new ID of a moved page, would link
+        to nothing without it: deciding one decides the other (see decide).
+        """
+        texts = texts or {}
+        new = {u for u in units if self._current(project_id, u) is None}
+        return {u: sorted((_link_targets(u, texts.get(u) or pages[u]) & new) - {u}) for u in units}
 
     def _current(self, project_id, cid):
         try:
@@ -2076,6 +2155,7 @@ class Jobs:
                     d["decision"],
                     markdown if markdown is not None else (earlier or (0, None))[1],
                 )
+            self._with_dependencies(project_id, pages, units, done, chosen)
             accepted = {
                 u: md if md is not None else pages[u] for u, (d, md) in chosen.items() if d == "accept"
             }
@@ -2109,6 +2189,52 @@ class Jobs:
             self._save(job)
         self._after(project_id, job_id)
         return self.get(project_id, job_id)
+
+    def _with_dependencies(self, project_id, pages, units, done, chosen):
+        """Extend `chosen` so that a page never goes live linking to a new page that is not published.
+
+        Accepting a unit also accepts the new pages its page links to (such as the new ID of a moved page,
+        with the move); rejecting a unit also rejects the undecided units that link to it. A request that
+        accepts one and rejects the other is refused.
+        """
+        texts = {u: md for u, (d, md) in chosen.items() if d == "accept" and md is not None}
+        needs = self._needs(project_id, pages, units, texts)
+
+        def refuse(page, target):
+            raise MaceError(
+                "VALIDATION_ERROR",
+                f"{page} links to {target}, a new page of this proposal: accept or reject them together, "
+                f"or edit the link out of {page} first.",
+            )
+
+        queue = [u for u, (d, _) in chosen.items() if d == "accept"]
+        while queue:
+            unit = queue.pop()
+            for other in needs[unit]:
+                decided = done.get(other, {}).get("decision") or {
+                    "accept": "accepted",
+                    "reject": "rejected",
+                }.get(chosen.get(other, (None,))[0])
+                if decided == "rejected":
+                    refuse(unit, other)
+                if decided is None:
+                    chosen[other] = ("accept", None)
+                    queue.append(other)
+        queue = [u for u, (d, _) in chosen.items() if d == "reject"]
+        while queue:
+            unit = queue.pop()
+            for other, wanted in needs.items():
+                if unit not in wanted:
+                    continue
+                decided = done.get(other, {}).get("decision") or {
+                    "accept": "accepted",
+                    "reject": "rejected",
+                }.get(chosen.get(other, (None,))[0])
+                if decided == "accepted":
+                    refuse(other, unit)
+                if decided is None:
+                    chosen[other] = ("reject", None)
+                    queue.append(other)
 
     def resolve(
         self, project_id, job_id, accept, expected_revisions=None, edited_pages=None, mark_verified=False
@@ -2512,10 +2638,11 @@ class Jobs:
                 "per model token. A call must fit the input budget, its pages must fit about half the output budget "
                 "(the model returns every page it changes in full), and it takes at most "
                 f"{IMPROVE_MAX_PAGES} pages. A folder that does not fit is split by subfolder; when its own pages "
-                "still do not fit, they are improved in parts of consecutive pages, each part one call that sees "
-                "the other pages only in the page map. A page too large for the input budget on its own is listed "
-                "in too_large and left out. Every proposal waits for your review. A proposal that waits behind "
-                "another review is synthesized again, which costs another call."
+                "still do not fit, they are improved in parts of consecutive pages, one call each: the parts run "
+                "in order as one job, each seeing what the earlier parts proposed, and are reviewed together as one "
+                "proposal. A page too large for the input budget on its own is listed in too_large and left out. "
+                "Every proposal waits for your review. A proposal that waits behind another review is synthesized "
+                "again, which costs another call."
             ),
         }
 
@@ -2567,6 +2694,15 @@ class Jobs:
             **({"trigger": trigger} if trigger else {}),
         )
         for item in estimate["folders"]:
+            if item.get("part") and item["part"] > 1:
+                continue  # Queued with part 1: the parts of a folder are one job.
+            part_pages = None
+            if item.get("part"):
+                part_pages = [
+                    i["pages_ids"]
+                    for i in estimate["folders"]
+                    if i["folder"] == item["folder"] and i.get("part") and not i["include_subfolders"]
+                ]
             job = self.enqueue_improve(
                 project_id,
                 actor,
@@ -2574,10 +2710,9 @@ class Jobs:
                 item["include_subfolders"],
                 model,
                 batch["id"],
-                concept_ids=item.get("pages_ids"),
-                part=item.get("part"),
-                parts=item.get("parts"),
+                concept_ids=None if part_pages else item.get("pages_ids"),
                 trigger=trigger,
+                part_pages=part_pages,
             )
             self._add_to_batch(batch, job)
         if merges:
@@ -2610,9 +2745,13 @@ class Jobs:
         part=None,
         parts=None,
         trigger=None,
+        part_pages=None,
     ):
         """Queue a job that restructures and improves one folder, or with concept_ids only those pages of it.
 
+        With part_pages (a list of page-ID lists) the folder is too large for one call: the job runs its
+        parts one after another, each seeing what the earlier ones proposed, and combines them into one
+        proposal. `part` and `parts` describe a part of a folder as jobs before grouping held it.
         Its proposal always goes to review.
         """
         model = _check_model(model)
@@ -2623,10 +2762,20 @@ class Jobs:
             concept_ids = list(dict.fromkeys(_norm(c) for c in concept_ids))
             if not concept_ids:
                 raise MaceError("VALIDATION_ERROR", "Choose at least one page to improve.")
-        if not (part and parts and parts > 1):
+        if part_pages is not None:
+            part_pages = [list(dict.fromkeys(_norm(c) for c in ids)) for ids in part_pages]
+            part_pages = [ids for ids in part_pages if ids]
+            if len(part_pages) < 2:
+                concept_ids, part_pages = (part_pages[0] if part_pages else concept_ids), None
+            else:
+                concept_ids = list(dict.fromkeys(c for ids in part_pages for c in ids))
+                part, parts = None, len(part_pages)
+        if not part_pages and not (part and parts and parts > 1):
             part = parts = None
         title = (
-            IMPROVE_PART_TITLE.format(folder=folder, part=part, parts=parts)
+            IMPROVE_PARTS_TITLE.format(folder=folder, parts=parts)
+            if part_pages
+            else IMPROVE_PART_TITLE.format(folder=folder, part=part, parts=parts)
             if part
             else IMPROVE_TITLE.format(folder=folder)
         )
@@ -2658,6 +2807,8 @@ class Jobs:
                 "concept_ids": concept_ids,
                 "part": part,
                 "parts": parts,
+                # The pages of each part, when the folder is improved in parts within this one job.
+                **({"part_pages": part_pages, "held_pages": sorted(concept_ids)} if part_pages else {}),
                 "origin": None,
                 "state": "queued",
                 "created_at": now(),
@@ -2676,16 +2827,22 @@ class Jobs:
             self._save(job)
             return self.get(project_id, job_id)
 
-    def _improve_input(self, job, guidance):
-        """(evidence, existing pages, wiki map) for an improve job, snapshotting pages with uncited content."""
+    def _improve_input(self, job, guidance, concept_ids=None, records=()):
+        """(evidence, existing pages, wiki map, earlier parts, notes) for an improve job or one of its parts.
+
+        Pages with uncited content are snapshotted. `concept_ids` names the pages of a part; `records` holds
+        what the earlier parts of the same job proposed, which the part sees in earlier_parts and in the map.
+        """
         project_id = job["project_id"]
+        concept_ids = job.get("concept_ids") if concept_ids is None else concept_ids
+        notes, earlier = [], None
         with self.store.lock(project_id):
             budget = self._input_budget()
             wiki_map = self._wiki_map(job, MAP_BYTES)
             pages = self._improve_pages(project_id)
-            if job.get("concept_ids") is not None:
+            if concept_ids is not None:
                 # A part of a folder: exactly its pages; those that are gone since are skipped.
-                chosen = set(job["concept_ids"])
+                chosen = set(concept_ids)
                 members = [p for p in pages if p["concept_id"] in chosen]
             else:
                 members = self._members(pages, job["folder"], job.get("include_subfolders", True))
@@ -2713,7 +2870,7 @@ class Jobs:
             job["bases"] = {p["concept_id"]: p["revision"] for p in context}
             job["context"] = context
             if not context:
-                return [], [], wiki_map
+                return [], [], wiki_map, None, notes
             fixed = token_count(_improve_instructions(job, guidance)) + ENVELOPE_BYTES
             room = budget - fixed - token_count(payloads(snapshots, context, wiki_map))
             if room < 0:
@@ -2723,6 +2880,10 @@ class Jobs:
                     f"is {budget:,}. Improve its subfolders separately, or raise the input budget in Settings if "
                     "the model allows. No content was published.",
                 )
+            if records:
+                # What the earlier parts proposed takes its room before the sources the pages cite.
+                wiki_map, earlier = self._earlier_parts(wiki_map, records, room)
+                room = budget - fixed - token_count(payloads(snapshots, context, wiki_map, earlier))
             current = {s["id"] for s in snapshots}
             sources = []
             for sid in dict.fromkeys(cited):
@@ -2743,10 +2904,212 @@ class Jobs:
                 )
             shortened = _fit_texts(sources, room)
             if shortened:
-                job["warnings"].append(
+                notes.append(
                     "Source texts were shortened to fit the input budget: " + ", ".join(shortened) + "."
                 )
-        return sources + snapshots, context, wiki_map
+        return sources + snapshots, context, wiki_map, earlier, notes
+
+    @staticmethod
+    def _compose(records):
+        """What the parts proposed so far, in order: ({page: (part, model item, markdown)}, retired, writers).
+
+        A later part wins on a page that several parts wrote: it saw the earlier version. A page a later part
+        retires leaves the composed pages, and chains of retirements collapse to their last page.
+        """
+        pages, retired, writers = {}, {}, {}
+        for k, record in enumerate(records, 1):
+            items = {_norm(i["concept_id"]): i for i in (record.get("proposal") or {}).get("pages", [])}
+            for cid, markdown in (record.get("pages") or {}).items():
+                pages[cid] = (k, items[cid], markdown)
+                retired.pop(cid, None)
+                writers.setdefault(cid, []).append(k)
+            for cid, into in (record.get("retired") or {}).items():
+                retired[cid] = into
+                pages.pop(cid, None)
+        return pages, _resolve_chains(retired), writers
+
+    def _earlier_parts(self, wiki_map, records, room):
+        """The map as the earlier parts leave it, and what they proposed, in full while it fits half of `room`."""
+        pages, retired, _ = self._compose(records)
+        by_id = {i["concept_id"]: i for i in wiki_map if i["concept_id"] not in retired}
+        for cid, (_, item, _) in pages.items():
+            by_id[cid] = {
+                "concept_id": cid,
+                "title": item["title"],
+                "description": str(item["description"])[:300],
+            }
+        moves = [{"concept_id": cid, "merged_into": into} for cid, into in sorted(retired.items())]
+        full = [
+            {
+                "concept_id": cid,
+                "title": item["title"],
+                "description": item["description"],
+                "body": item["body"],
+                "source_ids": item["source_ids"],
+            }
+            for cid, (_, item, _) in pages.items()
+        ]
+        earlier = {"pages": full, "retired": moves}
+        if token_count(earlier) > room // 2:
+            earlier = {
+                "pages": [{k: p[k] for k in ("concept_id", "title", "description")} for p in full],
+                "retired": moves,
+            }
+        return sorted(by_id.values(), key=lambda i: i["concept_id"]), earlier
+
+    def _validate_part(self, job, record, records):
+        """Check one part's proposal against its pages and the pages earlier parts gave it in full."""
+        pages, _, _ = self._compose(records)
+        own = {c["concept_id"] for c in record["context"]}
+        given = [
+            {
+                "concept_id": cid,
+                "markdown": markdown,
+                "revision": None,
+                "sources": okf.parse(markdown, cid + ".md")[0].get("sources") or [],
+            }
+            for cid, (_, _, markdown) in pages.items()
+            if cid in set(record.get("given") or []) and cid not in own
+        ]
+        snapshots = {s["id"]: s for r in [*records, record] for s in r.get("snapshots") or []}
+        shim = {
+            "project_id": job["project_id"],
+            "proposal": record["proposal"],
+            "warnings": [],
+            "context": record["context"] + given,
+            "snapshots": list(snapshots.values()),
+            "bases": dict(record.get("bases") or {}),
+            "model": job.get("model"),
+            "requested_model": job.get("requested_model"),
+        }
+        pages, _, _, retired = self._validate(shim, [])
+        return pages, retired
+
+    def _combine(self, job, records):
+        """One proposal from every part's: pages composed in order, retirements unioned, links redirected."""
+        pages, retired, writers = self._compose(records)
+        context, bases, snapshots = {}, {}, {}
+        for record in records:
+            for page in record["context"]:
+                context.setdefault(page["concept_id"], page)
+            bases.update(record.get("bases") or {})
+            snapshots.update({s["id"]: s for s in record.get("snapshots") or []})
+        reasons = {
+            _norm(i["concept_id"]): i.get("reason", "")
+            for record in records
+            for i in (record.get("proposal") or {}).get("retired", [])
+            if isinstance(i, dict)
+        }
+        items = [
+            {**item, "concept_id": cid, "body": okf.redirect(cid, item["body"], retired)}
+            for cid, (_, item, _) in pages.items()
+        ]
+        warnings = []
+        for k, record in enumerate(records, 1):
+            for note in [*record.get("warnings", []), *(record.get("proposal") or {}).get("warnings", [])]:
+                warnings.append(f"Part {k}: {note}")
+        overlaps = {cid: parts for cid, parts in writers.items() if len(parts) > 1 and cid in pages}
+        if overlaps:
+            warnings.append(
+                "Written by more than one part; the later part's version, which saw the earlier one, is proposed: "
+                + "; ".join(
+                    f"{cid} (parts {', '.join(map(str, parts))})" for cid, parts in sorted(overlaps.items())
+                )
+                + "."
+            )
+        proposal = {
+            "pages": items,
+            # A page an earlier part created and a later part retired never existed: only links to it move.
+            "retired": [
+                {"concept_id": cid, "merged_into": into, "reason": reasons.get(cid, "")}
+                for cid, into in retired.items()
+                if cid in context
+            ],
+            "warnings": warnings,
+            "needs_review": any((r.get("proposal") or {}).get("needs_review") for r in records),
+        }
+        usage = {"total_tokens": sum((r.get("usage") or {}).get("total_tokens", 0) for r in records)}
+        usage["parts"] = [r.get("usage") or {} for r in records]
+        return {
+            "proposal": proposal,
+            "usage": usage,
+            "context": list(context.values()),
+            "bases": bases,
+            "snapshots": list(snapshots.values()),
+            "part_overlaps": overlaps,
+        }
+
+    async def _improve_parts(self, job, stage, guidance):
+        """Run the parts of a folder one after another, each seeing what the earlier ones proposed, then
+        combine them into the job's one proposal. Returns False when the job waits instead.
+
+        Each part's reply is kept in staging, so a retry resumes at the part that failed.
+        """
+        blocking = asyncio.to_thread
+        records = []
+        for k, concept_ids in enumerate(job["part_pages"], 1):
+            job["part"] = k
+            part_file = stage / f"part-{k}.json"
+            if part_file.exists():
+                record = json.loads(await blocking(part_file.read_text))
+            else:
+                if not records:
+                    # Wait before the first call, not after the last: a page of the folder in another review
+                    # would discard every part's reply.
+                    if await blocking(self._park, job, set(job.get("concept_ids") or [])):
+                        return False
+                    # Until it is reviewed, the folder's pages are pending for other jobs, as in a review.
+                    job["held_pages"] = sorted(job.get("concept_ids") or [])
+                await blocking(self._transition, job, "synthesizing", "selecting")
+                evidence, context, wiki_map, earlier, notes = await blocking(
+                    self._improve_input, job, guidance, concept_ids, records
+                )
+                record = {
+                    "context": context,
+                    "bases": job["bases"],
+                    "snapshots": job["snapshots"],
+                    "warnings": notes,
+                    "given": [p["concept_id"] for p in (earlier or {}).get("pages", []) if "body" in p],
+                    "usage": {},
+                    "proposal": {"pages": [], "retired": [], "warnings": [], "needs_review": False},
+                }
+                if context:
+                    await blocking(self._transition, job, "synthesizing")
+                    record["proposal"], record["usage"] = await self.provider.structured(
+                        payloads(evidence, context, wiki_map, earlier),
+                        _improve_instructions(job, guidance),
+                        Proposal,
+                    )
+                else:
+                    record["warnings"] = [f"{_improve_label(job)} has no pages to improve."]
+                await blocking(atomic_write, part_file, dumps(record).encode())
+                await blocking(self._save_running, job)
+            if "pages" not in record:
+                await blocking(self._transition, job, "validating")
+                try:
+                    pages, retired = await blocking(self._validate_part, job, record, records)
+                except MaceError as exc:
+                    # A reply that fails its checks would fail the same way again: a retry asks anew.
+                    if exc.code != "CANCELLED":
+                        await blocking(part_file.unlink, True)
+                    raise
+                record.update(pages=pages, retired=retired)
+                await blocking(atomic_write, part_file, dumps(record).encode())
+            records.append(record)
+        await blocking(self._transition, job, "validating", "combining")
+        combined = await blocking(self._combine, job, records)
+        job.update({k: combined[k] for k in ("context", "bases", "snapshots", "part_overlaps")})
+        job["proposal"] = combined["proposal"]
+        try:
+            await blocking(self._validate, {**job, "warnings": []}, [])
+        except MaceError as exc:
+            # The combination fails its checks: a retry asks the last part again, with the others kept.
+            if exc.code != "CANCELLED":
+                await blocking((stage / f"part-{len(records)}.json").unlink, True)
+            raise
+        await blocking(atomic_write, stage / "proposal.json", dumps(combined).encode())
+        await blocking(self._save_running, job)
+        return True
 
     async def _improve(self, job, stage):
         """Ask the model to restructure and improve a folder from its pages and sources; the owner reviews."""
@@ -2754,24 +3117,34 @@ class Jobs:
         proposal_file = stage / "proposal.json"
         guidance = self._guidance(job)
         if not proposal_file.exists():
-            await blocking(self._transition, job, "synthesizing", "selecting")
-            evidence, context, wiki_map = await blocking(self._improve_input, job, guidance)
-            if not context:
-                job.update(state="completed", warnings=[f"{_improve_label(job)} has no pages to improve."])
+            if job.get("part_pages"):
+                if not await self._improve_parts(job, stage, guidance):
+                    return
+            else:
+                await blocking(self._transition, job, "synthesizing", "selecting")
+                evidence, context, wiki_map, _, notes = await blocking(self._improve_input, job, guidance)
+                job["warnings"] += notes
+                if not context:
+                    job.update(
+                        state="completed", warnings=[f"{_improve_label(job)} has no pages to improve."]
+                    )
+                    await blocking(self._save_running, job)
+                    return
+                await blocking(self._transition, job, "synthesizing")
+                proposal, usage = await self.provider.structured(
+                    payloads(evidence, context, wiki_map), _improve_instructions(job, guidance), Proposal
+                )
+                await blocking(
+                    atomic_write, proposal_file, dumps({"proposal": proposal, "usage": usage}).encode()
+                )
                 await blocking(self._save_running, job)
-                return
-            await blocking(self._transition, job, "synthesizing")
-            proposal, usage = await self.provider.structured(
-                payloads(evidence, context, wiki_map), _improve_instructions(job, guidance), Proposal
-            )
-            await blocking(
-                atomic_write, proposal_file, dumps({"proposal": proposal, "usage": usage}).encode()
-            )
-            await blocking(self._save_running, job)
         saved = json.loads(await blocking(proposal_file.read_text))
         job.update(proposal=saved["proposal"], usage=saved["usage"])
+        # A combined proposal carries the pages its parts saw.
+        job.update({k: saved[k] for k in ("context", "bases", "snapshots", "part_overlaps") if k in saved})
         await blocking(self._transition, job, "validating")
         pages, _, _, retired = await blocking(self._validate, job, [])
+        job.pop("held_pages", None)
         if not pages and not retired:
             job["warnings"].append("The model proposed no improvements.")
             job["state"] = "completed"
@@ -2805,17 +3178,35 @@ class Jobs:
             if not row:
                 raise MaceError("JOB_NOT_FOUND", "Batch not found in this project.", 404)
             batch = json.loads(row["data"])
-            states = {
-                r["id"]: r["state"]
-                for r in db.execute("SELECT id,state FROM jobs WHERE project=?", (project_id,))
+            rows = {
+                r["id"]: r
+                for r in db.execute(
+                    """SELECT id,state,json_extract(data,'$.part') AS part,json_extract(data,'$.parts') AS parts,
+                    json_extract(data,'$.part_pages') IS NOT NULL AS grouped,json_extract(data,'$.folder') AS folder,
+                    json_extract(data,'$.stage') AS stage FROM jobs WHERE project=?""",
+                    (project_id,),
+                )
             }
         counts = dict.fromkeys(
             ("queued", "running", "waiting", "in_review", "done", "failed", "cancelled"), 0
         )
         names = {"needs_review": "in_review", "completed": "done"}
+        groups = []
         for jid in batch["job_ids"]:
-            state = states.get(jid, "cancelled")
+            row = rows.get(jid)
+            state = row["state"] if row else "cancelled"
             counts["running" if state in ACTIVE else names.get(state, state)] += 1
+            if row and row["grouped"] and state in ("queued", "waiting", *ACTIVE):
+                # A folder improved in parts is one job: its progress is the part it is on.
+                groups.append(
+                    {
+                        "job_id": jid,
+                        "folder": row["folder"],
+                        "part": row["part"] or 1,
+                        "parts": row["parts"],
+                        "stage": state if state in ("queued", "waiting") else row["stage"] or state,
+                    }
+                )
         active = counts["queued"] + counts["running"] + counts["waiting"]
         state = "running" if active else ("cancelled" if batch["cancelled_at"] else "finished")
         return {
@@ -2825,6 +3216,7 @@ class Jobs:
                 "total": len(batch["job_ids"]),
                 **counts,
                 "finished": len(batch["job_ids"]) - active,
+                "groups": groups,
             },
         }
 
@@ -2860,7 +3252,10 @@ class Jobs:
     def _reconcile(self, job):
         """At startup, settle a job the service stopped while it ran."""
         stage = self.store.project_dir(job["project_id"]) / "staging" / job["id"]
-        if job["state"] == "synthesizing" and not (stage / "proposal.json").exists():
+        replied = (stage / "proposal.json").exists() or (
+            job.get("part_pages") and (stage / f"part-{job.get('part') or 1}.json").exists()
+        )
+        if job["state"] == "synthesizing" and not replied:
             step = "choosing related pages" if job.get("stage") == "selecting" else "synthesis"
             job.update(
                 state="failed",

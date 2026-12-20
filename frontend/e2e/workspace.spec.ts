@@ -1246,6 +1246,25 @@ async function apiProject(page: any, name: string) {
   return { project, headers };
 }
 
+// The state of a project's latest run, once it is no longer running (polled through the API).
+async function finishedRun(page: any, id: string) {
+  let run: any;
+  await expect
+    .poll(
+      async () => {
+        run = (
+          await (
+            await page.request.get("/api/projects/" + id + "/batches")
+          ).json()
+        ).items[0];
+        return run?.state;
+      },
+      { timeout: 20000 },
+    )
+    .not.toBe("running");
+  return run;
+}
+
 async function ingestText(page: any, id: string, headers: any, title: string) {
   await page.request.post("/api/projects/" + id + "/ingest/text", {
     headers,
@@ -1325,12 +1344,11 @@ test("the intake panels read as a pair and project upkeep lives in Wiki health",
   await expect(estimate).toContainText("model call");
   await estimate.getByRole("button", { name: "Start", exact: true }).click();
   await expect(estimate).toHaveCount(0);
-  const runs = page.getByRole("list", { name: "Project runs" });
-  await expect(runs).toContainText("Rebuild from all sources");
-  await expect(
-    runs.getByRole("progressbar", { name: /Rebuild from all sources/ }),
-  ).toBeVisible();
-  await expect(runs).toContainText(/published|in review|Finished/);
+  // The run shows while it works and leaves the strip once it is done.
+  const rebuild = await finishedRun(page, project.id);
+  await expect(page.getByRole("list", { name: "Project runs" })).toHaveCount(0);
+  expect(rebuild.scope).toBe("all");
+  expect(rebuild.state).toBe("finished");
 
   // The tab survives a reload.
   await page.reload();
@@ -1490,14 +1508,83 @@ test("restructuring estimates each folder before it starts", async ({
   const estimate = row.getByRole("status", { name: "Estimate" });
   await expect(estimate).toContainText("model call");
   await estimate.getByRole("button", { name: "Start", exact: true }).click();
-  await expect(page.getByRole("list", { name: "Project runs" })).toContainText(
-    "Reorganise · Ops",
-  );
-  // The run finishes: the test model proposes no change.
-  await expect(page.getByRole("list", { name: "Project runs" })).toContainText(
-    "Finished",
-    { timeout: 20000 },
-  );
+  // The run finishes (the test model proposes no change) and leaves the strip.
+  const run = await finishedRun(page, project.id);
+  await expect(page.getByRole("list", { name: "Project runs" })).toHaveCount(0);
+  expect([run.scope, run.folders, run.state]).toEqual([
+    "improve",
+    ["concepts/ops"],
+    "finished",
+  ]);
+});
+
+test("a folder reorganised in parts ends as one review", async ({ page }) => {
+  const { project, headers } = await apiProject(page, "Parts");
+  // The browser-test service improves at most two pages per call: three pages make two parts.
+  for (const name of ["alpha", "beta", "gamma"])
+    await page.request.post("/api/projects/" + project.id + "/pages", {
+      headers,
+      data: {
+        concept_id: "concepts/big/" + name,
+        markdown: `---\ntype: Concept\ntitle: ${name}\n---\n\n# ${name}\n\nA fact about ${name}.\n`,
+      },
+    });
+  const estimate = await (
+    await page.request.post("/api/projects/" + project.id + "/improve", {
+      headers,
+      data: { scope: "all", confirm: false },
+    })
+  ).json();
+  expect(estimate.folders.map((f: any) => f.part)).toEqual([1, 2]);
+  const batch = await (
+    await page.request.post("/api/projects/" + project.id + "/improve", {
+      headers,
+      data: { scope: "all", confirm: true },
+    })
+  ).json();
+  expect(batch.job_ids).toHaveLength(1);
+
+  await page.goto("/#/projects/" + project.id + "/health");
+  await page.reload();
+  // Once both parts ran, the run is done: its proposal waits in Reviews, not in the strip.
+  expect((await finishedRun(page, project.id)).progress.in_review).toBe(1);
+  await expect(page.getByRole("list", { name: "Project runs" })).toHaveCount(0);
+  await page.getByRole("button", { name: /^Reviews/ }).click();
+  const list = page.getByRole("list", { name: "Proposals waiting for review" });
+  await expect(list.getByRole("listitem")).toHaveCount(1);
+  await expect(list).toContainText("Reorganise concepts/big · 2 parts");
+  await expect(list).toContainText("2 pages");
+});
+
+test("a page folded into another shows in the review as deleted", async ({
+  page,
+}) => {
+  const { project, headers } = await apiProject(page, "Folding");
+  // Three pages make two parts; "duplicate" is folded into "alpha" in the first.
+  for (const name of ["alpha", "duplicate", "zeta"])
+    await page.request.post("/api/projects/" + project.id + "/pages", {
+      headers,
+      data: {
+        concept_id: "concepts/fold/" + name,
+        markdown: `---\ntype: Concept\ntitle: ${name}\n---\n\n# ${name}\n\nOnly ${name} says this.\n`,
+      },
+    });
+  await page.request.post("/api/projects/" + project.id + "/improve", {
+    headers,
+    data: { scope: "all", confirm: true },
+  });
+  expect((await finishedRun(page, project.id)).progress.in_review).toBe(1);
+  await page.goto("/#/projects/" + project.id + "/reviews");
+  await page.reload();
+  await page.getByRole("button", { name: "Review changes" }).click();
+  await page.getByRole("tab", { name: /Pages changed/ }).click();
+  const file = page.getByRole("article", { name: "concepts/fold/alpha" });
+  await expect(file).toContainText("Folds in 1 page");
+  const gone = file.getByRole("region", {
+    name: "Deleted: concepts/fold/duplicate",
+  });
+  await expect(gone).toContainText("Only duplicate says this.");
+  await expect(gone.locator(".removed").first()).toContainText("−");
 });
 
 test("scheduled upkeep is set up in Settings and runs from there", async ({
@@ -1566,9 +1653,14 @@ test("scheduled upkeep is set up in Settings and runs from there", async ({
   await expect(pointer).toContainText(
     "Scheduled: weekly on Wednesdays at 04:30",
   );
-  const runs = page.getByRole("list", { name: "Project runs" });
-  await expect(runs).toContainText("Scheduled · Reorganise");
-  await expect(runs).toContainText("Finished", { timeout: 20000 });
+  // The scheduled run finishes and leaves the strip.
+  const scheduled = await finishedRun(page, project.id);
+  await expect(page.getByRole("list", { name: "Project runs" })).toHaveCount(0);
+  expect([scheduled.trigger, scheduled.scope, scheduled.state]).toEqual([
+    "schedule",
+    "improve",
+    "finished",
+  ]);
 
   // Turn it off again, so no later run of the suite finds it on.
   await page.request.put("/api/settings/schedule", {

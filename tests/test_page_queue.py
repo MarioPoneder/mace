@@ -28,7 +28,7 @@ async def test_a_job_for_a_page_in_review_waits_and_runs_again_afterwards(paired
     assert late["state"] == "waiting" and "proposal" not in late
     assert late["waiting"]["reason"] == "review"
     assert late["waiting"]["jobs"] == [
-        {"job_id": held["id"], "title": "held.txt", "concept_ids": ["concepts/deployment"]}
+        {"job_id": held["id"], "title": "held.txt", "concept_ids": ["concepts/deployment"], "in_review": True}
     ]
     assert late["waiting_reason"] == "Waiting for your review of concepts/deployment (in “held.txt”)."
     listed = {j["id"]: j for j in client.get(f"/api/projects/{pid}/jobs").json()["items"]}

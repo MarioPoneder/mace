@@ -16,6 +16,9 @@ export type ActiveJob = {
   pages: string[] | null;
   cancel_requested: boolean;
   waiting_reason?: string | null;
+  // A folder improved in parts: the part this job is on.
+  part?: number;
+  parts?: number;
 };
 export type Activity = {
   items: ActiveJob[];
@@ -72,6 +75,7 @@ const STAGES: Record<string, string> = {
   selecting: "Choosing related pages",
   synthesizing: "Synthesizing",
   validating: "Validating",
+  combining: "Combining the parts",
   publishing: "Publishing",
 };
 
@@ -251,7 +255,9 @@ export function ActivityStatus({
             >
               <strong>{j.title}</strong>
               <span className="muted small">
-                {j.project_name} · {stageLabel(j.stage)}
+                {j.project_name}
+                {j.parts ? ` · part ${j.part} of ${j.parts}` : ""} ·{" "}
+                {stageLabel(j.stage)}
                 {j.stage_started_at
                   ? " · " + since(j.stage_started_at, now)
                   : ""}
@@ -342,7 +348,9 @@ export function NotificationBell({
               <span className="muted small">
                 {r.project_name} · {r.pages.length} page
                 {r.pages.length === 1 ? "" : "s"}
-                {r.retired.length ? " · merges " + r.retired.length : ""}
+                {r.retired.length
+                  ? ` · folds ${r.retired.length} page${r.retired.length === 1 ? "" : "s"} into others`
+                  : ""}
                 {r.outdated ? " · based on an older version" : ""}
               </span>
             </button>
