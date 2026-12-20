@@ -210,16 +210,15 @@ async def test_rerun_leaves_out_sources_that_are_too_large(paired):
     assert estimate["too_large"][0]["source_bytes"] > estimate["too_large"][0]["limit"]
 
 
-async def test_suggest_merges_is_the_name_and_reorganise_project_an_alias(paired):
+async def test_suggest_merges_is_the_name_and_reorganise_project_is_gone(paired):
     client, app = paired
     service = app.state.service
     pid = project(client)
     job = service.call("suggest_merges", OWNER, project_id=pid)
     assert job["kind"] == "suggest_merges" and job["title"] == MERGE_TITLE == "Merge suggestions"
-    assert service.call("reorganise_project", OWNER, project_id=pid)["id"] == job["id"]
+    assert service.call("suggest_merges", OWNER, project_id=pid)["id"] == job["id"]
     assert Jobs.enqueue_reorganise is not None
     from mace.mcp_server import build_mcp
 
     tools = {t.name: t for t in await build_mcp(service).list_tools()}
-    assert "suggest_merges" in tools
-    assert tools["reorganise_project"].description.startswith("Deprecated: use suggest_merges")
+    assert "suggest_merges" in tools and "reorganise_project" not in tools

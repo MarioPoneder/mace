@@ -297,7 +297,7 @@ The initial OAuth implementation supports SDK dynamic registration (public and s
 
 ### 9.2 Tools
 
-Names and JSON schemas are the application contract. Project collections are paginated. `project_id` is mandatory for project-scoped calls; those results include their project identity. Vault request/collection tools are scoped to the owner and requesting connection.
+Names and JSON schemas are the application contract: every tool publishes an input schema, an output schema for its structured result, a title, and annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`). Project collections are paginated. `project_id` is mandatory for project-scoped calls; those results include their project identity. Vault request/collection tools are scoped to the owner and requesting connection.
 
 | Tool | Key inputs | Result / effect |
 | --- | --- | --- |
@@ -306,20 +306,25 @@ Names and JSON schemas are the application contract. Project collections are pag
 | `list_pages` | project_id, path/type/tag filters, tags (all must match), support, cursor | Page summaries and revisions, with support status and uncited block counts. |
 | `list_tags` | project_id | The project's tags and page types, each with its page count, most used first. Read-only. |
 | `read_page` | project_id, concept_id | Exact Markdown, metadata, revision, backlinks, provenance, support status, and the uncited blocks. |
-| `search` | project_id, query, filters (type, tag, tags: all must match, support), limit, optional projects (`"all"` or IDs) | Ranked full-text matches with excerpts and source/page references. With `projects`, also the connected projects in scope, each result labelled with its project. |
+| `search` | project_id, query, filters (type, tag, tags: all must match, support), limit, cursor, optional projects (`"all"` or IDs) | Ranked full-text matches with excerpts and source/page references. With `projects`, also the connected projects in scope, each result labelled with its project, in one merged ranking paginated up to 1,000 results. |
 | `get_context` | project_id, query, max_tokens, optional seed pages, optional projects (`"all"` or IDs) | Bounded context pack from one coherent project revision. With `projects`, the budget is split between `project_id` and the other connected projects in scope; passages are labelled by project and known conflicts between them are included. |
 | `list_connections` | project_id, concept_id | Accepted connections of a page to pages of other connected projects in scope (relation, topic, quotes), and its conflicts. |
-| `get_topic` | topic | A topic of the workspace topic index: the pages on it grouped by project, with summaries and conflicts, limited to the projects in scope. |
-| `list_conflicts` | optional topic, optional status | Contradictions between connected projects in scope: both claims, pages, source dates, suggested resolution and rule, status. Read-only; a suggestion is not a decision. |
-| `get_graph` | project_id, optional around, depth (1–3), sources | Pages (title, topic folder, tags, evidence support, degree) and the links between them, deduplicated, with links to merged pages redirected; limited to `around` and the pages within `depth` links when given; at most 5,000 nodes, with `truncated`. Read-only. |
+| `list_topics` | cursor, limit | The topics of the workspace topic index in scope, with their projects and page counts. |
+| `get_topic` | topic, cursor, limit | A topic of the workspace topic index: the pages on it grouped by project, with summaries and conflicts, limited to the projects in scope; paginated over its pages. `TOPIC_NOT_FOUND` for an unknown topic. |
+| `list_conflicts` | optional topic, optional status, cursor, limit | Contradictions between connected projects in scope: both claims, pages, source dates, suggested resolution and rule, status. Read-only; a suggestion is not a decision. |
+| `get_graph` | project_id, optional around, depth (1–3), sources, max_nodes (default 500, at most 5,000) | Pages (title, topic folder, tags, evidence support, degree) and the links between them, deduplicated, with links to merged pages redirected; limited to `around` and the pages within `depth` links when given; at most `max_nodes` nodes, best connected first, with `truncated` and `total_nodes`. Read-only. |
+| `get_workspace_graph` | optional projects, max_nodes | The graph of the connected projects in scope: their pages and links, and the edges between projects (accepted connections, cross-project links, open conflicts). Read-only. |
 | `list_sources` | project_id, cursor | Source IDs, versions, origin, ingestion state. |
-| `read_source` | project_id, source_id, version, optional section | Bounded normalized source content and capture metadata. |
-| `ingest_url` | project_id, url, idempotency_key | Queued job ID; write capability required. |
-| `ingest_text` | project_id, title, text, idempotency_key | Captured source and queued job ID; write capability required. |
-| `suggest_merges` | project_id | Queued "Merge suggestions" job that proposes merging pages covering the same topic; always reviewed by the owner; write capability required. `reorganise_project` is a deprecated alias for one release. |
+| `read_source` | project_id, source_id, version, optional section | Bounded normalized source content and capture metadata. A section outside 0 to `sections - 1` is `VALIDATION_ERROR`; an unknown source `SOURCE_NOT_FOUND`. |
+| `ingest_url` | project_id, url, optional idempotency_key | Queued job ID; write capability required. |
+| `ingest_text` | project_id, title, text, optional idempotency_key | Captured source and queued job ID; write capability required. |
+| `ingest_texts` | project_id, items (1–20 of title, text, optional idempotency_key) | One result per item: queued job ID or that item's error, with the limits and quotas of `ingest_text`; write capability required. |
+| `suggest_merges` | project_id | Queued "Merge suggestions" job that proposes merging pages covering the same topic; always reviewed by the owner; write capability required. |
 | `get_job` | project_id, job_id | State, progress, warnings, affected pages, usage. |
+| `list_jobs` | project_id, optional state, cursor, limit | Job summaries, newest first: kind, title, state, stage, actor, pages, error code. |
+| `list_reviews` | project_id | Proposals waiting for the owner's review: synthesis and merge jobs and page edits MACE proposed, with pages and who proposed them. |
 | `cancel_job` | project_id, job_id | Requests cancellation before publication; write capability required. A job waiting for the owner's review cannot be cancelled by an agent. |
-| `create_page` | project_id, concept_id, markdown, idempotency_key | Validated new page; write capability required. |
+| `create_page` | project_id, concept_id, markdown, optional idempotency_key | Validated new page; write capability required. |
 | `update_page` | project_id, concept_id, markdown, expected_revision | Conditional update; write capability required. |
 | `request_vault_access` | purpose, mode (`fields` or `document`), optional field names and known vault_name | Expiring request ID, status, an instruction for the owner, and current limits. No approval URL. An unknown vault_name gives the same response as a known one. No vault browsing or automatic content access. |
 | `request_vault_import` | purpose, filename, base64 file, agent-extracted fields, optional title/tags/vault_name | Expiring request ID without an approval URL; requires write capability. Owner reviews and encrypts locally in the workspace. No MACE model call. |
@@ -329,7 +334,9 @@ Knowledge file upload uses the browser/application API. Confidential vault impor
 
 **Open decision (2026-12-19): direct page writes by agents.** Today `create_page` and `update_page` publish at once and need no stored source, and `mace:write` grants them together with ingestion. In practice an agent wrote pages with unsupported statements and no stored sources while ingestion was unavailable, and later synthesis could only propose revisions to them. New pages from every writer now go under `concepts/` (§5.3). Proposed for v1, not yet decided: agent page writes go to review by default, and an ingest-only grant lets a connection add sources without writing pages. MACE also has no way to delete a page, in the browser or over MCP.
 
-Expose read-only resources such as `mace://projects/{project_id}/index` and `mace://projects/{project_id}/pages/{concept_id}` with appropriate MIME types. Resource and tool reads enforce identical project and credential checks.
+Without an idempotency key a retried ingestion may queue a duplicate. Paid model runs on demand (Find evidence, Improve) are not MCP tools; they stay with the owner.
+
+Expose read-only resources `mace://projects/{project_id}/index`, `mace://projects/{project_id}/pages/{concept_id}` and `mace://projects/{project_id}/sources/{source_id}` as Markdown; `resources/list` names the index of each project in scope. Resource and tool reads enforce identical project and credential checks; a failed resource read is a JSON-RPC error whose `data.code` is the application error code. Prompts `research_question`, `add_source` and `check_contradictions` describe the common agent workflows.
 
 ### 9.3 Context-pack behavior
 
@@ -337,7 +344,7 @@ Retrieval is deterministic and LLM-free in the MVP: full-text ranking, exact tit
 
 Return `project_id`, query, passages, concept IDs, headings, source references, trust/lifecycle warnings, token count, and `truncated`. Automatic retrieval and link expansion use current concepts, excluding captured reference text and generated indexes/logs. Explicit seed pages may request source text. Never truncate silently. Preserve citations with selected passages. When nothing relevant fits or matches, return an explicit empty result rather than invented context. Deprecated or draft content is excluded by default but can be requested; unverified published content remains retrievable with its status visible.
 
-Application errors include `PROJECT_NOT_FOUND`, `PAGE_NOT_FOUND`, `VALIDATION_ERROR`, `REVISION_CONFLICT`, `UNSUPPORTED_FORMAT`, `LIMIT_EXCEEDED`, `SOURCE_NOT_FOUND`, `STAGING_MISSING`, `AUTH_REQUIRED`, `FORBIDDEN`, and `PROVIDER_ERROR`. MCP maps these to structured tool-error results; HTTP endpoints use appropriate status codes. Error bodies never expose credentials or arbitrary host paths.
+Application errors include `PROJECT_NOT_FOUND`, `PAGE_NOT_FOUND`, `JOB_NOT_FOUND`, `TOPIC_NOT_FOUND`, `VALIDATION_ERROR`, `REVISION_CONFLICT`, `UNSUPPORTED_FORMAT`, `LIMIT_EXCEEDED`, `SOURCE_NOT_FOUND`, `STAGING_MISSING`, `AUTH_REQUIRED`, `FORBIDDEN`, and `PROVIDER_ERROR`. MCP maps these to structured tool-error results; an unexpected failure is `INTERNAL_ERROR` with a generic message, logged on the server. HTTP endpoints use appropriate status codes. Error bodies never expose credentials or arbitrary host paths.
 
 ### 9.4 Named encrypted document vaults
 

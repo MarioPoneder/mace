@@ -98,7 +98,7 @@ async def test_agents_see_connections_only_inside_their_scope(client, setup):
         service.call("list_connections", alone, project_id=ids["North"], concept_id="concepts/acme")["items"]
         == []
     )
-    assert refused(service, alone, "get_topic", topic="acme")["error"]["code"] == "NOT_FOUND"
+    assert refused(service, alone, "get_topic", topic="acme")["error"]["code"] == "TOPIC_NOT_FOUND"
     assert (
         refused(service, alone, "list_connections", project_id=ids["South"], concept_id="concepts/acme")[
             "error"
