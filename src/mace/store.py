@@ -1906,6 +1906,8 @@ class Store:
             page_path(around)
         if not isinstance(depth, int) or isinstance(depth, bool) or not 1 <= depth <= GRAPH_DEPTH:
             raise MaceError("VALIDATION_ERROR", f"depth must be from 1 to {GRAPH_DEPTH}.")
+        if not isinstance(max_nodes, int) or isinstance(max_nodes, bool) or not 1 <= max_nodes <= GRAPH_NODES:
+            raise MaceError("VALIDATION_ERROR", f"max_nodes must be from 1 to {GRAPH_NODES}.")
         with self.lock(project_id):
             self.project(project_id)
             with self.sql() as db:
@@ -2012,7 +2014,8 @@ class Store:
         for source, target, _ in edges:
             nodes[source]["degree"] += 1
             nodes[target]["degree"] += 1
-        truncated = len(nodes) > max_nodes
+        total = len(nodes)
+        truncated = total > max_nodes
         if truncated:
             # Keep the best connected nodes, pages before sources, so the shape of the wiki survives.
             ranked = sorted(nodes.values(), key=lambda n: (n["kind"] != "page", -n["degree"], n["id"]))
@@ -2023,6 +2026,7 @@ class Store:
             "nodes": sorted(nodes.values(), key=lambda n: n["id"]),
             "edges": [{"source": s, "target": t, "kind": k} for s, t, k in sorted(edges)],
             "truncated": truncated,
+            "total_nodes": total,
         }
 
     def read_source(self, project_id, source_id, version=None, section=None):
@@ -2045,11 +2049,15 @@ class Store:
             if version:
                 candidates = [safe_path(root, version + ".md")]
             if not candidates or not candidates[0].is_file():
-                raise MaceError("PAGE_NOT_FOUND", "Source version not found.", 404)
+                raise MaceError("SOURCE_NOT_FOUND", "Source version not found.", 404)
             meta, body = okf.parse(candidates[0].read_text(), candidates[0].name)
             sections = re.split(r"(?=^#{1,6} )", body, flags=re.M)
-            if section is not None and section < 0:
-                raise MaceError("VALIDATION_ERROR", "Section index must be non-negative.")
+            if section is not None and not 0 <= section < len(sections):
+                raise MaceError(
+                    "VALIDATION_ERROR",
+                    f"Section index must be from 0 to {len(sections) - 1}.",
+                    sections=len(sections),
+                )
             selected = sections[section : section + 1] if section is not None else sections
             text = "".join(selected)
             return {
