@@ -349,3 +349,199 @@ def normalize_page(markdown, path):
         return markdown
     meta["tags"] = normalize_tags(meta["tags"])
     return render(meta, body)
+
+
+# Support flags: which content blocks of a page cite evidence. Deterministic, no model.
+SUPPORT_STATES = ("supported", "partial", "unsupported")
+FOOTNOTE_REF = re.compile(r"\[\^([^\]\[\n]+)\](?!:)")
+FOOTNOTE_DEF = re.compile(r"^ {0,3}\[\^([^\]\[\n]+)\]:(.*)$")
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+ATX_HEADING = re.compile(r"^ {0,3}#{1,6}(\s|$)")
+SETEXT = re.compile(r"^ {0,3}(=+|-+)\s*$")
+RULE = re.compile(r"^ {0,3}([-*_])(\s*\1){2,}\s*$")
+LIST_ITEM = re.compile(r"^\s*([-*+]|\d{1,9}[.)])(\s+|$)")
+TABLE_SEPARATOR = re.compile(r"^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$")
+REFERENCE_ID = re.compile(r"references/([^/\s)\]]+)/")
+# Autolinks and wikilinks. Inline links and images are found with inline_links, in one pass. Each
+# class excludes the character that opens the next match, so no pattern scans to the end of a line
+# from every opening character.
+OTHER_LINKS = re.compile(r"<[a-z][a-z0-9+.-]*:[^<>\s]*>|\[\[[^\[\]\n]*\]\]", re.I)
+NAVIGATION = re.compile(r"^(see( also)?|related( pages)?|more|next|previous|back( to)?)?$")
+EXCERPT_CHARS = 120
+
+
+def content_blocks(body):
+    """The content blocks of a page body: [(first line, last line, text)], lines 1-based in the body.
+
+    Paragraphs, list items, table rows and blockquote paragraphs. Headings, code (fenced or
+    indented), footnote definitions, horizontal rules, HTML comments, table headers and blocks that
+    are only links or images are left out.
+    """
+    lines = body.split("\n")
+    blocks, current = [], None  # current: [kind, start, end, [texts]]
+    fence = None
+    comment = in_footnote = False
+    previous_blank, last_kind = True, None
+
+    def close():
+        nonlocal current
+        if current is not None:
+            blocks.append(current)
+            last = current
+            current = None
+            return last
+        return None
+
+    for number, raw in enumerate(lines, 1):
+        line = raw.rstrip("\r")
+        stripped = line.strip()
+        if fence:
+            if re.match(r"^ {0,3}" + re.escape(fence[0]) + "{" + str(len(fence)) + r",}\s*$", line):
+                fence = None
+            continue
+        if comment:
+            if "-->" in line:
+                comment = False
+            previous_blank = False
+            continue
+        if not stripped:
+            close()
+            previous_blank = True
+            continue
+        if match := FENCE.match(line):
+            close()
+            fence, previous_blank, last_kind = match.group(1), False, "code"
+            continue
+        if stripped.startswith("<!--"):
+            close()
+            comment = "-->" not in stripped[4:]
+            previous_blank, last_kind = False, "comment"
+            continue
+        indented = line.startswith(("    ", "\t"))
+        if in_footnote and (not previous_blank or indented):
+            previous_blank = False
+            continue  # A footnote definition and its continuation lines.
+        in_footnote = False
+        if FOOTNOTE_DEF.match(line):
+            close()
+            in_footnote, previous_blank, last_kind = True, False, "footnote"
+            continue
+        if indented and current is None and (last_kind == "code" or (previous_blank and last_kind != "item")):
+            close()
+            previous_blank, last_kind = False, "code"
+            continue  # Indented code.
+        if ATX_HEADING.match(line):
+            close()
+            previous_blank, last_kind = False, "heading"
+            continue
+        if current is not None and current[0] == "paragraph" and SETEXT.match(line):
+            current = None  # The paragraph was a setext heading.
+            previous_blank, last_kind = False, "heading"
+            continue
+        if RULE.match(line):
+            close()
+            previous_blank, last_kind = False, "rule"
+            continue
+        if stripped.startswith(">"):
+            text = re.sub(r"^(\s*>\s?)+", "", line).strip()
+            if not text:
+                close()
+            elif current is not None and current[0] == "quote":
+                current[2], current[3] = number, current[3] + [text]
+            else:
+                close()
+                current = ["quote", number, number, [text]]
+            previous_blank, last_kind = False, "quote"
+            continue
+        if stripped.startswith("|"):
+            close()
+            following = lines[number].rstrip("\r") if number < len(lines) else ""
+            if not TABLE_SEPARATOR.match(stripped) and not (
+                TABLE_SEPARATOR.match(following.strip()) and following.strip().startswith(("|", ":", "-"))
+            ):
+                blocks.append(["row", number, number, [stripped]])
+            previous_blank, last_kind = False, "row"
+            continue
+        if LIST_ITEM.match(line):
+            close()
+            current = ["item", number, number, [LIST_ITEM.sub("", line, count=1).strip()]]
+            previous_blank, last_kind = False, "item"
+            continue
+        if current is not None and current[0] in ("paragraph", "item") and not previous_blank:
+            current[2], current[3] = number, current[3] + [stripped]
+        else:
+            close()
+            # A paragraph inside a list item, after a blank line, is a block of its own.
+            current = ["paragraph", number, number, [stripped]]
+            if not indented:
+                last_kind = "paragraph"
+        previous_blank = False
+    close()
+    result = []
+    for _, start, end, texts in blocks:
+        text = " ".join(t for t in texts if t)
+        rest = without_links(FOOTNOTE_REF.sub(" ", text))
+        if not re.search(r"\w", rest):
+            continue
+        words = " ".join(re.findall(r"\w+", rest.lower()))
+        if NAVIGATION.match(words) and rest != text:
+            continue
+        result.append((start, end, text))
+    return result
+
+
+def without_links(text):
+    """The text with its links and images removed: images are read as links, in one pass."""
+    return OTHER_LINKS.sub(" ", rewrite_links(text.replace("![", " ["), lambda link, href: " "))
+
+
+def footnote_definitions(body):
+    """{label: definition text} for the footnote definitions of a body."""
+    return {m.group(1): m.group(2) for line in body.split("\n") if (m := FOOTNOTE_DEF.match(line))}
+
+
+def support(body, snapshot_ids=()):
+    """(status, uncited blocks) of a page body; each uncited block is (start line, end line, text).
+
+    A block is cited when it has a footnote reference with a matching definition that does not
+    point to a page snapshot: a snapshot is what a page said, not evidence for it.
+    """
+    snapshots = set(snapshot_ids)
+    definitions = footnote_definitions(body)
+
+    def evidence(label):
+        if label not in definitions or label in snapshots:
+            return False
+        return not any(sid in snapshots for sid in REFERENCE_ID.findall(definitions[label]))
+
+    blocks = content_blocks(body)
+    uncited = [b for b in blocks if not any(evidence(label) for label in FOOTNOTE_REF.findall(b[2]))]
+    if not uncited:
+        status = "supported"
+    elif len(uncited) == len(blocks):
+        status = "unsupported"
+    else:
+        status = "partial"
+    return status, uncited
+
+
+def uncited_ranges(markdown, body, snapshot_ids=()):
+    """Uncited blocks as {start_line, end_line, excerpt}, with lines counted in the full Markdown."""
+    offset = markdown[: len(markdown) - len(body)].count("\n") if markdown.endswith(body) else 0
+    _, uncited = support(body, snapshot_ids)
+    return [
+        {
+            "start_line": start + offset,
+            "end_line": end + offset,
+            "excerpt": text if len(text) <= EXCERPT_CHARS else text[: EXCERPT_CHARS - 1] + "\u2026",
+        }
+        for start, end, text in uncited
+    ]
+
+
+def reference(title, description, source, text):
+    """A captured source version's reference page: typed metadata, a download link, and the text."""
+    return render(
+        {"type": "Reference", "title": title, "description": description, "mace": {"source": source}},
+        f"[Download original](/assets/{source['id']}/{source['hash']}.bin)\n\n" + text,
+    )

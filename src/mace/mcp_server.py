@@ -124,9 +124,14 @@ def build_mcp(service, oauth=None):
         cursor: str | None = None,
         limit: int = 100,
         tags: list[str] | None = None,
+        support: str | None = None,
     ):
         """List pages with optional path, type, and tag filters. A page matches only if it has
-        every tag in tags (and tag). Tags are compared in normalized form (see list_tags)."""
+        every tag in tags (and tag). Tags are compared in normalized form (see list_tags).
+
+        Each page has support: supported (every content block cites evidence), partial, or
+        unsupported (no block does), and uncited_blocks. Filter with support to find weak pages.
+        A citation of a page snapshot is not evidence."""
 
     @tool
     def list_tags(project_id: str):
@@ -137,7 +142,11 @@ def build_mcp(service, oauth=None):
 
     @tool
     def read_page(project_id: str, concept_id: str):
-        """Read exact Markdown, revision, backlinks, and provenance."""
+        """Read exact Markdown, revision, backlinks, and provenance.
+
+        support and uncited_blocks say how much of the page cites evidence; uncited lists the blocks
+        without it (start_line and end_line in markdown, and an excerpt). Treat uncited content as
+        unsupported claims."""
 
     @tool
     def search(
@@ -149,9 +158,11 @@ def build_mcp(service, oauth=None):
         cursor: str | None = None,
         include_inactive: bool = False,
         tags: list[str] | None = None,
+        support: str | None = None,
     ):
         """Search local full text, excluding draft/deprecated pages by default.
-        Results must have every tag in tags (and tag)."""
+        Results must have every tag in tags (and tag). support (supported, partial, or
+        unsupported) keeps only pages with that support status."""
 
     @tool
     def get_context(
