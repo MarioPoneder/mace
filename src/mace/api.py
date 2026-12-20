@@ -15,7 +15,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.datastructures import Headers
 
-from . import __version__, desktop, extract, waiting
+from . import __version__, desktop, evidence, extract, waiting
 from .archives import MAX_ARCHIVE, export_project, import_project
 from .auth import BROWSER_SESSION_SECONDS, MAX_SCOPE_PROJECTS, OWNER, Credentials, principal_context
 from .errors import MaceError
@@ -189,6 +189,14 @@ class Rerun(StrictModel):
 class Improve(StrictModel):
     scope: Literal["all", "folders"] = "all"
     folders: list[str] | None = Field(default=None, max_length=200)
+    model: str | None = Field(default=None, max_length=150)
+    confirm: bool = False
+
+
+class FindEvidence(StrictModel):
+    scope: Literal["all", "folders", "page"] = "all"
+    folders: list[str] | None = Field(default=None, max_length=200)
+    concept_id: str | None = Field(default=None, max_length=1000)
     model: str | None = Field(default=None, max_length=150)
     confirm: bool = False
 
@@ -761,6 +769,19 @@ def create_app(
         if not data.confirm:
             return jobs.estimate_improve(project_id, data.scope, data.folders, data.model)
         return jobs.start_improve(project_id, OWNER.label, data.scope, data.folders, data.model)
+
+    @app.post("/api/projects/{project_id}/find-evidence")
+    def find_evidence(project_id: str, data: FindEvidence):
+        # Owner only, like improve: each run makes paid model calls. Without confirm this only
+        # estimates; nothing is queued and no model is called.
+        args = (data.scope, data.folders, data.concept_id, data.model)
+        if not data.confirm:
+            return evidence.estimate(jobs, project_id, *args)
+        return evidence.start(jobs, project_id, OWNER.label, *args)
+
+    @app.get("/api/projects/{project_id}/evidence")
+    def evidence_results(project_id: str):
+        return evidence.results(store, project_id)
 
     @app.get("/api/projects/{project_id}/folders")
     def folders(project_id: str):

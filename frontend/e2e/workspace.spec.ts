@@ -1465,18 +1465,22 @@ test("pages without supporting evidence are flagged, filtered and explained", as
       read.uncited.length,
     );
     await expect(page.locator(".prose .uncited-block").first()).toBeVisible();
-    await banner.getByRole("button", { name: /Fix in Wiki health/ }).click();
+    // Find evidence for this page shows its cost first, in the banner.
+    await banner.getByRole("button", { name: "Find evidence" }).click();
+    await expect(
+      banner.getByRole("status", { name: "Estimate" }),
+    ).toContainText("without a citation");
+    await banner.getByRole("button", { name: "Cancel" }).click();
+    await banner.getByRole("button", { name: /Open Wiki health/ }).click();
     await expect(
       page.getByRole("heading", { name: "Wiki health", level: 1 }),
     ).toBeVisible();
     const focused = page.locator(".health-folders > li.focused");
     await expect(focused).toBeVisible();
     await expect(
-      focused.getByRole("status", { name: "Estimate" }),
-    ).toContainText("model call");
-    await expect(
       focused.getByRole("button", {
         name: flagged.title || flagged.concept_id,
+        exact: true,
       }),
     ).toBeVisible();
   }
@@ -1501,7 +1505,7 @@ test("restructuring estimates each folder before it starts", async ({
   test.skip(probe.status() === 404, "needs feat/improve-backend");
   await page.goto("/#/projects/" + project.id + "/health");
   await page.reload();
-  const row = page.locator(".health-folders > li").filter({ hasText: "Ops" });
+  const row = page.locator(".health-structure > li").filter({ hasText: "Ops" });
   await expect(row).toContainText(/\d+ pages?/);
   await row.getByRole("button", { name: "Reorganise…" }).click();
   const estimate = row.getByRole("status", { name: "Estimate" });
@@ -1584,6 +1588,67 @@ test("a page folded into another shows in the review as deleted", async ({
   });
   await expect(gone).toContainText("Only duplicate says this.");
   await expect(gone.locator(".removed").first()).toContainText("−");
+});
+
+test("finding evidence proposes citations for review and lists what nothing backs", async ({
+  page,
+}) => {
+  const { project, headers } = await apiProject(page, "Find evidence");
+  await ingestText(page, project.id, headers, "Deployment guide");
+  await page.request.post("/api/projects/" + project.id + "/pages", {
+    headers,
+    data: {
+      concept_id: "concepts/ops/runbook",
+      markdown:
+        "---\ntype: Concept\ntitle: Runbook\n---\n\n# Runbook\n\nRun staging before production every time.\n\nThe moon is made of cheese.\n",
+    },
+  });
+  await page.goto("/#/projects/" + project.id + "/health");
+  await page.reload();
+  const row = page.locator(".health-folders > li").filter({ hasText: "Ops" });
+  await expect(row).toContainText("1 page · 1 lacking evidence");
+  await row.getByRole("button", { name: "Find evidence…" }).click();
+  const estimate = row.getByRole("status", { name: "Estimate" });
+  await expect(estimate).toContainText("2 paragraphs without a citation");
+  await expect(estimate).toContainText("1 model call");
+  await estimate.getByRole("button", { name: "Start", exact: true }).click();
+  // Once done, the run leaves the runs list: its citations wait in Reviews.
+  expect((await finishedRun(page, project.id)).progress.in_review).toBe(1);
+  await expect(page.getByRole("list", { name: "Project runs" })).toHaveCount(0);
+
+  // The paragraph no source backs is listed under its page, with what to do about it.
+  await row.getByRole("button", { name: "Ops" }).click();
+  const checked = row.getByRole("list", {
+    name: "Checked paragraphs of Runbook",
+  });
+  await expect(checked).toContainText("No evidence found", { timeout: 10000 });
+  await expect(checked).toContainText("The moon is made of cheese.");
+  await expect(checked).not.toContainText("Run staging");
+  await expect(
+    row.getByRole("button", { name: "Mark as verified" }),
+  ).toBeVisible();
+  await expect(row.getByRole("button", { name: "Add a source" })).toBeVisible();
+
+  // The citation waits for review, as a diff that only adds the footnote.
+  await page.goto("/#/projects/" + project.id + "/reviews");
+  await page.reload();
+  const item = page
+    .getByRole("list", { name: "Proposals waiting for review" })
+    .locator("li")
+    .filter({ hasText: "Find evidence · concepts/ops" });
+  await expect(item).toContainText("Find evidence");
+  await item.getByRole("button", { name: "Review changes" }).click();
+  const review = page.getByRole("dialog", { name: "Review proposed changes" });
+  await expect(review).toBeVisible();
+  const added = review.locator(".diff-table tr.diff-add");
+  await expect(
+    added.filter({
+      hasText: "Run staging before production every time.[^src-",
+    }),
+  ).not.toHaveCount(0);
+  await expect(
+    review.locator(".diff-table tr.diff-del").filter({ hasText: "moon" }),
+  ).toHaveCount(0);
 });
 
 test("scheduled upkeep is set up in Settings and runs from there", async ({

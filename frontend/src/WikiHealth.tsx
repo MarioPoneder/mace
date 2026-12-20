@@ -1,15 +1,25 @@
 import { useEffect, useId, useRef, useState } from "react";
 import {
   AlertTriangle,
-  ChevronDown,
   ChevronRight,
   CopyCheck,
   FileText,
+  FilePlus2,
   FolderTree,
   RefreshCw,
+  SearchCheck,
   ShieldCheck,
 } from "lucide-react";
 import { api, ApiError } from "./api";
+import {
+  EVIDENCE_STARTED,
+  EvidenceEstimate,
+  EvidenceEstimateView,
+  EvidenceResult,
+  EvidenceTarget,
+  evidenceEstimate,
+  startEvidence,
+} from "./FindEvidence";
 import { BatchStrip } from "./BatchStrip";
 import { SchedulePointer } from "./Schedule";
 import { Combobox } from "./Combobox";
@@ -18,6 +28,7 @@ import { SUPPORT_LABEL, supportHint } from "./PageList";
 // What a page in the wiki list carries that this screen reads.
 type HealthPage = {
   concept_id: string;
+  revision?: string;
   title?: string;
   support?: "supported" | "partial" | "unsupported" | null;
   uncited_blocks?: number | null;
@@ -65,7 +76,13 @@ type RerunEstimate = {
 // One action waiting for the owner to start it, with what it would cost.
 type Plan =
   | { kind: "improve"; folders: string[] | "all"; data: ImproveEstimate }
-  | { kind: "rerun"; scope: "all" | "failed"; data: RerunEstimate };
+  | { kind: "rerun"; scope: "all" | "failed"; data: RerunEstimate }
+  | {
+      kind: "evidence";
+      key: string;
+      target: EvidenceTarget;
+      data: EvidenceEstimate;
+    };
 
 const fmt = (n: number | undefined | null) => (n ?? 0).toLocaleString();
 const plural = (n: number, one: string, many = one + "s") =>
@@ -121,6 +138,8 @@ export function WikiHealth({
   onOpenSettings,
   onOpenPage,
   onReview,
+  onAddSource,
+  onChanged,
 }: {
   prefix: string;
   readOnly: boolean;
@@ -135,6 +154,10 @@ export function WikiHealth({
   onOpenSettings: () => void;
   onOpenPage: (cid: string) => void;
   onReview: (jobId: string) => void;
+  // Add knowledge, for a paragraph no source backs.
+  onAddSource: () => void;
+  // Reload the project's pages after a change made here, such as a verification.
+  onChanged: () => Promise<void>;
 }) {
   const id = useId();
   const [settings, setSettings] = useState<{
@@ -149,7 +172,22 @@ export function WikiHealth({
   const [pending, setPending] = useState<string | null>(null);
   const [open, setOpen] = useState<string[]>(focus ? [focus] : []);
   const [batchesVersion, setBatchesVersion] = useState(0);
+  // Paragraphs a Find evidence run found nothing for, or found contradicted.
+  const [results, setResults] = useState<EvidenceResult[]>([]);
   const focused = useRef<HTMLLIElement>(null);
+
+  async function loadResults() {
+    try {
+      setResults(
+        (await api<{ items: EvidenceResult[] }>(prefix + "/evidence")).items,
+      );
+    } catch {
+      // An older service keeps no results: the list stays empty.
+    }
+  }
+  useEffect(() => {
+    void loadResults();
+  }, [prefix, version]);
 
   useEffect(() => {
     api("/settings")
@@ -164,12 +202,11 @@ export function WikiHealth({
   }, []);
   // A changed model changes every estimate.
   useEffect(() => setPlan(null), [model]);
-  // Arriving from a page's banner: open that folder and show what reorganising it costs.
+  // Arriving from a page's banner: open that folder's pages lacking evidence.
   useEffect(() => {
     if (!focus) return;
     setOpen((o) => (o.includes(focus) ? o : [...o, focus]));
     focused.current?.scrollIntoView({ block: "center" });
-    void estimateImprove([focus]);
   }, [focus]);
 
   const modelBody = () => (model.trim() ? { model: model.trim() } : {});
@@ -210,11 +247,30 @@ export function WikiHealth({
       setPlan({ kind: "rerun", scope, data });
     });
   }
+  function estimateEvidence(key: string, target: EvidenceTarget) {
+    return act(key, async () => {
+      const data = await evidenceEstimate(prefix, target, model.trim());
+      setPlan({ kind: "evidence", key, target, data });
+    });
+  }
+  function verify(p: EvidenceResult) {
+    void act("verify:" + p.concept_id, async () => {
+      await api(prefix + "/verification", "POST", {
+        concept_id: p.concept_id,
+        expected_revision: p.revision,
+      });
+      await onChanged();
+      await loadResults();
+    });
+  }
   function start() {
     if (!plan) return;
     void act("start", async () => {
       let message: string;
-      if (plan.kind === "improve") {
+      if (plan.kind === "evidence") {
+        await startEvidence(prefix, plan.target, model.trim());
+        message = EVIDENCE_STARTED;
+      } else if (plan.kind === "improve") {
         await api(prefix + "/improve", "POST", {
           ...(plan.folders === "all"
             ? { scope: "all" }
@@ -256,12 +312,14 @@ export function WikiHealth({
   for (const p of rated) counts[p.support!] += 1;
   for (const p of pages) {
     const f = topicFolder(p.concept_id);
-    if (!f) continue;
+    // A folder's generated index is not one of its pages.
+    if (!f || p.concept_id.split("/").pop() === "index") continue;
     byFolder.set(f, [...(byFolder.get(f) || []), p]);
   }
   const folders = [...byFolder].sort(([a], [b]) =>
     a === "concepts" ? -1 : b === "concepts" ? 1 : a.localeCompare(b),
   );
+  const lacking = counts.partial + counts.unsupported;
   const failed = failedSources(jobs);
   const merges = jobs.find((j) => j.kind === "suggest_merges");
   const checking = !!merges && UNFINISHED.includes(merges.state);
@@ -292,14 +350,30 @@ export function WikiHealth({
   const busy = pending !== null;
   const planFor = (key: string) =>
     plan &&
-    (plan.kind === "improve"
-      ? key ===
-        (plan.folders === "all" ? "improve:all" : "improve:" + plan.folders[0])
-      : key === "rerun:" + plan.scope);
+    (plan.kind === "evidence"
+      ? key === plan.key
+      : plan.kind === "improve"
+        ? key ===
+          (plan.folders === "all"
+            ? "improve:all"
+            : "improve:" + plan.folders[0])
+        : key === "rerun:" + plan.scope);
 
   // The estimate of one action and its Start, shown where that action was asked for.
   function Estimate() {
     if (!plan) return null;
+    if (plan.kind === "evidence")
+      return (
+        <EvidenceEstimateView
+          data={plan.data}
+          settingsModel={settingsModel}
+          busy={busy}
+          readOnly={readOnly}
+          starting={pending === "start"}
+          onCancel={() => setPlan(null)}
+          onStart={start}
+        />
+      );
     const usage = (d: ImproveEstimate | RerunEstimate) => (
       <p className="muted small">
         Up to about {fmt(d.approx_input_tokens)} input tokens
@@ -454,25 +528,28 @@ export function WikiHealth({
           <h2 id={id + "evidence"}>
             <ShieldCheck size={18} /> Evidence
           </h2>
-          {folders.length > 0 && (
+          {lacking > 0 && (
             <div className="actions">
               <button
                 disabled={busy || readOnly}
-                onClick={() => void estimateImprove("all")}
+                onClick={() =>
+                  void estimateEvidence("evidence:all", { scope: "all" })
+                }
               >
-                {pending === "improve:all"
+                {pending === "evidence:all"
                   ? "Estimating…"
-                  : "Reorganise all folders…"}
+                  : "Find evidence in all folders…"}
               </button>
             </div>
           )}
         </div>
         <p className="muted small">
-          A paragraph is supported when it cites a source. Reorganising a folder
-          rewrites its pages from their sources: it merges, splits, renames and
-          links them, and lists what still has no evidence.
+          A paragraph is supported when it cites a source. Find evidence looks
+          for each paragraph without a citation in this project's sources and
+          proposes a footnote where one backs it. It never changes wording or
+          moves pages, and you review every citation.
         </p>
-        {planFor("improve:all") && <Estimate />}
+        {planFor("evidence:all") && <Estimate />}
         {rated.length > 0 && (
           <div className="health-totals" aria-label="Evidence in this project">
             <span>
@@ -497,8 +574,8 @@ export function WikiHealth({
               const weak = list.filter(
                 (p) => p.support && p.support !== "supported",
               );
-              const expanded = open.includes(folder);
-              const key = "improve:" + folder;
+              const expanded = open.includes(folder) && weak.length > 0;
+              const key = "evidence:folder:" + folder;
               return (
                 <li
                   key={folder}
@@ -508,7 +585,7 @@ export function WikiHealth({
                   <div className="health-row">
                     <button
                       className="health-toggle"
-                      aria-expanded={expanded}
+                      aria-expanded={weak.length ? expanded : undefined}
                       disabled={!weak.length}
                       onClick={() =>
                         setOpen(
@@ -519,27 +596,199 @@ export function WikiHealth({
                       }
                     >
                       {weak.length ? (
-                        expanded ? (
-                          <ChevronDown size={16} />
-                        ) : (
-                          <ChevronRight size={16} />
-                        )
+                        <ChevronRight
+                          size={16}
+                          strokeWidth={1.75}
+                          aria-hidden="true"
+                          className={expanded ? "open" : ""}
+                        />
                       ) : (
                         <span className="chevron-space" />
                       )}
                       <span className="health-name">{folderName(folder)}</span>
                     </button>
-                    <span className="health-count">
-                      {plural(list.length, "page")}
-                    </span>
                     <span
                       className={
                         "health-status" + (weak.length ? " weak" : " ok")
                       }
                     >
+                      {plural(list.length, "page")} ·{" "}
                       {weak.length
                         ? `${fmt(weak.length)} lacking evidence`
-                        : "All supported"}
+                        : "all supported"}
+                    </span>
+                    {weak.length > 0 ? (
+                      <button
+                        disabled={busy || readOnly}
+                        onClick={() =>
+                          void estimateEvidence(key, {
+                            scope: "folders",
+                            folders: [folder],
+                          })
+                        }
+                      >
+                        {pending === key ? "Estimating…" : "Find evidence…"}
+                      </button>
+                    ) : (
+                      <span />
+                    )}
+                  </div>
+                  {planFor(key) && <Estimate />}
+                  {expanded && (
+                    <ul className="health-pages">
+                      {weak.map((p) => {
+                        const pageKey = "evidence:page:" + p.concept_id;
+                        const found = results.filter(
+                          (r) => r.concept_id === p.concept_id,
+                        );
+                        const missing = found.filter(
+                          (r) => r.outcome === "not_found",
+                        );
+                        return (
+                          <li key={p.concept_id}>
+                            <div className="health-page">
+                              <button
+                                className="link-button"
+                                onClick={() => onOpenPage(p.concept_id)}
+                              >
+                                <FileText size={14} />
+                                {p.title || p.concept_id}
+                              </button>
+                              <span
+                                className={"evidence-badge " + p.support}
+                                title={supportHint(p as any)}
+                              >
+                                {SUPPORT_LABEL[p.support!]}
+                              </span>
+                              <span className="muted small">
+                                {supportHint(p as any)}
+                              </span>
+                              <button
+                                className="small-button"
+                                disabled={busy || readOnly}
+                                aria-label={
+                                  "Find evidence for " +
+                                  (p.title || p.concept_id)
+                                }
+                                onClick={() =>
+                                  void estimateEvidence(pageKey, {
+                                    scope: "page",
+                                    concept_id: p.concept_id,
+                                  })
+                                }
+                              >
+                                <SearchCheck size={14} />
+                                {pending === pageKey
+                                  ? "Estimating…"
+                                  : "Find evidence"}
+                              </button>
+                            </div>
+                            {planFor(pageKey) && <Estimate />}
+                            {found.length > 0 && (
+                              <div className="evidence-results">
+                                <ul
+                                  aria-label={
+                                    "Checked paragraphs of " +
+                                    (p.title || p.concept_id)
+                                  }
+                                >
+                                  {found.map((r, i) => (
+                                    <li key={i} className={r.outcome}>
+                                      <span className="mono-label">
+                                        {r.outcome === "contradicted"
+                                          ? "Contradicted"
+                                          : "No evidence found"}
+                                      </span>
+                                      <span className="evidence-excerpt">
+                                        {r.excerpt}
+                                      </span>
+                                      {r.outcome === "contradicted" && (
+                                        <blockquote>
+                                          “{r.quote}”
+                                          <cite>
+                                            {r.source_title}
+                                            {r.section ? " · " + r.section : ""}
+                                          </cite>
+                                          {r.explanation && (
+                                            <span className="muted">
+                                              {r.explanation}
+                                            </span>
+                                          )}
+                                        </blockquote>
+                                      )}
+                                    </li>
+                                  ))}
+                                </ul>
+                                {missing.length > 0 && (
+                                  <div className="actions">
+                                    <button
+                                      className="small-button"
+                                      disabled={busy || readOnly}
+                                      title="You vouch for this page as it is now"
+                                      onClick={() => verify(missing[0])}
+                                    >
+                                      <ShieldCheck size={14} />
+                                      {pending === "verify:" + p.concept_id
+                                        ? "Verifying…"
+                                        : "Mark as verified"}
+                                    </button>
+                                    <button
+                                      className="small-button"
+                                      disabled={readOnly}
+                                      onClick={onAddSource}
+                                    >
+                                      <FilePlus2 size={14} /> Add a source
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+
+      <section className="health-section" aria-labelledby={id + "structure"}>
+        <div className="section-heading">
+          <h2 id={id + "structure"}>
+            <FolderTree size={18} /> Structure
+          </h2>
+          {folders.length > 0 && (
+            <div className="actions">
+              <button
+                disabled={busy || readOnly}
+                onClick={() => void estimateImprove("all")}
+              >
+                {pending === "improve:all"
+                  ? "Estimating…"
+                  : "Reorganise all folders…"}
+              </button>
+            </div>
+          )}
+        </div>
+        <p className="muted small">
+          Tidy folders: merge, split, rename, move and link pages. Each folder
+          is rewritten from its pages and their sources, and every proposal
+          waits for your review.
+        </p>
+        {planFor("improve:all") && <Estimate />}
+        {folders.length > 0 && (
+          <ul className="health-structure">
+            {folders.map(([folder, list]) => {
+              const key = "improve:" + folder;
+              return (
+                <li key={folder}>
+                  <div className="health-row">
+                    <span className="health-name">{folderName(folder)}</span>
+                    <span className="health-count">
+                      {plural(list.length, "page")}
                     </span>
                     <button
                       disabled={busy || readOnly}
@@ -548,30 +797,6 @@ export function WikiHealth({
                       {pending === key ? "Estimating…" : "Reorganise…"}
                     </button>
                   </div>
-                  {expanded && weak.length > 0 && (
-                    <ul className="health-pages">
-                      {weak.map((p) => (
-                        <li key={p.concept_id}>
-                          <button
-                            className="link-button"
-                            onClick={() => onOpenPage(p.concept_id)}
-                          >
-                            <FileText size={14} />
-                            {p.title || p.concept_id}
-                          </button>
-                          <span
-                            className={"evidence-badge " + p.support}
-                            title={supportHint(p as any)}
-                          >
-                            {SUPPORT_LABEL[p.support!]}
-                          </span>
-                          <span className="muted small">
-                            {supportHint(p as any)}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
                   {planFor(key) && <Estimate />}
                 </li>
               );
