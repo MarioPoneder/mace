@@ -15,6 +15,7 @@ export type ScheduleConfig = {
   projects: string[] | null;
   reorganise: boolean;
   duplicates: boolean;
+  connections: boolean;
 };
 
 type ProjectOutcome = {
@@ -34,6 +35,7 @@ type Run = {
   error: string | null;
   projects: ProjectOutcome[];
   counts: { started: number; skipped: number; failed: number };
+  connections?: { outcome: string; reason?: string };
 };
 
 export type ScheduleState = ScheduleConfig & {
@@ -110,6 +112,14 @@ export function runSummary(r: Run): string {
   const parts = [`${n} ${n === 1 ? "project" : "projects"} reorganised`];
   if (r.counts.skipped) parts.push(`${r.counts.skipped} skipped`);
   if (r.counts.failed) parts.push(`${r.counts.failed} failed`);
+  if (r.connections)
+    parts.push(
+      r.connections.outcome === "started"
+        ? "connections checked"
+        : r.connections.outcome === "skipped"
+          ? "connections unchanged"
+          : "connections failed",
+    );
   return parts.join(", ");
 }
 
@@ -122,6 +132,7 @@ const pick = (s: ScheduleState): ScheduleConfig => ({
   projects: s.projects,
   reorganise: s.reorganise,
   duplicates: s.duplicates,
+  connections: !!s.connections,
 });
 
 // Settings: reorganise chosen projects every day, week or month. Off until the owner turns it on.
@@ -153,7 +164,8 @@ export function ScheduleSettings({
 
   const dirty = JSON.stringify(draft) !== JSON.stringify(pick(state));
   const invalid =
-    draft.projects?.length === 0 || !(draft.reorganise || draft.duplicates);
+    draft.projects?.length === 0 ||
+    !(draft.reorganise || draft.duplicates || draft.connections);
   const set = (change: Partial<ScheduleConfig>) =>
     setDraft({ ...draft, ...change });
 
@@ -311,7 +323,15 @@ export function ScheduleSettings({
           />
           Also check for duplicates
         </label>
-        {!(draft.reorganise || draft.duplicates) && (
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={!!draft.connections}
+            onChange={(e) => set({ connections: e.target.checked })}
+          />
+          Also find connections and conflicts across projects
+        </label>
+        {!(draft.reorganise || draft.duplicates || draft.connections) && (
           <p className="muted small">Choose at least one.</p>
         )}
       </fieldset>

@@ -332,3 +332,30 @@ def test_a_removed_project_drops_out_without_widening_the_schedule(upkeep):
     assert saved["projects"] == [] and saved["enabled"] is True
     run = client.post("/api/settings/schedule/run").json()["run"]
     assert run["projects"] == []
+
+
+def test_finding_connections_is_an_option_that_skips_unchanged_projects(upkeep):
+    client, app, clock = upkeep
+    assert client.get("/api/settings/schedule").json()["connections"] is False
+    first = client.post("/api/settings/schedule/run").json()["run"]
+    assert "connections" not in first
+    save(client, reorganise=False, duplicates=False, connections=True)
+    ids = [client.post("/api/projects", json={"name": n}).json()["id"] for n in ("East", "West")]
+    run = client.post("/api/settings/schedule/run").json()["run"]
+    assert run["projects"] == [] and run["connections"] == {
+        "outcome": "skipped",
+        "reason": "too_few_projects",
+    }
+    for pid in ids:
+        client.patch(f"/api/projects/{pid}", json={"connected": True})
+    run = client.post("/api/settings/schedule/run").json()["run"]
+    assert run["connections"]["outcome"] == "started"
+    assert app.state.workspace.get_run(run["connections"]["run_id"])["trigger"] == "schedule"
+    run = client.post("/api/settings/schedule/run").json()["run"]
+    assert run["connections"]["reason"] == "unchanged"
+    write(client, ids[0], "concepts/new", "New.")
+    assert client.post("/api/settings/schedule/run").json()["run"]["connections"]["outcome"] == "started"
+    # A project that does not connect never counts as a change.
+    other = client.post("/api/projects", json={"name": "Apart"}).json()["id"]
+    write(client, other, "concepts/x", "X.")
+    assert client.post("/api/settings/schedule/run").json()["run"]["connections"]["reason"] == "unchanged"

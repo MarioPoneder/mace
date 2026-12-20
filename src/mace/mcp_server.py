@@ -159,10 +159,15 @@ def build_mcp(service, oauth=None):
         include_inactive: bool = False,
         tags: list[str] | None = None,
         support: str | None = None,
+        projects: str | list[str] | None = None,
     ):
         """Search local full text, excluding draft/deprecated pages by default.
         Results must have every tag in tags (and tag). support (supported, partial, or
-        unsupported) keeps only pages with that support status."""
+        unsupported) keeps only pages with that support status.
+
+        projects searches other projects too: "all", or a list of project IDs. Only projects
+        connected with other projects take part (when project_id is not, only it is searched);
+        each result names its project_id and project_name. One page of results, no cursor."""
 
     @tool
     def get_context(
@@ -171,8 +176,43 @@ def build_mcp(service, oauth=None):
         max_tokens: int = 8000,
         seed_pages: list[str] | None = None,
         include_inactive: bool = False,
+        projects: str | list[str] | None = None,
     ):
-        """Get cited current concepts within 512–32000 byte-v1 tokens. Sources require explicit seeds."""
+        """Get cited current concepts within 512–32000 byte-v1 tokens. Sources require explicit seeds.
+
+        projects ("all" or a list of IDs) adds connected projects: the budget is split between
+        them, each passage names its project, and known conflicts between the pages returned are
+        listed with their status. Seed pages belong to project_id."""
+
+    @tool
+    def get_graph(project_id: str, around: str | None = None, depth: int = 1, sources: bool = False):
+        """Read how pages link to each other: nodes (pages, with title, topic folder, tags,
+        evidence support and degree) and edges (links). Use it to find related pages before
+        reading them. around limits the graph to one page and the pages within depth (1 to 3)
+        links of it, in either direction; sources adds the captured sources pages cite (edges
+        of kind cites). At most 5000 nodes; truncated says when some were left out."""
+
+    @tool
+    def list_connections(project_id: str, concept_id: str):
+        """List the pages of other projects that the owner connected to this page: relation
+        (same_topic, part_of, depends_on, refines, contradicts), the topic, the other page with its
+        project, and a quote from each side, plus known conflicts. Only projects connected with
+        other projects and within this connection's scope appear. Read them with read_page on
+        their own project_id."""
+
+    @tool
+    def get_topic(topic: str):
+        """Read one topic of the workspace topic index: every page on it, grouped by project, with
+        summaries, and the known conflicts between them and their status. Topics come from
+        connections the owner accepted; list_connections names them."""
+
+    @tool
+    def list_conflicts(topic: str | None = None, status: str | None = None):
+        """List known contradictions between pages of different projects: both claims, their
+        pages and source dates, MACE's suggested resolution and the rule behind it (a newer dated
+        source wins, then a primary document over a summary; claims true in different scopes are
+        a scoped difference; otherwise the owner decides), and the status (open, resolved, scoped).
+        Optionally for one topic or status. Never treat a suggestion as decided: say both claims."""
 
     @tool
     def list_sources(project_id: str, cursor: str | None = None, limit: int = 100):
