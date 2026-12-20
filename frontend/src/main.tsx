@@ -57,8 +57,9 @@ import {
   ConnectionsHealth,
   OtherProjects,
 } from "./Connections";
-// The graph and its drawing libraries load only when the Graph view opens.
-const Graph = React.lazy(() => import("./Graph"));
+// The graph's heading and filters come with the app; its drawing libraries load only
+// when the Graph view opens.
+import { Graph } from "./Graph";
 import {
   ActivityStatus,
   NotificationBell,
@@ -2833,29 +2834,20 @@ function App() {
           />
         )}
         {view === "graph" && project && (
-          <React.Suspense
-            fallback={
-              <section className="content">
-                <p className="muted">Loading the graph…</p>
-              </section>
+          <Graph
+            key={project.id}
+            prefix={prefix}
+            projectName={project.name}
+            version={activity?.version}
+            connected={!!project.connected}
+            onOpenPage={(cid, pid) =>
+              pid && pid !== project.id ? openCross(pid, cid) : openLinked(cid)
             }
-          >
-            <Graph
-              key={project.id}
-              prefix={prefix}
-              version={activity?.version}
-              connected={!!project.connected}
-              onOpenPage={(cid, pid) =>
-                pid && pid !== project.id
-                  ? openCross(pid, cid)
-                  : openLinked(cid)
-              }
-              onOpenHealth={() => {
-                setHealthFocus(null);
-                navigate("health");
-              }}
-            />
-          </React.Suspense>
+            onOpenHealth={() => {
+              setHealthFocus(null);
+              navigate("health");
+            }}
+          />
         )}
         {view === "health" && project && (
           <WikiHealth
