@@ -145,6 +145,7 @@ async def test_rerun_estimates_first_then_runs_one_batch(paired):
         "failed": 0,
         "cancelled": 0,
         "finished": 0,
+        "groups": [],
     }
     await app.state.jobs.run(pid, batch["job_ids"][0])
     progress = client.get(f"/api/projects/{pid}/batches/{batch['id']}").json()["progress"]

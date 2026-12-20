@@ -156,7 +156,14 @@ wiki_map. Return, rename, merge or retire only pages from existing_pages; never 
 page that is only in wiki_map, and do not create a page that duplicates one in wiki_map: link to it instead.
 Other parts organise their pages the same way: when a topic folder for a subject is clear from wiki_map (for
 example several pages whose IDs or titles share a subject), use the folder name those pages would naturally
-share, so related pages from different parts end up together."""
+share, so related pages from different parts end up together.
+The parts run one after another and are reviewed together as one change. When earlier parts of this folder
+already ran, earlier_parts holds what they proposed: pages (in full, or only ID, title and description when they
+did not fit) and retired (each old ID with the ID it moved or merged into). wiki_map already shows that state.
+Respect it: link to the new IDs, never to a retired ID; reuse the folders earlier parts created; do not recreate a
+retired page or duplicate a page of an earlier part, link to it instead. You may revise or retire a page from
+earlier_parts that is given in full, returning it in full under its ID; never return a page given there only by
+its title."""
 
 
 def improve_instructions(part=False):
@@ -195,10 +202,12 @@ def check_budget(settings, content, instructions):
         )
 
 
-def payloads(evidence, context, wiki_map=None):
+def payloads(evidence, context, wiki_map=None, earlier_parts=None):
     payload = {"evidence": evidence, "existing_pages": context}
     if wiki_map:
         payload["wiki_map"] = wiki_map
+    if earlier_parts:
+        payload["earlier_parts"] = earlier_parts
     return json.dumps(payload, ensure_ascii=False)
 
 

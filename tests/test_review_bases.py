@@ -36,7 +36,7 @@ async def test_two_proposals_for_one_page_never_overwrite_each_other(store, proj
     waiting = jobs.get(project, second["id"])
     assert waiting["state"] == "waiting" and "proposal" not in waiting
     assert waiting["waiting"]["jobs"] == [
-        {"job_id": first, "title": "a.txt", "concept_ids": ["concepts/deployment"]}
+        {"job_id": first, "title": "a.txt", "concept_ids": ["concepts/deployment"], "in_review": True}
     ]
     assert "concepts/deployment" in waiting["waiting_reason"]
 

@@ -3917,3 +3917,30 @@ tr.diff-del td {
 .pinned-index {
   justify-content: flex-start;
 }
+
+/* Review: a page this proposal deletes (folded into another), shown as removed lines. */
+.review-deleted {
+  margin-top: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-input);
+  overflow: hidden;
+}
+.review-deleted > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--inset);
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.review-deleted > header code {
+  font-weight: 600;
+}
+.review-moved-note {
+  margin: 12px 0 0;
+}
+.pill-removed {
+  color: var(--danger, #a33);
+}
