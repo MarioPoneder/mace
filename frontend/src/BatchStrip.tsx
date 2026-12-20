@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "./api";
-import { folderName } from "./ImproveDialog";
+import { folderName } from "./WikiHealth";
 
 export type Batch = {
   id: string;
@@ -12,6 +12,8 @@ export type Batch = {
   progress: {
     total: number;
     finished: number;
+    queued?: number;
+    running?: number;
     in_review: number;
     done: number;
     failed: number;
@@ -22,12 +24,27 @@ export type Batch = {
 function label(b: Batch): string {
   if (b.scope === "improve")
     return (
-      "Restructure and improve" +
-      (b.folders?.length ? " · " + b.folders.map(folderName).join(", ") : "")
+      "Reorganise" +
+      (b.folders?.length
+        ? " · " + [...new Set(b.folders.map(folderName))].join(", ")
+        : "")
     );
   return b.scope === "failed"
-    ? "Synthesize failed sources again"
-    : "Synthesize all sources again";
+    ? "Retry failed sources"
+    : "Rebuild from all sources";
+}
+
+// What a run is doing now, in words: a running model call can take minutes.
+function counts(b: Batch): string {
+  const p = b.progress;
+  const parts = [];
+  if (p.running) parts.push(`${p.running} working`);
+  if (p.queued) parts.push(`${p.queued} queued`);
+  if (p.waiting) parts.push(`${p.waiting} waiting`);
+  if (p.in_review) parts.push(`${p.in_review} in review`);
+  if (p.done) parts.push(`${p.done} published`);
+  if (p.failed) parts.push(`${p.failed} failed`);
+  return parts.join(" · ") || "Starting";
 }
 
 const RECENT_MS = 24 * 60 * 60 * 1000;
@@ -95,12 +112,22 @@ export function BatchStrip({
               </div>
               <progress
                 max={p.total || 1}
-                value={b.state === "running" ? p.finished : p.total || 1}
+                // While nothing has finished yet, the bar moves instead of sitting empty.
+                value={
+                  b.state !== "running"
+                    ? p.total || 1
+                    : p.finished || (p.running ? undefined : 0)
+                }
                 aria-label={name + " progress"}
               />
               <span className="batch-counts small">
-                {p.done} published · {p.in_review} in review · {p.failed} failed
-                · {p.waiting} waiting
+                {counts(b)}
+                {b.state === "running" && !!p.running && (
+                  <span className="muted">
+                    {" "}
+                    — a model call can take several minutes.
+                  </span>
+                )}
               </span>
             </div>
             {b.state === "running" && (

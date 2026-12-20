@@ -21,12 +21,12 @@ from .fetch import MAX_INPUT, fetch_url, validate_url
 from .limits import AGENT_ACTIVE_JOBS, AGENT_INPUT_BYTES_PER_HOUR, SOURCE_TOKENS
 from .provider import (
     CLUSTER_INSTRUCTIONS,
-    IMPROVE_INSTRUCTIONS,
     INSTRUCTIONS,
     REORGANISE_INSTRUCTIONS,
     SELECT_INSTRUCTIONS,
     PageClusters,
     Proposal,
+    improve_instructions,
     payloads,
     with_guidance,
 )
@@ -44,8 +44,16 @@ MERGE_TITLE = "Merge suggestions"
 # Jobs that work on existing pages and the sources they cite, without a source of their own.
 PAGE_KINDS = (*MERGE_KINDS, "improve")
 IMPROVE_TITLE = "Improve {folder}"
+IMPROVE_PART_TITLE = "Improve {folder} (part {part} of {parts})"
 # The input budget assumed for estimates when the provider has no settings (tests, fakes).
 FALLBACK_INPUT_BUDGET = 400_000
+# The output budget assumed for improve planning when the provider has no settings (tests, fakes).
+FALLBACK_OUTPUT_BUDGET = 64_000
+# An improve call returns every page it changes in full: the pages it is given may fill at most this share
+# of the output budget, leaving room for the links and footnotes the model adds.
+IMPROVE_OUTPUT_SHARE = 0.5
+# At most this many pages per improve call, so that each call stays reasonably quick.
+IMPROVE_MAX_PAGES = 12
 MAX_NOTE = 4000
 MAX_CHANGE_REQUESTS = 20
 # How long a failed job stays among the things waiting for the owner, unless dismissed earlier, and
@@ -163,6 +171,17 @@ def _fit_texts(items, room):
         remaining -= token_count(item)
         shortened.append(item["id"])
     return shortened
+
+
+def _improve_instructions(job, guidance):
+    """An improve job's instructions: a part of a folder is told it sees only some of its pages."""
+    return with_guidance(improve_instructions(job.get("concept_ids") is not None), guidance)
+
+
+def _improve_label(job):
+    if job.get("part"):
+        return f"{job['folder']} (part {job['part']} of {job['parts']})"
+    return job["folder"]
 
 
 def _merge_warning(retired):
@@ -476,6 +495,9 @@ class Jobs:
                 job["folder"],
                 job.get("include_subfolders", True),
                 model=job.get("requested_model"),
+                concept_ids=job.get("concept_ids"),
+                part=job.get("part"),
+                parts=job.get("parts"),
             )
         if not job.get("source_id"):
             raise MaceError(
@@ -2283,6 +2305,11 @@ class Jobs:
             return FALLBACK_INPUT_BUDGET
         return self.provider.credentials.settings(raw=True)["input_budget"]
 
+    def _output_budget(self):
+        if not hasattr(self.provider, "credentials"):
+            return FALLBACK_OUTPUT_BUDGET
+        return self.provider.credentials.settings(raw=True)["output_budget"]
+
     @staticmethod
     def _members(pages, folder, include_subfolders):
         """The pages of a folder: those directly in it, and with include_subfolders those below it too."""
@@ -2321,6 +2348,8 @@ class Jobs:
                 {
                     "concept_id": r["id"],
                     "size": token_count(entry),
+                    # What the model writes back when it returns the page in full.
+                    "output": token_count(r["markdown"]),
                     "snapshot": snapshot,
                     "sources": list(dict.fromkeys(k for src in sources if (k := _source_key(src)))),
                 }
@@ -2364,24 +2393,71 @@ class Jobs:
                 else:
                     chosen = available
                 wiki = min(token_count(self.store.wiki_map(project_id)), MAP_BYTES)
-                fixed = token_count(IMPROVE_INSTRUCTIONS) + ENVELOPE_BYTES + wiki
+                fixed = {
+                    part: token_count(improve_instructions(part)) + ENVELOPE_BYTES + wiki
+                    for part in (False, True)
+                }
+                output_room = int(self._output_budget() * IMPROVE_OUTPUT_SHARE)
                 cache, items, too_large = {}, [], []
 
-                def cost(members):
+                def cost(members, part=False):
                     sids = list(dict.fromkeys(sid for p in members for sid in p["sources"]))
                     stored = [
                         b for sid in sids if (b := self._source_bytes(project_id, sid, cache)) is not None
                     ]
                     pages_bytes = sum(p["size"] + p["snapshot"] for p in members)
-                    return fixed + pages_bytes, sum(stored), len(stored)
+                    return fixed[part] + pages_bytes, sum(stored), len(stored)
+
+                def one_call(members, part=False):
+                    """Whether a group fits one call: input with its sources, output, and the page cap."""
+                    base, sources, _ = cost(members, part)
+                    return (
+                        base + sources <= budget
+                        and sum(p["output"] for p in members) <= output_room
+                        and len(members) <= IMPROVE_MAX_PAGES
+                    )
+
+                def item(folder, include_subfolders, members, part=None, parts=None):
+                    base, sources, count = cost(members, part is not None)
+                    return {
+                        "folder": folder,
+                        "include_subfolders": include_subfolders,
+                        "pages": len(members),
+                        "sources": count,
+                        "input_bytes": min(base + sources, budget),
+                        "model_calls": 1,
+                        # The pages fit, but the sources they cite are shortened to fit beside them.
+                        "sources_truncated": base + sources > budget,
+                        # Set when the folder's own pages are improved in parts: the pages of this part.
+                        "pages_ids": [p["concept_id"] for p in members] if part is not None else None,
+                        "part": part,
+                        "parts": parts,
+                    }
+
+                def chunks(members):
+                    """Consecutive pages, in concept-ID order, packed into groups that each fit one call."""
+                    groups, current = [], []
+                    for page in sorted(members, key=lambda p: p["concept_id"]):
+                        if cost([page], True)[0] > budget:
+                            # Even alone, this page does not fit beside the instructions and the map.
+                            too_large.append(page["concept_id"])
+                            continue
+                        if current and not one_call([*current, page], True):
+                            groups.append(current)
+                            current = []
+                        current.append(page)
+                    if current:
+                        groups.append(current)
+                    return groups
 
                 def plan(folder, include_subfolders):
                     members = self._members(pages, folder, include_subfolders)
                     if not members:
                         return
-                    base, sources, count = cost(members)
-                    fits = base + sources <= budget
-                    if not fits and include_subfolders:
+                    if one_call(members):
+                        items.append(item(folder, include_subfolders, members))
+                        return
+                    if include_subfolders:
                         # Too large as a whole: its own pages, then each subfolder, as separate jobs.
                         plan(folder, False)
                         prefix = folder + "/"
@@ -2395,21 +2471,19 @@ class Jobs:
                         for sub in subfolders:
                             plan(sub, True)
                         return
-                    if not fits and base > budget:
-                        too_large.append(folder)
+                    base, _, _ = cost(members)
+                    if (
+                        base <= budget
+                        and sum(p["output"] for p in members) <= output_room
+                        and len(members) <= IMPROVE_MAX_PAGES
+                    ):
+                        # The pages fit; only the sources they cite are shortened.
+                        items.append(item(folder, False, members))
                         return
-                    items.append(
-                        {
-                            "folder": folder,
-                            "include_subfolders": include_subfolders,
-                            "pages": len(members),
-                            "sources": count,
-                            "input_bytes": min(base + sources, budget),
-                            "model_calls": 1,
-                            # The pages fit, but the sources they cite are shortened to fit beside them.
-                            "sources_truncated": not fits,
-                        }
-                    )
+                    # The folder's own pages do not fit one call: improve them in parts.
+                    groups = chunks(members)
+                    for n, group in enumerate(groups, 1):
+                        items.append(item(folder, False, group, n, len(groups)))
 
                 for folder in chosen:
                     plan(folder, folder != "concepts")
@@ -2428,11 +2502,15 @@ class Jobs:
             "input_budget": budget,
             "too_large": too_large,
             "note": (
-                "One model call per folder. Input is counted in byte-v1 tokens (UTF-8 bytes), never fewer than "
-                "the model's tokens; approx_input_tokens assumes about four bytes per model token. A folder that "
-                "does not fit the input budget is split by subfolder; a folder whose own pages still do not fit is "
-                "listed in too_large and left out. Every proposal waits for your review. A proposal that waits "
-                "behind another review is synthesized again, which costs another call."
+                "One model call per folder, or per part of a large folder. Input is counted in byte-v1 tokens "
+                "(UTF-8 bytes), never fewer than the model's tokens; approx_input_tokens assumes about four bytes "
+                "per model token. A call must fit the input budget, its pages must fit about half the output budget "
+                "(the model returns every page it changes in full), and it takes at most "
+                f"{IMPROVE_MAX_PAGES} pages. A folder that does not fit is split by subfolder; when its own pages "
+                "still do not fit, they are improved in parts of consecutive pages, each part one call that sees "
+                "the other pages only in the page map. A page too large for the input budget on its own is listed "
+                "in too_large and left out. Every proposal waits for your review. A proposal that waits behind "
+                "another review is synthesized again, which costs another call."
             ),
         }
 
@@ -2463,31 +2541,66 @@ class Jobs:
             db.execute("INSERT INTO batches VALUES (?,?,?)", (batch_id, project_id, dumps(batch)))
         for item in estimate["folders"]:
             job = self.enqueue_improve(
-                project_id, actor, item["folder"], item["include_subfolders"], model, batch_id
+                project_id,
+                actor,
+                item["folder"],
+                item["include_subfolders"],
+                model,
+                batch_id,
+                concept_ids=item.get("pages_ids"),
+                part=item.get("part"),
+                parts=item.get("parts"),
             )
             batch["job_ids"].append(job["id"])
             with self.store.sql() as db:
                 db.execute("UPDATE batches SET data=? WHERE id=?", (dumps(batch), batch_id))
         return self.get_batch(project_id, batch_id)
 
-    def enqueue_improve(self, project_id, actor, folder, include_subfolders=True, model=None, batch_id=None):
-        """Queue a job that restructures and improves one folder; its proposal always goes to review."""
+    def enqueue_improve(
+        self,
+        project_id,
+        actor,
+        folder,
+        include_subfolders=True,
+        model=None,
+        batch_id=None,
+        concept_ids=None,
+        part=None,
+        parts=None,
+    ):
+        """Queue a job that restructures and improves one folder, or with concept_ids only those pages of it.
+
+        Its proposal always goes to review.
+        """
         model = _check_model(model)
         folder = _norm(folder)
         if folder != "concepts" and not okf.is_new_concept_id(folder):
             raise MaceError("VALIDATION_ERROR", "Improve works on folders under concepts/.")
+        if concept_ids is not None:
+            concept_ids = list(dict.fromkeys(_norm(c) for c in concept_ids))
+            if not concept_ids:
+                raise MaceError("VALIDATION_ERROR", "Choose at least one page to improve.")
+        if not (part and parts and parts > 1):
+            part = parts = None
+        title = (
+            IMPROVE_PART_TITLE.format(folder=folder, part=part, parts=parts)
+            if part
+            else IMPROVE_TITLE.format(folder=folder)
+        )
         with self.store.lock(project_id):
             self.store.ensure_writable(project_id)
             with self.store.sql() as db:
-                active = db.execute(
+                rows = db.execute(
                     """SELECT data FROM jobs WHERE project=? AND json_extract(data,'$.kind')='improve'
                     AND json_extract(data,'$.folder')=? AND json_extract(data,'$.include_subfolders')=?
-                    AND state NOT IN ('completed','cancelled','failed','needs_review') LIMIT 1""",
+                    AND state NOT IN ('completed','cancelled','failed','needs_review')""",
                     (project_id, folder, include_subfolders),
-                ).fetchone()
-            if active:
-                # The same folder is already queued or running: one improvement at a time.
-                return self.get(project_id, json.loads(active["data"])["id"])
+                ).fetchall()
+            for row in rows:
+                active = json.loads(row["data"])
+                if active.get("concept_ids") == concept_ids:
+                    # The same folder, or the same part of it, is already queued or running: one at a time.
+                    return self.get(project_id, active["id"])
             job_id = str(uuid.uuid4())
             (self.store.project_dir(project_id) / "staging" / job_id).mkdir(parents=True, mode=0o700)
             job = {
@@ -2495,9 +2608,13 @@ class Jobs:
                 "project_id": project_id,
                 "actor": actor,
                 "kind": "improve",
-                "title": IMPROVE_TITLE.format(folder=folder),
+                "title": title,
                 "folder": folder,
                 "include_subfolders": include_subfolders,
+                # The pages of a part of a folder that is improved in parts; None for the whole folder.
+                "concept_ids": concept_ids,
+                "part": part,
+                "parts": parts,
                 "origin": None,
                 "state": "queued",
                 "created_at": now(),
@@ -2521,9 +2638,13 @@ class Jobs:
         with self.store.lock(project_id):
             budget = self._input_budget()
             wiki_map = self._wiki_map(job, MAP_BYTES)
-            members = self._members(
-                self._improve_pages(project_id), job["folder"], job.get("include_subfolders", True)
-            )
+            pages = self._improve_pages(project_id)
+            if job.get("concept_ids") is not None:
+                # A part of a folder: exactly its pages; those that are gone since are skipped.
+                chosen = set(job["concept_ids"])
+                members = [p for p in pages if p["concept_id"] in chosen]
+            else:
+                members = self._members(pages, job["folder"], job.get("include_subfolders", True))
             context, snapshots, cited = [], [], []
             job["snapshots"] = []
             for item in members:
@@ -2549,12 +2670,12 @@ class Jobs:
             job["context"] = context
             if not context:
                 return [], [], wiki_map
-            fixed = token_count(with_guidance(IMPROVE_INSTRUCTIONS, guidance)) + ENVELOPE_BYTES
+            fixed = token_count(_improve_instructions(job, guidance)) + ENVELOPE_BYTES
             room = budget - fixed - token_count(payloads(snapshots, context, wiki_map))
             if room < 0:
                 raise MaceError(
                     "LIMIT_EXCEEDED",
-                    f"The pages of {job['folder']} need {budget - room:,} bytes of model input; the input budget "
+                    f"The pages of {_improve_label(job)} need {budget - room:,} bytes of model input; the input budget "
                     f"is {budget:,}. Improve its subfolders separately, or raise the input budget in Settings if "
                     "the model allows. No content was published.",
                 )
@@ -2592,12 +2713,12 @@ class Jobs:
             await blocking(self._transition, job, "synthesizing", "selecting")
             evidence, context, wiki_map = await blocking(self._improve_input, job, guidance)
             if not context:
-                job.update(state="completed", warnings=[f"{job['folder']} has no pages to improve."])
+                job.update(state="completed", warnings=[f"{_improve_label(job)} has no pages to improve."])
                 await blocking(self._save_running, job)
                 return
             await blocking(self._transition, job, "synthesizing")
             proposal, usage = await self.provider.structured(
-                payloads(evidence, context, wiki_map), with_guidance(IMPROVE_INSTRUCTIONS, guidance), Proposal
+                payloads(evidence, context, wiki_map), _improve_instructions(job, guidance), Proposal
             )
             await blocking(
                 atomic_write, proposal_file, dumps({"proposal": proposal, "usage": usage}).encode()
