@@ -66,6 +66,12 @@ const STATUS: Record<string, string> = {
   unverified: "Unverified",
 };
 
+const SUPPORT: Record<string, string> = {
+  supported: "Supported",
+  partial: "Partly supported",
+  unsupported: "No evidence",
+};
+
 // Type and tag pickers with page counts, and the active filters as removable chips.
 export function TagFilters({
   stats,
@@ -75,6 +81,8 @@ export function TagFilters({
   onTags,
   status = "",
   onStatus,
+  support = "",
+  onSupport,
 }: {
   stats: TagStats;
   type: string;
@@ -83,6 +91,9 @@ export function TagFilters({
   onTags: (tags: string[]) => void;
   status?: string;
   onStatus?: (status: string) => void;
+  // Only offered when the service reports evidence for pages.
+  support?: string;
+  onSupport?: (support: string) => void;
 }) {
   return (
     <div className="tag-filters">
@@ -142,8 +153,29 @@ export function TagFilters({
             onChange={onStatus}
           />
         )}
+        {onSupport && (
+          <Combobox
+            className="filter-picker support-picker"
+            label="Filter by evidence"
+            value={support}
+            searchable={false}
+            trigger={
+              <span className="filter-trigger">
+                {SUPPORT[support] || "Evidence"}
+              </span>
+            }
+            options={[
+              { value: "", label: "All" },
+              ...Object.entries(SUPPORT).map(([value, label]) => ({
+                value,
+                label,
+              })),
+            ]}
+            onChange={onSupport}
+          />
+        )}
       </div>
-      {(type || tags.length > 0 || status) && (
+      {(type || tags.length > 0 || status || support) && (
         <div className="chips" aria-label="Active filters">
           {type && (
             <button
@@ -164,6 +196,16 @@ export function TagFilters({
               <X size={12} strokeWidth={2} aria-hidden="true" />
             </button>
           )}
+          {support && onSupport && (
+            <button
+              className="chip"
+              aria-label={"Remove evidence filter " + SUPPORT[support]}
+              onClick={() => onSupport("")}
+            >
+              {SUPPORT[support]}{" "}
+              <X size={12} strokeWidth={2} aria-hidden="true" />
+            </button>
+          )}
           {tags.map((t) => (
             <button
               className="chip"
@@ -174,13 +216,15 @@ export function TagFilters({
               #{t} <X size={12} strokeWidth={2} aria-hidden="true" />
             </button>
           ))}
-          {(type ? 1 : 0) + (status ? 1 : 0) + tags.length > 1 && (
+          {(type ? 1 : 0) + (status ? 1 : 0) + (support ? 1 : 0) + tags.length >
+            1 && (
             <button
               className="chip-clear"
               onClick={() => {
                 onType("");
                 onTags([]);
                 onStatus?.("");
+                onSupport?.("");
               }}
             >
               Clear

@@ -10,7 +10,31 @@ export type PageSummary = {
   protected?: boolean;
   status?: string;
   excerpt?: string;
+  support?: "supported" | "partial" | "unsupported";
+  uncited_blocks?: number;
 };
+
+// Pages the wiki lists: captured sources live in the Source library, and the generated
+// index and log are MACE's own bookkeeping.
+export function isWikiPage(cid: string): boolean {
+  return !cid.startsWith("references/") && cid !== "index" && cid !== "log";
+}
+
+export const SUPPORT_LABEL: Record<string, string> = {
+  partial: "Partly supported",
+  unsupported: "No evidence",
+};
+
+// Why a page carries an evidence badge, for its tooltip and screen readers.
+export function supportHint(p: {
+  support?: string;
+  uncited_blocks?: number;
+}): string {
+  const n = p.uncited_blocks ?? 0;
+  if (p.support === "unsupported" && !n)
+    return "No paragraph has a supporting source";
+  return `${n} paragraph${n === 1 ? " has" : "s have"} no supporting source`;
+}
 
 // The topic folder of a page: concepts/ops/runbook → concepts/ops. Root pages and
 // pages directly under concepts/ have no folder of their own.
@@ -62,6 +86,8 @@ function Row({
   active?: boolean;
 }) {
   const inactive = p.status === "deprecated" || p.status === "draft";
+  const evidence = p.support && SUPPORT_LABEL[p.support];
+  const hintId = "evidence-" + p.concept_id;
   return (
     <button
       className={
@@ -73,6 +99,7 @@ function Row({
       }
       data-index={index}
       aria-current={selected ? "page" : undefined}
+      aria-describedby={evidence ? hintId : undefined}
       onClick={() => onOpen(p.concept_id)}
     >
       <FileText size={15} strokeWidth={1.75} aria-hidden="true" />
@@ -96,6 +123,20 @@ function Row({
           </small>
         )}
       </span>
+      {evidence && (
+        <>
+          <span
+            className={"evidence-badge " + p.support}
+            title={supportHint(p)}
+            aria-hidden="true"
+          >
+            {evidence}
+          </span>
+          <span id={hintId} hidden>
+            {evidence}: {supportHint(p)}
+          </span>
+        </>
+      )}
       {updating && (
         <span
           className="updating-dot"

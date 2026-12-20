@@ -7,6 +7,7 @@ export class ApiError extends Error {
     message: string,
     public code: string,
     public details: Record<string, unknown>,
+    public status = 0,
   ) {
     super(message);
   }
@@ -45,6 +46,7 @@ export async function api<T = any>(
           : "Request failed."),
       data.error?.code || "REQUEST_FAILED",
       data.error || {},
+      res.status,
     );
   return data;
 }
