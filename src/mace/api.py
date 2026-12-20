@@ -149,6 +149,7 @@ class ScheduleUpdate(StrictModel):
     projects: list[str] | None = Field(default=None, max_length=MAX_SCOPE_PROJECTS)
     reorganise: bool | None = None
     duplicates: bool | None = None
+    connections: bool | None = None
 
 
 class TextInput(StrictModel):
@@ -384,6 +385,7 @@ def create_app(
     # Vault requests open on this computer's own desktop, so their links stay on loopback.
     service = Service(store, jobs, origin)
     workspace = service.workspace
+    schedule.workspace = workspace
     vault = service.vault
     if announce:
         # Only the installed service reaches the owner's desktop. Tests and embedders do not.

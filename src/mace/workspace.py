@@ -92,9 +92,14 @@ def _label(store, project_id):
 class Workspace:
     def __init__(self, store, jobs=None, provider=None):
         self.store, self.jobs = store, jobs
-        self.provider = provider if provider is not None else getattr(jobs, "provider", None)
+        self._provider = provider
         self._wake = None
         self.ensure_tables()
+
+    @property
+    def provider(self):
+        """The provider given, or the one the jobs use now (Settings can replace it)."""
+        return self._provider if self._provider is not None else getattr(self.jobs, "provider", None)
 
     # Who takes part
 
