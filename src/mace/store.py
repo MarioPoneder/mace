@@ -129,6 +129,48 @@ def check_verification_filter(verification):
         raise MaceError("VALIDATION_ERROR", "verification must be verified, stale, or unverified.")
 
 
+def check_support_filter(support):
+    if support is not None and support not in okf.SUPPORT_STATES:
+        raise MaceError("VALIDATION_ERROR", "support must be supported, partial, or unsupported.")
+
+
+def knowledge_page(concept_id):
+    """Whether an ID is a knowledge page: not a generated index or log, a source capture, or an asset."""
+    return not okf.reserved(concept_id + ".md") and not concept_id.startswith(("references/", "assets/"))
+
+
+def page_support(concept_id, body, snapshot_ids):
+    """(support status, number of uncited blocks) of a knowledge page; (None, None) for other pages."""
+    if not knowledge_page(concept_id):
+        return None, None
+    state, uncited = okf.support(body, snapshot_ids)
+    return state, len(uncited)
+
+
+SNAPSHOT_KIND = "page"
+
+
+def snapshot_source_id(concept_id):
+    """The source ID of a page's snapshots: one source per page, a version per page content."""
+    return "src-" + digest(("page:" + concept_id).encode())[:24]
+
+
+def source_kind(source):
+    """What a captured source is: a page snapshot, a fetched URL, or a document (upload or text)."""
+    if source.get("kind") == SNAPSHOT_KIND:
+        return SNAPSHOT_KIND
+    origin = source.get("origin")
+    return "url" if isinstance(origin, str) and origin.startswith(("http://", "https://")) else "document"
+
+
+def topic_folder(concept_id):
+    """The top-level topic folder of a page under concepts/: concepts/<topic>, or concepts itself."""
+    parts = concept_id.split("/")
+    if len(parts) < 2 or parts[0] != "concepts":
+        return None
+    return "concepts" if len(parts) == 2 else "concepts/" + parts[1]
+
+
 def query_words(query):
     """The words that a search uses: the first 30 different ones, in lower case.
 
@@ -187,7 +229,8 @@ class Store:
             PRAGMA synchronous=FULL;
             CREATE TABLE IF NOT EXISTS pages (
                 project TEXT, id TEXT, revision TEXT, markdown TEXT, metadata TEXT, body TEXT,
-                links TEXT, diagnostic TEXT, verification TEXT, PRIMARY KEY(project,id));
+                links TEXT, diagnostic TEXT, verification TEXT, support TEXT, uncited INTEGER,
+                PRIMARY KEY(project,id));
             CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(project UNINDEXED, id UNINDEXED,
                 title, tags, body, tokenize='unicode61');
             CREATE TABLE IF NOT EXISTS edges (project TEXT, source TEXT, target TEXT, PRIMARY KEY(project,source,target));
@@ -216,6 +259,20 @@ class Store:
             ).fetchall():
                 state = okf.verification(json.loads(row["metadata"]), row["body"])["status"]
                 self.db.execute("UPDATE pages SET verification=? WHERE rowid=?", (state, row["rowid"]))
+        if "support" not in {row["name"] for row in self.db.execute("PRAGMA table_info(pages)")}:
+            # Derived from each page's body, like verification, so listings can filter on it.
+            self.db.execute("ALTER TABLE pages ADD COLUMN support TEXT")
+            self.db.execute("ALTER TABLE pages ADD COLUMN uncited INTEGER")
+            snapshots = {}
+            for row in self.db.execute(
+                "SELECT rowid,project,id,body FROM pages WHERE diagnostic IS NULL"
+            ).fetchall():
+                if row["project"] not in snapshots:
+                    snapshots[row["project"]] = self._snapshot_ids(self.db, row["project"])
+                state, count = page_support(row["id"], row["body"], snapshots[row["project"]])
+                self.db.execute(
+                    "UPDATE pages SET support=?,uncited=? WHERE rowid=?", (state, count, row["rowid"])
+                )
         if self.db.execute("PRAGMA user_version").fetchone()[0] < 1:
             self.db.execute("DELETE FROM search")
             for row in self.db.execute("SELECT rowid,* FROM pages WHERE diagnostic IS NULL").fetchall():
@@ -560,8 +617,40 @@ class Store:
                 )
                 break
 
+    @staticmethod
+    def _snapshot_ids(db, project_id):
+        """IDs of the project's page-snapshot sources, as indexed."""
+        return {
+            row[0]
+            for row in db.execute(
+                """SELECT DISTINCT json_extract(metadata,'$.mace.source.id') FROM pages
+                WHERE project=? AND id GLOB 'references/*' AND diagnostic IS NULL
+                AND json_extract(metadata,'$.mace.source.kind')=?""",
+                (project_id, SNAPSHOT_KIND),
+            )
+            if row[0]
+        }
+
+    @staticmethod
+    def _changed_snapshot_ids(changes):
+        """Snapshot source IDs among the reference pages a change writes."""
+        found = set()
+        for rel, data in changes.items():
+            if data is None or not rel.startswith("wiki/references/") or not rel.endswith(".md"):
+                continue
+            try:
+                source = okf.parse(data.decode("utf-8"), rel[5:])[0].get("mace", {}).get("source")
+            except Exception:
+                continue  # Indexing reports the problem; it must never raise here.
+            if isinstance(source, dict) and source.get("kind") == SNAPSHOT_KIND and source.get("id"):
+                found.add(str(source["id"]))
+        return found
+
     def _index_changes(self, project_id, changes, actor=None, message=None, at=None):
         with self.sql() as db:
+            known_snapshots = self._snapshot_ids(db, project_id)
+            new_snapshots = self._changed_snapshot_ids(changes) - known_snapshots
+            snapshots = known_snapshots | new_snapshots
             for rel, data in changes.items():
                 if not rel.startswith("wiki/") or not rel.endswith(".md"):
                     continue
@@ -592,9 +681,15 @@ class Store:
                     diagnostic = "Page could not be indexed. Check its metadata and links."
                 if diagnostic is not None:
                     meta, body, links, encoded_meta, encoded_links = {}, "", [], "{}", "[]"
+                    state, count = None, None
+                else:
+                    try:
+                        state, count = page_support(cid, body, snapshots)
+                    except Exception:
+                        state, count = None, None  # Never raise after the commit point.
                 inserted = db.execute(
-                    "INSERT INTO pages(project,id,revision,markdown,metadata,body,links,diagnostic,verification)"
-                    " VALUES (?,?,?,?,?,?,?,?,?)",
+                    "INSERT INTO pages(project,id,revision,markdown,metadata,body,links,diagnostic,verification,"
+                    "support,uncited) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         project_id,
                         cid,
@@ -605,6 +700,8 @@ class Store:
                         encoded_links,
                         diagnostic,
                         None if diagnostic is not None else okf.verification(meta, body)["status"],
+                        state,
+                        count,
                     ),
                 )
                 if diagnostic is None:
@@ -622,6 +719,18 @@ class Store:
                             " ".join(meta.get("tags", [])),
                             body,
                         ),
+                    )
+            if new_snapshots:
+                # A page that cited one of these sources before it was known as a snapshot counted it
+                # as evidence: count it again.
+                for row in db.execute(
+                    "SELECT rowid,id,body FROM pages WHERE project=? AND diagnostic IS NULL", (project_id,)
+                ).fetchall():
+                    if not any(sid in row["body"] for sid in new_snapshots):
+                        continue
+                    state, count = page_support(row["id"], row["body"], snapshots)
+                    db.execute(
+                        "UPDATE pages SET support=?,uncited=? WHERE rowid=?", (state, count, row["rowid"])
                     )
 
     def rescan(self, project_id):
@@ -720,19 +829,31 @@ class Store:
             "protected": m.get("mace", {}).get("protected", False),
             "status": m.get("status", "stable"),
             "verification": r["verification"] or "unverified",
+            "support": r["support"],
+            "uncited_blocks": r["uncited"],
         }
 
     def pages(
-        self, project_id, cursor=None, limit=100, path="", type=None, tag=None, tags=None, verification=None
+        self,
+        project_id,
+        cursor=None,
+        limit=100,
+        path="",
+        type=None,
+        tag=None,
+        tags=None,
+        verification=None,
+        support=None,
     ):
         wanted = filter_tags(tag, tags)
         check_verification_filter(verification)
+        check_support_filter(support)
         with self.lock(project_id):
             self.project(project_id)
             with self.sql() as db:
                 # Summaries need metadata only. Do not load every page body for a listing.
                 rows = db.execute(
-                    "SELECT project,id,revision,metadata,verification FROM pages WHERE project=? AND diagnostic IS NULL ORDER BY id",
+                    "SELECT project,id,revision,metadata,verification,support,uncited FROM pages WHERE project=? AND diagnostic IS NULL ORDER BY id",
                     (project_id,),
                 ).fetchall()
             items = [self._summary(r) for r in rows]
@@ -743,6 +864,7 @@ class Store:
                 and (not type or i["type"] == type)
                 and wanted <= set(okf.normalize_tags(i["tags"]))
                 and (not verification or i["verification"] == verification)
+                and (not support or i["support"] == support)
             ]
             return {"project_id": project_id, **paginate(items, cursor, limit)}
 
@@ -914,10 +1036,16 @@ class Store:
                     parts = target.split("/") if target else []
                     if len(parts) == 3 and parts[0] == "references":
                         latest = db.execute(
-                            "SELECT json_extract(metadata,'$.mace.source.hash') AS hash FROM pages WHERE project=? AND id GLOB ? AND diagnostic IS NULL ORDER BY json_extract(metadata,'$.mace.source.captured_at') DESC, rowid DESC LIMIT 1",
+                            "SELECT json_extract(metadata,'$.mace.source.hash') AS hash, json_extract(metadata,'$.mace.source.kind') AS kind FROM pages WHERE project=? AND id GLOB ? AND diagnostic IS NULL ORDER BY json_extract(metadata,'$.mace.source.captured_at') DESC, rowid DESC LIMIT 1",
                             (project_id, "references/" + parts[1] + "/*"),
                         ).fetchone()
-                        if latest and latest["hash"] and latest["hash"] != parts[2]:
+                        # A newer snapshot of a page is that page's later text, not new evidence.
+                        if (
+                            latest
+                            and latest["hash"]
+                            and latest["hash"] != parts[2]
+                            and latest["kind"] != SNAPSHOT_KIND
+                        ):
                             freshness.append(
                                 "Source "
                                 + parts[1]
@@ -930,6 +1058,11 @@ class Store:
                         (project_id, concept_id),
                     )
                 ]
+                uncited = (
+                    okf.uncited_ranges(r["markdown"], r["body"], self._snapshot_ids(db, project_id))
+                    if r["support"] not in (None, "supported")
+                    else []
+                )
             return {
                 **self._summary(r),
                 "markdown": r["markdown"],
@@ -941,6 +1074,7 @@ class Store:
                 "verified_by": state["by"],
                 "verified_at": state["at"],
                 "verification_asserted": state["asserted"],
+                "uncited": uncited,
                 "warnings": okf.warnings(meta, r["body"])
                 + freshness
                 + [f"Broken link: {i}" for i in links if i not in ids],
@@ -1352,9 +1486,11 @@ class Store:
         tags=None,
         verification=None,
         excerpts=True,
+        support=None,
     ):
         wanted = filter_tags(tag, tags)
         check_verification_filter(verification)
+        check_support_filter(support)
         if len(query) > MAX_QUERY:
             raise MaceError("LIMIT_EXCEEDED", f"A search query holds at most {MAX_QUERY:,} characters.")
         with self.lock(project_id):
@@ -1377,12 +1513,16 @@ class Store:
             if verification:
                 clauses.append("coalesce(pages.verification,'unverified')=?")
                 params.append(verification)
+            if support:
+                clauses.append("pages.support=?")
+                params.append(support)
             if not include_inactive:
                 clauses.append(
                     "coalesce(json_extract(pages.metadata, '$.status'),'stable') NOT IN ('draft','deprecated')"
                 )
             sql = (
                 """SELECT pages.project,pages.id,pages.revision,pages.metadata,pages.verification,
+                pages.support,pages.uncited,
                 search.rowid AS search_rowid,
                 bm25(search,0,0,8,5,1) AS rank
                 FROM search JOIN pages ON pages.rowid=search.rowid
@@ -1514,6 +1654,7 @@ class Store:
                             "source_id": src["id"],
                             "title": meta.get("title", ""),
                             "origin": src.get("origin"),
+                            "kind": source_kind(src),
                             "versions": [],
                         },
                     )
@@ -1523,6 +1664,108 @@ class Store:
         return {
             "project_id": project_id,
             **paginate(sorted(items.values(), key=lambda x: x["source_id"]), cursor, limit),
+        }
+
+    def _written_by(self, project_id, concept_id, revision, meta):
+        """Who wrote a page's current revision: its history, else its metadata, else the owner."""
+        with self.sql() as db:
+            row = db.execute(
+                "SELECT actor FROM revisions WHERE project=? AND id=? AND revision=? ORDER BY seq DESC LIMIT 1",
+                (project_id, concept_id, revision),
+            ).fetchone()
+        if row and row["actor"] and row["actor"] != "unknown":
+            return row["actor"]
+        generated = meta.get("generated")
+        if isinstance(generated, dict) and isinstance(generated.get("by"), str) and generated["by"]:
+            return generated["by"]
+        return "human:owner"
+
+    def snapshot_page(self, project_id, concept_id, actor="human:owner"):
+        """Capture a page's current body as a source of kind "page": evidence of what the page said.
+
+        The capture uses the layout of every source (references/<id>/<hash>.md beside
+        assets/<id>/<hash>.bin), with one source ID per page. The same content gives the same version
+        and writes nothing; changed content adds a version to the page's snapshot source.
+        """
+        with self.lock(project_id):
+            page = self.read_page(project_id, concept_id)
+            if page["read_only"] or not knowledge_page(concept_id):
+                raise MaceError("FORBIDDEN", "Only knowledge pages can be captured as snapshots.", 403)
+            data = page["body"].encode()
+            source_id, version = snapshot_source_id(concept_id), digest(data)
+            resource = f"/references/{source_id}/{version}.md"
+            title = "Page snapshot: " + page["title"]
+            result = {
+                "source_id": source_id,
+                "version": version,
+                "resource": resource,
+                "title": title,
+                "kind": SNAPSHOT_KIND,
+                "concept_id": concept_id,
+                "revision": page["revision"],
+                "created": False,
+            }
+            wiki = self.project_dir(project_id) / "wiki"
+            if safe_path(wiki, resource[1:]).exists():
+                return result
+            self.ensure_writable(project_id)
+            source = {
+                "id": source_id,
+                "hash": version,
+                "origin": "page:" + concept_id,
+                "final_url": None,
+                "filename": concept_id.rsplit("/", 1)[-1] + ".md",
+                "mime": "text/markdown",
+                "captured_at": now(),
+                "actor": actor,
+                "kind": SNAPSHOT_KIND,
+                "concept_id": concept_id,
+                "revision": page["revision"],
+                "written_by": self._written_by(project_id, concept_id, page["revision"], page["metadata"]),
+            }
+            reference = okf.reference(
+                title,
+                f"Snapshot of the page {concept_id}: what it said, not external evidence.",
+                source,
+                page["body"],
+            )
+            self.publish(
+                project_id,
+                {},
+                {},
+                actor,
+                f"Snapshot {concept_id}",
+                extra={
+                    "wiki" + resource: reference.encode(),
+                    f"wiki/assets/{source_id}/{version}.bin": data,
+                },
+            )
+            return {**result, "created": True}
+
+    def snapshot_ids(self, project_id):
+        with self.sql() as db:
+            return self._snapshot_ids(db, project_id)
+
+    def folders(self, project_id):
+        """Top-level topic folders under concepts/, with their page counts (pages in subfolders too)."""
+        with self.lock(project_id):
+            self.project(project_id)
+            with self.sql() as db:
+                ids = [
+                    r["id"]
+                    for r in db.execute(
+                        "SELECT id FROM pages WHERE project=? AND diagnostic IS NULL ORDER BY id",
+                        (project_id,),
+                    )
+                ]
+        counts = {}
+        for cid in ids:
+            folder = topic_folder(cid) if knowledge_page(cid) else None
+            if folder:
+                counts[folder] = counts.get(folder, 0) + 1
+        return {
+            "project_id": project_id,
+            "items": [{"folder": f, "pages": n} for f, n in sorted(counts.items())],
         }
 
     def read_source(self, project_id, source_id, version=None, section=None):

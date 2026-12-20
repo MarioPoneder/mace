@@ -13,6 +13,7 @@ from mace.auth import Principal, principal_context
 from mace.errors import MaceError
 from mace.jobs import Jobs
 from mace.provider import INSTRUCTIONS
+from mace.store import snapshot_source_id
 from mace.util import token_count
 
 AGENT = Principal("client-1", "agent:test", True)
@@ -144,7 +145,9 @@ async def test_absorb_leaves_out_a_follower_cancelled_while_it_waited(store, pro
     held["cancel_requested"] = True
     jobs._save(held)
     await jobs.run(project, lead["id"])
-    assert provider.calls[-1]["evidence"] == [lead["replacement_source_id"]]
+    # The page's own uncited text also goes along, as its snapshot.
+    snapshot = snapshot_source_id("concepts/deployment")
+    assert [s for s in provider.calls[-1]["evidence"] if s != snapshot] == [lead["replacement_source_id"]]
     assert jobs.get(project, other["id"])["state"] == "cancelled"
     assert jobs.get(project, lead["id"])["combined_jobs"] == []
 
@@ -451,8 +454,8 @@ async def test_verifying_a_merge_by_its_retired_page_verifies_the_kept_page(stor
 
 
 def _with_pages(context, ids):
-    def wrapped(job, staged, selected=(), limit=budgets.CONTEXT_BYTES):
-        return context(job, staged, [*ids, *selected], limit)
+    def wrapped(job, staged, selected=(), limit=budgets.CONTEXT_BYTES, snapshots=None):
+        return context(job, staged, [*ids, *selected], limit, snapshots)
 
     return wrapped
 
