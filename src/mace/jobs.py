@@ -305,16 +305,20 @@ class Jobs:
             job.pop("idempotency_key", None)
         return job
 
-    def list(self, project_id, cursor=None, limit=100):
+    def list(self, project_id, cursor=None, limit=100, state=None):
         self.store.project(project_id)
         paginate([], cursor, limit)  # Validates the cursor and limit.
+        if state is not None and state not in (*RESTING, *ACTIVE):
+            raise MaceError("VALIDATION_ERROR", "Unknown job state.")
         offset = int(cursor or 0)
         with self.store.sql() as db:
             rows = [
                 json.loads(r["data"])
                 for r in db.execute(
-                    "SELECT data FROM jobs WHERE project=? ORDER BY rowid DESC LIMIT ? OFFSET ?",
-                    (project_id, limit + 1, offset),
+                    "SELECT data FROM jobs WHERE project=?"
+                    + (" AND state=?" if state else "")
+                    + " ORDER BY rowid DESC LIMIT ? OFFSET ?",
+                    (project_id, *([state] if state else []), limit + 1, offset),
                 )
             ]
         hidden = ("fingerprint", "idempotency_key", "proposal", "context", "bases", "selection_usage")

@@ -5,6 +5,7 @@ import time
 from urllib.parse import unquote, urlsplit
 
 from . import audit, okf
+from .agent_views import VIEWS
 from .auth import authorize, touch
 from .errors import MaceError
 from .jobs import Jobs
@@ -16,12 +17,12 @@ from .workspace import EXTRACTED, Workspace
 TOOL_CAPABILITY = {
     "ingest_url": "ingest",
     "ingest_text": "ingest",
+    "ingest_texts": "ingest",
     "create_page": "pages",
     "update_page": "pages",
     "propose_page_move": "pages",
     "propose_page_delete": "pages",
     "suggest_merges": "pages",
-    "reorganise_project": "pages",
     # Only a job this connection queued, which took ingest or pages to queue.
     "cancel_job": "write",
     "request_vault_access": "vault",
@@ -73,6 +74,8 @@ def weight(name, args):
         return max(1, math.ceil(budget / 8000)) + (1 if args.get("projects") else 0)
     if name == "get_graph":
         return 3 + (2 if (args.get("depth") or 1) > 1 else 0)
+    if name == "get_workspace_graph":
+        return 3 + (args.get("max_nodes") or 500) // 1000
     if name == "search" and args.get("projects"):
         return 2
     return 1
@@ -129,6 +132,8 @@ class Service:
             return self.vault.collect(principal, **args)
         if name == "request_vault_import":
             return self.vault.request_import(principal, **args)
+        if name in VIEWS:
+            return VIEWS[name](self, principal, **args)
         if name == "list_projects":
             return self.store.projects(**args, only=principal.projects)
         if name in ("search", "get_context"):
@@ -144,9 +149,9 @@ class Service:
                 item["trust"] = EXTRACTED
             return result
         if name == "get_topic":
-            return self.workspace.get_topic(principal, args["topic"])
+            return self.workspace.get_topic(principal, **args)
         if name == "list_conflicts":
-            return self.workspace.list_conflicts(principal, args.get("topic"), args.get("status"))
+            return self.workspace.list_conflicts(principal, **args)
         if name == "read_page":
             with self.store.lock(args["project_id"]):
                 self.store.project(args["project_id"])
@@ -188,8 +193,7 @@ class Service:
                     result["trust"] = {**EXTRACTED, "last_actor": "source"}
                 return result
             return methods[name](**args)
-        if name in ("suggest_merges", "reorganise_project"):
-            # reorganise_project is the deprecated name, kept for one release.
+        if name == "suggest_merges":
             job = self.jobs.enqueue_suggest_merges(args["project_id"], principal.label)
             return Jobs.agent_view(job) if agent else job
         if name in ("ingest_url", "ingest_text"):
