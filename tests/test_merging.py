@@ -154,6 +154,9 @@ async def test_reorganise_proposes_merges_for_review(store, wiki):
     assert held["state"] == "needs_review", held
     assert provider.calls == ["PageClusters", "Proposal"]
     assert held["usage"]["total_tokens"] == 23
+    # The result says what the model saw: every page by title, then the candidates in full.
+    assert held["warnings"][0].startswith("Checked ")
+    assert "2 looked like possible duplicates" in held["warnings"][0]
     review = jobs.review(wiki, job["id"])
     revisions = {i["concept_id"]: i["expected_revision"] for i in review["items"]}
     jobs.resolve(wiki, job["id"], True, revisions)
@@ -167,7 +170,10 @@ async def test_reorganise_without_duplicates_completes(store, wiki):
     job = jobs.enqueue_reorganise(wiki, "human:owner")
     await jobs.run(wiki, job["id"])
     done = jobs.get(wiki, job["id"])
-    assert done["state"] == "completed" and done["warnings"] == ["No duplicate pages found."]
+    assert done["state"] == "completed" and done["warnings"] == [
+        "Checked 5 pages by title and summary.",
+        "No duplicate pages found.",
+    ]
 
 
 def test_reorganise_endpoint_queues_a_job(client):
