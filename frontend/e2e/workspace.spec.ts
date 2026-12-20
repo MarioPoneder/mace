@@ -534,10 +534,15 @@ test("OAuth pairs locally, asks for consent, and creates a revocable connection"
   await expect(
     page.getByText("Browser OAuth agent", { exact: true }),
   ).toBeVisible();
-  await expect(page.getByLabel("Access level")).toHaveAttribute(
-    "data-value",
-    "read",
-  );
+  // Reading only, until the owner ticks more; the client asked for no vault access.
+  await expect(page.getByLabel("Add sources")).not.toBeChecked();
+  await expect(page.getByLabel("Propose page changes")).not.toBeChecked();
+  await expect(page.getByLabel("Request vault access")).toHaveCount(0);
+  await expect(
+    page.getByText("Client name supplied by the agent — unverified", {
+      exact: false,
+    }),
+  ).toBeVisible();
   // The owner limits the connection to one project. No selection cannot be approved.
   const session = await (await page.request.get("/api/session")).json();
   const scoped = await page.request.post("/api/projects", {
@@ -564,7 +569,8 @@ test("OAuth pairs locally, asks for consent, and creates a revocable connection"
       () => document.documentElement.scrollWidth <= innerWidth,
     ),
   ).toBe(true);
-  await choose(page, "Access level", "Read and write");
+  await page.getByLabel("Add sources").check();
+  await page.getByLabel("Propose page changes").check();
   await page.route("**/oauth-test-callback?*", (route) =>
     route.fulfill({ contentType: "text/plain", body: "Connected" }),
   );
@@ -593,7 +599,9 @@ test("OAuth pairs locally, asks for consent, and creates a revocable connection"
   const connection = page
     .locator(".client")
     .filter({ hasText: "Browser OAuth agent" });
-  await expect(connection).toContainText("OAuth · Read and write");
+  await expect(connection).toContainText(
+    "OAuth · Read, add sources, propose page changes",
+  );
   await expect(connection).toContainText("Only OAuth scope project");
   const listProjects = () =>
     page.request.post("/mcp", {
@@ -615,7 +623,7 @@ test("OAuth pairs locally, asks for consent, and creates a revocable connection"
     );
   expect(await names()).toEqual(["OAuth scope project"]);
   await connection
-    .getByRole("button", { name: "Change projects for Browser OAuth agent" })
+    .getByRole("button", { name: "Change access for Browser OAuth agent" })
     .click();
   await choose(
     connection,
@@ -623,7 +631,7 @@ test("OAuth pairs locally, asks for consent, and creates a revocable connection"
     "All projects, including new ones",
   );
   await connection
-    .getByRole("button", { name: "Save projects", exact: true })
+    .getByRole("button", { name: "Save access", exact: true })
     .click();
   await expect(connection).toContainText("All projects");
   expect((await names()).length).toBeGreaterThan(1);
@@ -779,6 +787,8 @@ test("the address keeps the project and page across reloads and back navigation"
   await expect(runbook).toBeVisible();
 
   // An address for a project that no longer exists opens the project list with a notice.
+  // A hash-only change from a loaded page can be lost while the app is busy.
+  await page.goto("about:blank");
   await page.goto("/#/projects/missing-project/wiki");
   await expect(
     page.getByRole("heading", { name: "Knowledge starts here." }),
@@ -824,6 +834,8 @@ test("pages are grouped by topic folder and search explains its results", async 
     "Restart the staging worker by hand.",
     "status: deprecated\n",
   );
+  // A hash-only change from a loaded page can be lost while the app is busy.
+  await page.goto("about:blank");
   await page.goto("/#/projects/" + project.id + "/wiki");
   await page.reload();
   const pages = page.getByRole("navigation", { name: "Pages" });
@@ -896,6 +908,8 @@ test("tags are picked with counts, filter as chips, and merge when duplicated", 
   await write("concepts/ops/runbook", "Runbook", "[ops, release]");
   await write("concepts/ops/alerts", "Alerts", "[ops]");
   await write("concepts/ops/deploys", "Deploys", "[Releases]");
+  // A hash-only change from a loaded page can be lost while the app is busy.
+  await page.goto("about:blank");
   await page.goto("/#/projects/" + project.id + "/wiki/concepts/ops/runbook");
   await page.reload();
   const list = page.getByRole("navigation", { name: "Pages" });
@@ -984,8 +998,15 @@ test("the header shows MACE's work and the bell opens what waits for review", as
   });
   await page.reload();
   await expect(page.getByText("Idle", { exact: true })).toBeVisible();
+  // Earlier tests can leave connections waiting; count from what waits already.
+  const before = (await (await page.request.get("/api/waiting")).json())
+    .total as number;
+  const items = (n: number) =>
+    n === 0
+      ? "Nothing waits for you"
+      : n + (n === 1 ? " item waits" : " items wait") + " for you";
   await expect(
-    page.getByRole("button", { name: "Nothing waits for you" }),
+    page.getByRole("button", { name: items(before), exact: true }),
   ).toBeVisible();
 
   await page.request.post("/api/projects/" + project.id + "/ingest/text", {
@@ -996,9 +1017,12 @@ test("the header shows MACE's work and the bell opens what waits for review", as
     },
   });
   // The bell counts the review, the tab title too, and a toast says what arrived.
-  const bell = page.getByRole("button", { name: "1 item waits for you" });
+  const bell = page.getByRole("button", {
+    name: items(before + 1),
+    exact: true,
+  });
   await expect(bell).toBeVisible({ timeout: 20000 });
-  await expect(page).toHaveTitle("(1) MACE");
+  await expect(page).toHaveTitle(`(${before + 1}) MACE`);
   await expect(page.locator(".alert-toast")).toContainText(
     "A review is waiting: Deployment guide",
   );
@@ -1019,9 +1043,9 @@ test("the header shows MACE's work and the bell opens what waits for review", as
     .getByRole("button", { name: "Accept reviewed changes", exact: true })
     .click();
   await expect(
-    page.getByRole("button", { name: "Nothing waits for you" }),
+    page.getByRole("button", { name: items(before), exact: true }),
   ).toBeVisible({ timeout: 10000 });
-  await expect(page).toHaveTitle("MACE");
+  await expect(page).toHaveTitle(before ? `(${before}) MACE` : "MACE");
 });
 
 test("the owner verifies a page, edits make it stale, and the list filters by status", async ({
@@ -1049,6 +1073,8 @@ test("the owner verifies a page, edits make it stale, and the list filters by st
     });
   await write("concepts/ops/runbook", "Runbook");
   await write("concepts/ops/alerts", "Alerts");
+  // A hash-only change from a loaded page can be lost while the app is busy.
+  await page.goto("about:blank");
   await page.goto("/#/projects/" + project.id + "/wiki/concepts/ops/runbook");
   await page.reload();
   const doc = page.locator(".document");
@@ -1190,6 +1216,8 @@ test("accepting a page in review can mark it verified", async ({ page }) => {
         "---\ntype: Concept\ntitle: Deployment\n---\n\n# Deployment\n\nShip on Fridays.\n",
     },
   });
+  // A hash-only change from a loaded page can be lost while the app is busy.
+  await page.goto("about:blank");
   await page.goto("/#/projects/" + project.id + "/add");
   await page.reload();
   await page.request.post("/api/projects/" + project.id + "/ingest/text", {
@@ -1303,6 +1331,8 @@ test("the intake panels read as a pair and project upkeep lives in Wiki health",
 }) => {
   const { project, headers } = await apiProject(page, "Improve project");
   await ingestText(page, project.id, headers, "Deployment guide");
+  // A hash-only change from a loaded page can be lost while the app is busy.
+  await page.goto("about:blank");
   await page.goto("/#/projects/" + project.id + "/add");
   await page.reload();
 
@@ -1375,6 +1405,8 @@ test("the wiki lists knowledge pages, not sources or the log", async ({
 }) => {
   const { project, headers } = await apiProject(page, "Evidence apart");
   await ingestText(page, project.id, headers, "Deployment guide");
+  // A hash-only change from a loaded page can be lost while the app is busy.
+  await page.goto("about:blank");
   await page.goto("/#/projects/" + project.id + "/sources");
   await page.reload();
   await expect(
@@ -1439,6 +1471,8 @@ test("pages without supporting evidence are flagged, filtered and explained", as
   const label =
     flagged.support === "partial" ? "Partly supported" : "No evidence";
 
+  // A hash-only change from a loaded page can be lost while the app is busy.
+  await page.goto("about:blank");
   await page.goto("/#/projects/" + project.id + "/wiki");
   await page.reload();
   const nav = page.getByRole("navigation", { name: "Pages" });
@@ -1517,6 +1551,8 @@ test("restructuring estimates each folder before it starts", async ({
     { headers, data: { scope: "all", confirm: false } },
   );
   test.skip(probe.status() === 404, "needs feat/improve-backend");
+  // A hash-only change from a loaded page can be lost while the app is busy.
+  await page.goto("about:blank");
   await page.goto("/#/projects/" + project.id + "/health");
   await page.reload();
   const row = page.locator(".health-structure > li").filter({ hasText: "Ops" });
@@ -1561,6 +1597,8 @@ test("a folder reorganised in parts ends as one review", async ({ page }) => {
   ).json();
   expect(batch.job_ids).toHaveLength(1);
 
+  // A hash-only change from a loaded page can be lost while the app is busy.
+  await page.goto("about:blank");
   await page.goto("/#/projects/" + project.id + "/health");
   await page.reload();
   // Once both parts ran, the run is done: its proposal waits in Reviews, not in the strip.
@@ -1591,6 +1629,8 @@ test("a page folded into another shows in the review as deleted", async ({
     data: { scope: "all", confirm: true },
   });
   expect((await finishedRun(page, project.id)).progress.in_review).toBe(1);
+  // A hash-only change from a loaded page can be lost while the app is busy.
+  await page.goto("about:blank");
   await page.goto("/#/projects/" + project.id + "/reviews");
   await page.reload();
   await page.getByRole("button", { name: "Review changes" }).click();
@@ -1602,6 +1642,18 @@ test("a page folded into another shows in the review as deleted", async ({
   });
   await expect(gone).toContainText("Only duplicate says this.");
   await expect(gone.locator(".removed").first()).toContainText("−");
+
+  // The open review is in the address: a reload reopens it, and Back closes it.
+  await expect(page).toHaveURL(/\/reviews\/[0-9a-f-]+$/);
+  await page.reload();
+  await expect(
+    page.getByRole("heading", { name: "Review proposed changes" }),
+  ).toBeVisible();
+  await page.goBack();
+  await expect(
+    page.getByRole("heading", { name: "Review proposed changes" }),
+  ).toHaveCount(0);
+  await expect(page).toHaveURL(/\/reviews$/);
 });
 
 test("finding evidence proposes citations for review and lists what nothing backs", async ({
@@ -1617,6 +1669,8 @@ test("finding evidence proposes citations for review and lists what nothing back
         "---\ntype: Concept\ntitle: Runbook\n---\n\n# Runbook\n\nRun staging before production every time.\n\nThe moon is made of cheese.\n",
     },
   });
+  // A hash-only change from a loaded page can be lost while the app is busy.
+  await page.goto("about:blank");
   await page.goto("/#/projects/" + project.id + "/health");
   await page.reload();
   const row = page.locator(".health-folders > li").filter({ hasText: "Ops" });
@@ -1644,6 +1698,8 @@ test("finding evidence proposes citations for review and lists what nothing back
   await expect(row.getByRole("button", { name: "Add a source" })).toBeVisible();
 
   // The citation waits for review, as a diff that only adds the footnote.
+  // A hash-only change from a loaded page can be lost while the app is busy.
+  await page.goto("about:blank");
   await page.goto("/#/projects/" + project.id + "/reviews");
   await page.reload();
   const item = page
@@ -1677,6 +1733,8 @@ test("scheduled upkeep is set up in Settings and runs from there", async ({
         "---\ntype: Concept\ntitle: Backups\n---\n\n# Backups\n\nCheck the nightly backup.\n",
     },
   });
+  // A hash-only change from a loaded page can be lost while the app is busy.
+  await page.goto("about:blank");
   await page.goto("/#/projects/" + project.id + "/health");
   await page.reload();
   const pointer = page.locator(".schedule-pointer");

@@ -18,7 +18,7 @@ from mace.util import exact_case, page_path
 
 SID = "src-aaaaaaaaaaaaaaaaaaaaaaaa"
 REF = f"references/{SID}/abc"
-AGENT = Principal("c1", "agent:c1", True)
+AGENT = Principal("c1", "agent:c1", True, direct_publish=True)
 READER = Principal("c2", "agent:c2", False)
 
 

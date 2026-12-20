@@ -21,7 +21,7 @@ def setup(client):
     def write(p, cid, md, who=OWNER):
         return service.call("create_page", who, project_id=ids[p], concept_id=cid, markdown=md)
 
-    _, writer = agent(client, writable=True)
+    _, writer = agent(client, writable=True, direct_publish=True)
     write("North", "concepts/acme", page("Acme", "Acme builds rockets. VAT IT12345678901.", True), writer)
     write("North", "concepts/weather", page("Weather", "It rains in spring."))
     write("South", "concepts/acme", page("Acme", "Acme sells rockets abroad. VAT IT 123 456 789 01."))
@@ -98,7 +98,7 @@ async def test_agents_see_connections_only_inside_their_scope(client, setup):
         service.call("list_connections", alone, project_id=ids["North"], concept_id="concepts/acme")["items"]
         == []
     )
-    assert refused(service, alone, "get_topic", topic="acme")["error"]["code"] == "NOT_FOUND"
+    assert refused(service, alone, "get_topic", topic="acme")["error"]["code"] == "TOPIC_NOT_FOUND"
     assert (
         refused(service, alone, "list_connections", project_id=ids["South"], concept_id="concepts/acme")[
             "error"
@@ -148,3 +148,33 @@ def test_see_also_goes_before_the_footnotes():
     twice = add_see_also(once, "p", "concepts/c", "C")
     assert "- [B  x](mace://p/concepts/b)\n- [C](mace://p/concepts/c)\n" in twice
     assert add_see_also(twice, "p", "concepts/c", "C") == twice
+
+
+async def test_the_header_and_bell_show_a_connection_run_and_its_proposals(client, setup):
+    from mace import waiting
+
+    ids, workspace = setup
+    jobs = client.app.state.service.jobs
+    run = workspace.start()
+    active = waiting.active(jobs, workspace)
+    item = next(i for i in active["items"] if i["kind"] == "connections")
+    assert item["job_id"] == run["id"] and item["project_id"] is None
+    assert active["counts"]["queued"] >= 1
+
+    await workspace.run(run["id"])
+    active = waiting.active(jobs, workspace)
+    assert not any(i["kind"] == "connections" for i in active["items"])
+    summary = workspace.owner_summary()
+    names = {r["project_name"]: r["count"] for r in summary["reviews"]}
+    assert names.get("North") and names.get("South") and "Away" not in names
+    assert summary["failed"] is None
+
+
+def test_a_failed_connection_run_waits_in_the_bell_until_the_next_one(client, setup):
+    _, workspace = setup
+    run = workspace.start()
+    run.update(state="failed", error="The model was unavailable.", finished_at=run["created_at"])
+    workspace._save_run(run)
+    assert workspace.owner_summary()["failed"]["error"] == "The model was unavailable."
+    workspace.start()
+    assert workspace.owner_summary()["failed"] is None

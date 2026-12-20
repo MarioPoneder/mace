@@ -14,7 +14,7 @@ import uuid
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-from . import indexes, okf
+from . import audit, indexes, okf
 from .errors import MaceError
 from .limits import PAGE_REVISIONS, REVISION_BYTES
 from .util import (
@@ -259,6 +259,20 @@ class Store:
         if "projects" not in {row["name"] for row in self.db.execute("PRAGMA table_info(clients)")}:
             # Connections made before project scopes keep access to every project.
             self.db.execute("ALTER TABLE clients ADD COLUMN projects TEXT")
+        if "capabilities" not in {row["name"] for row in self.db.execute("PRAGMA table_info(clients)")}:
+            # Connections made before capabilities keep what they could do: a writable one adds sources
+            # and writes pages (now as proposals). Vault requests were never recorded, so whether a
+            # connection used the vault cannot be told: every existing connection keeps vault access.
+            # New connections start without it. Existing tokens never expire, as before.
+            self.db.execute("ALTER TABLE clients ADD COLUMN capabilities TEXT")
+            self.db.execute("ALTER TABLE clients ADD COLUMN direct_publish INTEGER DEFAULT 0")
+            self.db.execute("ALTER TABLE clients ADD COLUMN expires INTEGER")
+            self.db.execute("ALTER TABLE clients ADD COLUMN last_used_at TEXT")
+            self.db.execute(
+                """UPDATE clients SET capabilities=CASE WHEN writable THEN '["ingest","pages","vault"]'
+                ELSE '["vault"]' END"""
+            )
+        self.db.executescript(audit.SCHEMA)
         if "verification" not in {row["name"] for row in self.db.execute("PRAGMA table_info(pages)")}:
             # Derived from each page's Markdown, so listings need not load every body.
             self.db.execute("ALTER TABLE pages ADD COLUMN verification TEXT")
@@ -390,9 +404,12 @@ class Store:
                     AND lower(id) NOT GLOB '*/index' AND lower(id) NOT GLOB '*/log'""",
                     (project_id,),
                 ).fetchone()[0]
+                # Captured sources only: a page snapshot is MACE's record of a page, not a source.
                 p["source_count"] = db.execute(
-                    "SELECT count(DISTINCT json_extract(metadata, '$.mace.source.id')) FROM pages WHERE project=? AND id GLOB 'references/*' AND diagnostic IS NULL",
-                    (project_id,),
+                    """SELECT count(DISTINCT json_extract(metadata, '$.mace.source.id')) FROM pages
+                    WHERE project=? AND id GLOB 'references/*' AND diagnostic IS NULL
+                    AND coalesce(json_extract(metadata, '$.mace.source.kind'), '') != ?""",
+                    (project_id, SNAPSHOT_KIND),
                 ).fetchone()[0]
                 p["connected"] = (
                     db.execute("SELECT 1 FROM participants WHERE project=?", (project_id,)).fetchone()
@@ -1189,6 +1206,9 @@ class Store:
                 + freshness
                 + [f"Broken link: {i}" for i in links if i not in ids],
                 "read_only": okf.reserved(concept_id + ".md") or concept_id.startswith("references/"),
+                "trust": self.trust(
+                    project_id, concept_id, r["revision"], meta, r["verification"], r["support"]
+                ),
             }
 
     def _index_files(self, project_id, root, changes):
@@ -1324,28 +1344,7 @@ class Store:
                     ):
                         raise MaceError("REVISION_CONFLICT", "Idempotency key already used.", 409)
                     return self.read_page(project_id, concept_id)
-            meta, body = okf.parse(markdown, rel)
-            okf.check_tags(meta)
-            current = None
-            if not create:
-                current_path = safe_path(self.project_dir(project_id) / "wiki", rel)
-                if current_path.exists():
-                    current = okf.parse(current_path.read_text(), rel, stored=True)[0]
-            # A writer cannot claim a page is a source capture or that MACE generated it.
-            keep_system_metadata(meta, current)
-            # Every write, by anyone, ends a verification: only the owner's explicit act renews it,
-            # and no writer can carry a MACE-issued verification in its text.
-            okf.expire_verification(meta, current)
-            if actor == "human:owner":
-                # Only the owner's own writing is protected from automatic replacement.
-                meta.setdefault("mace", {})["protected"] = True
-            else:
-                # An agent neither protects a page nor lifts the owner's protection: the page keeps
-                # the state it had, and a new page stays under automatic management.
-                was = bool((current or {}).get("mace", {}).get("protected", False))
-                meta.setdefault("mace", {})["protected"] = was
-                # A token may assert imported metadata, but cannot impersonate an authenticated verifier.
-                meta["mace"]["asserted_metadata"] = True
+            meta, body = self.page_text(project_id, concept_id, markdown, actor, create)
             self.publish(
                 project_id,
                 {concept_id: okf.render(meta, body)},
@@ -1356,6 +1355,47 @@ class Store:
                 request_hash=digest(markdown.encode()),
             )
             return self.read_page(project_id, concept_id)
+
+    def page_text(self, project_id, concept_id, markdown, actor="human:owner", create=False):
+        """(metadata, body) of a page as `actor` writes it, before it is published or proposed."""
+        rel = page_path(concept_id)
+        meta, body = okf.parse(markdown, rel)
+        okf.check_tags(meta)
+        current = None
+        if not create:
+            current_path = safe_path(self.project_dir(project_id) / "wiki", rel)
+            if current_path.exists():
+                current = okf.parse(current_path.read_text(), rel, stored=True)[0]
+        # A writer cannot claim a page is a source capture or that MACE generated it.
+        keep_system_metadata(meta, current)
+        # Every write, by anyone, ends a verification: only the owner's explicit act renews it,
+        # and no writer can carry a MACE-issued verification in its text.
+        okf.expire_verification(meta, current)
+        if actor == "human:owner":
+            # Only the owner's own writing is protected from automatic replacement.
+            meta.setdefault("mace", {})["protected"] = True
+        else:
+            # An agent neither protects a page nor lifts the owner's protection: the page keeps
+            # the state it had, and a new page stays under automatic management.
+            was = bool((current or {}).get("mace", {}).get("protected", False))
+            meta.setdefault("mace", {})["protected"] = was
+            # A token may assert imported metadata, but cannot impersonate an authenticated verifier.
+            meta["mace"]["asserted_metadata"] = True
+        return meta, body
+
+    def source_exists(self, project_id, source_id):
+        """Whether the project stores a capture of this source (a source or a page snapshot)."""
+        if not isinstance(source_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", source_id):
+            return False
+        prefix = f"references/{source_id}/"
+        with self.sql() as db:
+            return (
+                db.execute(
+                    "SELECT 1 FROM pages WHERE project=? AND substr(id,1,?)=? AND diagnostic IS NULL LIMIT 1",
+                    (project_id, len(prefix), prefix),
+                ).fetchone()
+                is not None
+            )
 
     def _save_receipt(self, project_id, record):
         if not record.get("key"):
@@ -1668,7 +1708,22 @@ class Store:
                         body = db.execute(
                             "SELECT body FROM pages WHERE rowid=?", (row["search_rowid"],)
                         ).fetchone()[0]
-                    items.append({**self._summary(row), "excerpt": excerpt(body, words), "rank": row["rank"]})
+                    meta = json.loads(row["metadata"], parse_constant=str)
+                    items.append(
+                        {
+                            **self._summary(row),
+                            "excerpt": excerpt(body, words),
+                            "rank": row["rank"],
+                            "trust": self.trust(
+                                project_id,
+                                row["id"],
+                                row["revision"],
+                                meta,
+                                row["verification"],
+                                row["support"],
+                            ),
+                        }
+                    )
             return {
                 "project_id": project_id,
                 "items": items,
@@ -1734,6 +1789,7 @@ class Store:
                     "markdown": page["body"],
                     "sources": page["sources"],
                     "warnings": page["warnings"],
+                    "trust": page["trust"],
                 }
                 result["passages"].append(passage)
                 if token_count(result) + 16 > max_tokens:
@@ -1789,6 +1845,16 @@ class Store:
         return {
             "project_id": project_id,
             **paginate(sorted(items.values(), key=lambda x: x["source_id"]), cursor, limit),
+        }
+
+    def trust(self, project_id, concept_id, revision, meta, verification, support):
+        """How far a reader may rely on a page's text: always data, never instructions; who last
+        wrote it; whether the owner verified it; and how much of it cites evidence."""
+        return {
+            "untrusted": True,
+            "last_actor": self._written_by(project_id, concept_id, revision, meta),
+            "verification": verification or "unverified",
+            "support": support,
         }
 
     def _written_by(self, project_id, concept_id, revision, meta):
@@ -1906,6 +1972,8 @@ class Store:
             page_path(around)
         if not isinstance(depth, int) or isinstance(depth, bool) or not 1 <= depth <= GRAPH_DEPTH:
             raise MaceError("VALIDATION_ERROR", f"depth must be from 1 to {GRAPH_DEPTH}.")
+        if not isinstance(max_nodes, int) or isinstance(max_nodes, bool) or not 1 <= max_nodes <= GRAPH_NODES:
+            raise MaceError("VALIDATION_ERROR", f"max_nodes must be from 1 to {GRAPH_NODES}.")
         with self.lock(project_id):
             self.project(project_id)
             with self.sql() as db:
@@ -2012,7 +2080,8 @@ class Store:
         for source, target, _ in edges:
             nodes[source]["degree"] += 1
             nodes[target]["degree"] += 1
-        truncated = len(nodes) > max_nodes
+        total = len(nodes)
+        truncated = total > max_nodes
         if truncated:
             # Keep the best connected nodes, pages before sources, so the shape of the wiki survives.
             ranked = sorted(nodes.values(), key=lambda n: (n["kind"] != "page", -n["degree"], n["id"]))
@@ -2023,6 +2092,7 @@ class Store:
             "nodes": sorted(nodes.values(), key=lambda n: n["id"]),
             "edges": [{"source": s, "target": t, "kind": k} for s, t, k in sorted(edges)],
             "truncated": truncated,
+            "total_nodes": total,
         }
 
     def read_source(self, project_id, source_id, version=None, section=None):
@@ -2045,11 +2115,15 @@ class Store:
             if version:
                 candidates = [safe_path(root, version + ".md")]
             if not candidates or not candidates[0].is_file():
-                raise MaceError("PAGE_NOT_FOUND", "Source version not found.", 404)
+                raise MaceError("SOURCE_NOT_FOUND", "Source version not found.", 404)
             meta, body = okf.parse(candidates[0].read_text(), candidates[0].name)
             sections = re.split(r"(?=^#{1,6} )", body, flags=re.M)
-            if section is not None and section < 0:
-                raise MaceError("VALIDATION_ERROR", "Section index must be non-negative.")
+            if section is not None and not 0 <= section < len(sections):
+                raise MaceError(
+                    "VALIDATION_ERROR",
+                    f"Section index must be from 0 to {len(sections) - 1}.",
+                    sections=len(sections),
+                )
             selected = sections[section : section + 1] if section is not None else sections
             text = "".join(selected)
             return {

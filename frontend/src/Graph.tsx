@@ -34,21 +34,30 @@ export type GraphData = {
   truncated: boolean;
 };
 
-// Calm categories drawn from the brand's paper and ink: muted enough to sit on Paper,
-// light enough to read on Ink. Gold stays the one accent, for the selected page.
+// The graph is drawn on a dark "space" in both themes. Calm categories that read on it:
+// soft blue, sage, warm orange, light grey first. Gold stays the one accent, for the
+// selected page.
+const CANVAS = "#121314";
 const PALETTE = [
-  "#5b7db1",
-  "#5f9473",
-  "#c0785a",
-  "#8e6c9e",
-  "#4f9696",
-  "#b5677a",
-  "#8a8a4a",
-  "#7a8699",
+  "#7b9fd4",
+  "#8fb996",
+  "#e0a36c",
+  "#c9ccd1",
+  "#b49bd1",
+  "#6fb7b2",
+  "#d68f9c",
+  "#bfb77c",
 ];
-const SOURCE_COLOR = "#9aa0a6";
+const UNLINKED = "#5f656e";
+const SOURCE_COLOR = "#8d939b";
 const GOLD = "#f5c518";
-const CONFLICT = "#c8463f";
+const CONFLICT = "#e0685f";
+const CROSS = "#7b9fd4";
+const EDGE = "#c8ced8";
+const LABEL = "rgba(236,232,224,0.86)";
+const MONO = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+// At most this many folders (or projects) get a label at their cluster's centre.
+const CLUSTER_LABELS = 8;
 
 const EVIDENCE_LABEL: Record<string, string> = {
   supported: "Supported",
@@ -57,8 +66,13 @@ const EVIDENCE_LABEL: Record<string, string> = {
 };
 
 const idOf = (v: any): string => (typeof v === "object" && v ? v.id : v);
+// Hubs clearly bigger, leaves small, unlinked pages tiny.
 const radius = (n: GraphNode) =>
-  n.kind === "source" ? 2.4 : 3.2 + Math.sqrt(n.degree) * 1.7;
+  n.kind === "source"
+    ? 1.6
+    : n.degree === 0
+      ? 1.3
+      : 1.6 + Math.sqrt(n.degree) * 2.1;
 
 function reducedMotion() {
   return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -70,12 +84,6 @@ function hasWebGL() {
   } catch {
     return false;
   }
-}
-function cssVar(name: string, fallback: string) {
-  return (
-    getComputedStyle(document.documentElement).getPropertyValue(name).trim() ||
-    fallback
-  );
 }
 // "#rrggbb" with an alpha, for dimming nodes that are not near the hovered one.
 function fade(hex: string, alpha: number) {
@@ -103,6 +111,125 @@ function nodeLabel(n: GraphNode) {
   return div;
 }
 
+// A force that pulls each folder's linked pages towards its own anchor, so folders form
+// lobes, and holds unlinked pages on a loose ring around the whole cluster.
+function clusterForce(dims: 2 | 3, groupOf: (n: any) => string | null) {
+  let nodes: any[] = [];
+  let halo = 100;
+  const anchors = new Map<string, number[]>();
+  const force: any = (alpha: number) => {
+    // The halo sits just outside the linked pages, wherever they have settled.
+    let reach = 0;
+    for (const n of nodes)
+      if (n.degree > 0 && n.x !== undefined)
+        reach = Math.max(reach, Math.hypot(n.x, n.y, dims === 3 ? n.z : 0));
+    if (reach) halo = reach * 1.08 + 12;
+    for (const n of nodes) {
+      if (n.kind === "page" && n.degree === 0) {
+        const d = Math.hypot(n.x, n.y, dims === 3 ? n.z : 0) || 1;
+        const k = ((halo - d) / d) * 0.3 * alpha;
+        n.vx += n.x * k;
+        n.vy += n.y * k;
+        if (dims === 3) n.vz += n.z * k;
+        continue;
+      }
+      const a = anchors.get(groupOf(n) || "");
+      if (!a) continue;
+      const k = 0.05 * alpha;
+      n.vx += (a[0] - n.x) * k;
+      n.vy += (a[1] - n.y) * k;
+      if (dims === 3) n.vz += (a[2] - n.z) * k;
+    }
+  };
+  force.initialize = (all: any[]) => {
+    nodes = all;
+    const sizes = new Map<string, number>();
+    for (const n of all) {
+      const g = groupOf(n);
+      if (g && n.degree > 0) sizes.set(g, (sizes.get(g) || 0) + 1);
+    }
+    const groups = [...sizes.keys()].sort(
+      (a, b) => sizes.get(b)! - sizes.get(a)! || a.localeCompare(b),
+    );
+    const linked = [...sizes.values()].reduce((a, b) => a + b, 0);
+    const spread = groups.length > 1 ? 14 + 7 * Math.sqrt(linked) : 0;
+    anchors.clear();
+    groups.forEach((g, i) => {
+      if (dims === 2) {
+        const t = (2 * Math.PI * i) / groups.length;
+        anchors.set(g, [Math.cos(t) * spread, Math.sin(t) * spread, 0]);
+      } else {
+        // Points spread evenly over a sphere.
+        const y = groups.length > 1 ? 1 - (2 * i) / (groups.length - 1) : 0;
+        const r = Math.sqrt(1 - y * y);
+        const t = i * Math.PI * (3 - Math.sqrt(5));
+        anchors.set(g, [
+          Math.cos(t) * r * spread,
+          y * spread,
+          Math.sin(t) * r * spread,
+        ]);
+      }
+    });
+    halo = spread + 30 + 9 * Math.sqrt(linked || 1);
+  };
+  return force;
+}
+
+// The centre of each labelled folder's linked pages.
+function clusterCentres(
+  nodes: any[],
+  groupOf: (n: any) => string | null,
+  names: Map<string, string>,
+) {
+  const sums = new Map<string, number[]>();
+  for (const n of nodes) {
+    const g = groupOf(n);
+    if (!g || n.degree === 0 || !names.has(g) || n.x === undefined) continue;
+    const s = sums.get(g) || [0, 0, 0, 0];
+    s[0] += n.x;
+    s[1] += n.y;
+    s[2] += n.z || 0;
+    s[3] += 1;
+    sums.set(g, s);
+  }
+  return [...sums].map(([g, [x, y, z, c]]) => ({
+    key: g,
+    text: names.get(g)!,
+    x: x / c,
+    y: y / c,
+    z: z / c,
+  }));
+}
+
+// The glow behind 3D nodes: one additive soft spot per node, sized with the node, all
+// drawn in a single call.
+function glowMaterial(THREE: any) {
+  return new THREE.ShaderMaterial({
+    uniforms: { scale: { value: 500 } },
+    vertexShader: `
+      attribute float glowSize;
+      attribute vec3 glowColor;
+      uniform float scale;
+      varying vec3 vColor;
+      void main() {
+        vColor = glowColor;
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        gl_PointSize = glowSize * scale / -mv.z;
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: `
+      varying vec3 vColor;
+      void main() {
+        float d = length(gl_PointCoord - vec2(0.5)) * 2.0;
+        float a = pow(max(0.0, 1.0 - d), 2.2);
+        gl_FragColor = vec4(vColor * a, 1.0);
+      }`,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+}
+
 export function folderLabel(folder: string) {
   if (folder === "references") return "Sources";
   return folderName(folder);
@@ -112,19 +239,25 @@ const loadWorkspace = () => api<GraphData>("/workspace/graph");
 
 export function Graph({
   prefix,
+  projectName,
   connected = false,
   onOpenPage,
   onOpenHealth,
   version,
+  scope = "project",
+  onScope,
 }: {
   prefix: string;
+  projectName?: string;
   // The project connects with others: the workspace graph is on offer too.
   connected?: boolean;
   onOpenPage: (cid: string, projectId?: string) => void;
   onOpenHealth?: () => void;
   version?: unknown;
+  // Kept in the address by the app, so a reload reopens the same graph.
+  scope?: "project" | "workspace";
+  onScope: (scope: "project" | "workspace") => void;
 }) {
-  const [scope, setScope] = useState<"project" | "workspace">("project");
   const load = connected && scope === "workspace" ? loadWorkspace : undefined;
   const colorBy = load ? "project" : "folder";
   const title = load ? "Workspace graph" : "Graph";
@@ -142,6 +275,7 @@ export function Graph({
   const [webgl] = useState(hasWebGL);
   const [ready, setReady] = useState(false);
   const box = useRef<HTMLDivElement>(null);
+  const clusterBox = useRef<HTMLDivElement>(null);
   const graph = useRef<any>(null);
   const hovered = useRef<string | null>(null);
   const selectedRef = useRef<string | null>(null);
@@ -190,10 +324,12 @@ export function Graph({
     return (n: GraphNode) =>
       n.kind === "source"
         ? SOURCE_COLOR
-        : PALETTE[
-            (index.get(colorBy === "project" ? n.project_id! : n.folder) || 0) %
-              PALETTE.length
-          ];
+        : n.degree === 0 && !n.external
+          ? UNLINKED
+          : PALETTE[
+              (index.get(colorBy === "project" ? n.project_id! : n.folder) ||
+                0) % PALETTE.length
+            ];
   }, [folders, colorBy]);
   const tags = useMemo(
     () =>
@@ -261,125 +397,171 @@ export function Graph({
     neighbours,
     colorBy,
   ]);
-  // Labels for the best connected pages only, so a large graph stays legible.
-  const labelled = useMemo(() => {
-    const ranked = shown.nodes
-      .filter((n) => n.kind === "page" && n.degree > 0)
-      .sort((a, b) => b.degree - a.degree);
+  // One label per top folder (or project), at the centre of its cluster.
+  const clusterNames = useMemo(() => {
+    const sizes = new Map<string, number>();
+    for (const n of shown.nodes)
+      if (n.kind === "page" && n.degree > 0) {
+        const g = colorBy === "project" ? n.project_id! : n.folder;
+        sizes.set(g, (sizes.get(g) || 0) + 1);
+      }
     const narrow = (box.current?.clientWidth || 1000) < 600;
-    const count = shown.nodes.length <= 30 ? ranked.length : narrow ? 6 : 12;
-    return new Set(ranked.slice(0, count).map((n) => n.id));
-  }, [shown]);
+    return new Map(
+      [...sizes]
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+        .slice(0, narrow ? 5 : CLUSTER_LABELS)
+        .map(([g]) => [
+          g,
+          colorBy === "project"
+            ? shown.nodes.find((n) => n.project_id === g)?.project_name || g
+            : folderLabel(g),
+        ]),
+    );
+  }, [shown, colorBy]);
+  const groupOf = useMemo(
+    () => (n: any) =>
+      n.kind !== "page"
+        ? null
+        : colorBy === "project"
+          ? n.project_id
+          : n.folder,
+    [colorBy],
+  );
 
   const lit = (id: string) => {
     const h = hovered.current || selectedRef.current;
     if (!h) return true;
     return id === h || !!neighbours.get(h)?.has(id);
   };
-  const helpers = useRef({ lit, colorOf, labelled });
-  helpers.current = { lit, colorOf, labelled };
+  const helpers = useRef({ lit, colorOf, clusterNames, groupOf });
+  helpers.current = { lit, colorOf, clusterNames, groupOf };
 
   const empty = !!data && (pageCount === 0 || pageLinks === 0);
   const canRender = mode === "2d" || webgl;
+  const rotation = useRef({ timer: 0, controls: null as any });
 
   // One graph instance per mode, made after its library loads on demand.
   useEffect(() => {
     if (!box.current || empty || !canRender || !data) return;
     let cancelled = false;
+    let frame = 0;
     const el = box.current;
+    const labels = clusterBox.current;
     const still = reducedMotion();
+    const dims = mode === "2d" ? 2 : 3;
     setReady(false);
     const loading =
-      mode === "2d" ? import("force-graph") : import("3d-force-graph");
-    loading.then((module: any) => {
+      mode === "2d"
+        ? Promise.all([import("force-graph"), null])
+        : Promise.all([import("3d-force-graph"), import("three")]);
+    loading.then(([module, THREE]: any[]) => {
       if (cancelled) return;
       const Kind = module.default;
-      const g = new Kind(el);
-      const ink = cssVar("--text", "#0e1116");
-      const bg = cssVar("--bg", "#faf6ee");
-      const line = cssVar("--line-strong", "rgba(14,17,22,0.24)");
+      const g =
+        mode === "2d" ? new Kind(el) : new Kind(el, { controlType: "orbit" });
+      // A link is faint until a page it touches is hovered or selected.
+      const linkColor = (l: any) => {
+        const h = hovered.current || selectedRef.current;
+        const near = !h || [idOf(l.source), idOf(l.target)].includes(h);
+        if (l.kind === "conflict") return fade(CONFLICT, near ? 0.85 : 0.15);
+        if (l.kind === "connection") return fade(CROSS, near ? 0.6 : 0.08);
+        const base = dims === 3 ? 0.2 : 0.16;
+        return fade(EDGE, !h ? base : near ? 0.7 : 0.04);
+      };
       g.width(el.clientWidth)
         .height(el.clientHeight)
-        .backgroundColor(mode === "2d" ? "rgba(0,0,0,0)" : bg)
+        .backgroundColor(CANVAS)
         .nodeId("id")
         .nodeLabel((n: GraphNode) => nodeLabel(n))
-        .linkColor((l: any) => {
-          const lit = helpers.current.lit;
-          const near =
-            lit(idOf(l.source)) &&
-            lit(idOf(l.target)) &&
-            (!hovered.current && !selectedRef.current
-              ? true
-              : [idOf(l.source), idOf(l.target)].includes(
-                  hovered.current || selectedRef.current!,
-                ));
-          if (l.kind === "conflict")
-            return near ? CONFLICT : fade(CONFLICT, 0.2);
-          return near ? line : fade("#808080", 0.12);
-        })
-        .linkWidth((l: any) =>
-          l.kind === "cites" ? 0.6 : l.kind === "conflict" ? 1.6 : 1,
-        )
+        .linkColor(linkColor)
         .onNodeHover((n: GraphNode | null) => {
           hovered.current = n ? n.id : null;
           el.style.cursor = n ? "pointer" : "";
-          if (mode === "3d") refresh3d(g);
+          if (mode === "3d") {
+            pauseRotation(!!n);
+            repaint3d(g);
+          }
         })
         .onNodeClick((n: GraphNode) => setSelected(n.id))
-        .onBackgroundClick(() => setSelected(null));
-      if (still) g.warmupTicks(200).cooldownTicks(0);
-      else g.cooldownTime(6000);
+        .onBackgroundClick(() => setSelected(null))
+        .d3Force("cluster", clusterForce(dims, helpers.current.groupOf));
+      // Unlinked pages push others away less, so they settle on the halo.
+      g.d3Force("charge")?.strength((n: any) =>
+        n.kind === "page" && !n.degree ? -6 : -30,
+      );
+      const many = shown.nodes.length > 1500;
+      if (still) g.warmupTicks(300).cooldownTicks(0);
+      else g.warmupTicks(many ? 20 : 80).cooldownTime(5000);
+      let first = true;
+      g.onEngineTick(() => {
+        if (!first) return;
+        first = false;
+        fit(g, 0);
+      });
       if (mode === "2d") {
         g.linkLineDash((l: any) =>
           l.kind === "connection" || l.kind === "conflict" ? [3, 2] : null,
         )
+          .linkWidth((l: any) => {
+            const h = hovered.current || selectedRef.current;
+            const near = h && [idOf(l.source), idOf(l.target)].includes(h);
+            return l.kind === "conflict" || near ? 1.2 : 0.6;
+          })
           .nodeRelSize(1)
           .nodeVal((n: GraphNode) => radius(n) ** 2)
           .nodeCanvasObject(
             (n: any, ctx: CanvasRenderingContext2D, scale: number) => {
-              const { lit, colorOf, labelled } = helpers.current;
+              const { lit, colorOf } = helpers.current;
               const r = radius(n);
-              const on = lit(n.id);
               const color = colorOf(n);
+              ctx.globalAlpha = lit(n.id) ? 1 : 0.16;
               ctx.beginPath();
-              ctx.arc(n.x, n.y, r, 0, 2 * Math.PI);
-              ctx.fillStyle = n.external ? bg : on ? color : fade(color, 0.18);
-              ctx.fill();
+              if (n.kind === "page" && n.evidence === "unsupported") {
+                // Hollow: a page whose paragraphs cite no evidence.
+                const w = Math.max(r * 0.32, 0.5);
+                ctx.arc(n.x, n.y, r - w / 2, 0, 2 * Math.PI);
+                ctx.fillStyle = CANVAS;
+                ctx.fill();
+                ctx.lineWidth = w;
+                ctx.strokeStyle = color;
+                ctx.stroke();
+              } else {
+                ctx.arc(n.x, n.y, r, 0, 2 * Math.PI);
+                ctx.fillStyle = n.external ? fade(color, 0.45) : color;
+                ctx.fill();
+              }
               if (n.external) {
-                ctx.lineWidth = 1.2 / Math.min(scale, 2);
-                ctx.strokeStyle = on ? color : fade(color, 0.3);
+                ctx.beginPath();
+                ctx.arc(n.x, n.y, r + 0.9, 0, 2 * Math.PI);
+                ctx.lineWidth = 0.6;
+                ctx.strokeStyle = fade(EDGE, 0.7);
                 ctx.stroke();
               }
-              if (n.evidence === "unsupported") {
-                // A ring marks a page whose paragraphs cite no evidence.
+              ctx.globalAlpha = 1;
+              const chosen = n.id === selectedRef.current;
+              if (chosen) {
                 ctx.beginPath();
-                ctx.arc(n.x, n.y, r + 1.6, 0, 2 * Math.PI);
-                ctx.lineWidth = 0.9;
-                ctx.strokeStyle = on ? ink : fade("#808080", 0.25);
-                ctx.stroke();
-              }
-              if (n.id === selectedRef.current) {
-                ctx.beginPath();
-                ctx.arc(n.x, n.y, r + 3.2, 0, 2 * Math.PI);
-                ctx.lineWidth = 2;
+                ctx.arc(n.x, n.y, r + 2.2, 0, 2 * Math.PI);
+                ctx.lineWidth = 1.6 / Math.min(scale, 3);
                 ctx.strokeStyle = GOLD;
                 ctx.stroke();
               }
-              const h = hovered.current || selectedRef.current;
-              const showLabel =
-                n.kind === "page" &&
-                (labelled.has(n.id) ? on : h ? on && scale > 0.6 : false);
-              if (showLabel || n.id === h) {
-                const size = Math.max(11 / scale, 2.2);
-                ctx.font = `${n.id === h ? 600 : 500} ${size}px Inter, ui-sans-serif, sans-serif`;
+              // Page titles show for the selected page, and for lit pages once the
+              // view is zoomed in close enough to read them.
+              if (
+                chosen ||
+                (n.kind === "page" && n.degree > 0 && scale >= 3.5 && lit(n.id))
+              ) {
+                const size = Math.max(11 / scale, 1.6);
+                ctx.font = `500 ${size}px Inter, ui-sans-serif, sans-serif`;
                 ctx.textAlign = "center";
                 ctx.textBaseline = "top";
                 const text =
                   n.title.length > 32 ? n.title.slice(0, 30) + "…" : n.title;
                 ctx.lineWidth = 3 / scale;
-                ctx.strokeStyle = bg;
+                ctx.strokeStyle = CANVAS;
                 ctx.strokeText(text, n.x, n.y + r + 2.5);
-                ctx.fillStyle = ink;
+                ctx.fillStyle = chosen ? "#faf6ee" : LABEL;
                 ctx.fillText(text, n.x, n.y + r + 2.5);
               }
             },
@@ -392,26 +574,114 @@ export function Graph({
               ctx.fill();
             },
           )
+          .onRenderFramePost((ctx: CanvasRenderingContext2D, scale: number) => {
+            const { clusterNames, groupOf } = helpers.current;
+            const dim = !!(hovered.current || selectedRef.current);
+            ctx.font = `500 ${11 / scale}px ${MONO}`;
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.lineJoin = "round";
+            for (const c of clusterCentres(
+              g.graphData().nodes,
+              groupOf,
+              clusterNames,
+            )) {
+              ctx.globalAlpha = dim ? 0.3 : 1;
+              ctx.lineWidth = 4 / scale;
+              ctx.strokeStyle = fade(CANVAS, 0.85);
+              ctx.strokeText(c.text, c.x, c.y);
+              ctx.fillStyle = LABEL;
+              ctx.fillText(c.text, c.x, c.y);
+            }
+            ctx.globalAlpha = 1;
+          })
           .minZoom(0.3)
           .maxZoom(12);
       } else {
         g.showNavInfo(false)
-          .nodeRelSize(1.4)
-          .nodeVal((n: GraphNode) => radius(n) ** 2 / 4)
-          .nodeOpacity(0.95)
-          .linkOpacity(0.5)
+          .optimizeNodeRendering(true)
+          .nodeResolution(many ? 6 : 10)
+          .nodeRelSize(1)
+          .nodeVal((n: GraphNode) => radius(n) ** 3)
+          .nodeOpacity(1)
+          .linkOpacity(1)
+          .linkWidth(0)
           .nodeColor((n: GraphNode) => {
             const { lit, colorOf } = helpers.current;
             if (n.id === selectedRef.current) return GOLD;
-            return lit(n.id) ? colorOf(n) : fade(colorOf(n), 0.15);
-          });
+            const c = colorOf(n);
+            // A page without evidence is a dim, see-through sphere.
+            const a =
+              n.kind === "page" && n.evidence === "unsupported" ? 0.4 : 1;
+            return fade(c, lit(n.id) ? a : 0.12);
+          })
+          .lights([
+            new THREE.AmbientLight(0xffffff, 2.8),
+            new THREE.DirectionalLight(0xffffff, 0.7),
+          ]);
+        const glow = new THREE.Points(
+          new THREE.BufferGeometry(),
+          glowMaterial(THREE),
+        );
+        glow.frustumCulled = false;
+        glow.raycast = () => {};
+        g.scene().add(glow);
+        glowRef.current = { glow, THREE };
+        const controls = g.controls();
+        rotation.current.controls = controls;
+        if (!still) {
+          controls.autoRotate = true;
+          controls.autoRotateSpeed = 0.45;
+          controls.addEventListener("start", () => pauseRotation(true));
+          controls.addEventListener("end", () => pauseRotation(false));
+        }
+        // Folder labels face the camera: HTML over the canvas, moved every frame.
+        const spans = new Map<string, HTMLSpanElement>();
+        let centres: ReturnType<typeof clusterCentres> = [];
+        const step = () => {
+          if (cancelled) return;
+          const camera = g.camera();
+          glow.material.uniforms.scale.value =
+            el.clientHeight /
+            (2 * Math.tan(((camera.fov / 2) * Math.PI) / 180));
+          if (frame++ % 6 === 0) {
+            const nodes = g.graphData().nodes;
+            const { clusterNames, groupOf } = helpers.current;
+            centres = clusterCentres(nodes, groupOf, clusterNames);
+            updateGlow(nodes);
+            if (labels) {
+              for (const [k, span] of spans)
+                if (!clusterNames.has(k)) {
+                  span.remove();
+                  spans.delete(k);
+                }
+              labels.classList.toggle(
+                "dim",
+                !!(hovered.current || selectedRef.current),
+              );
+            }
+          }
+          if (labels)
+            for (const c of centres) {
+              let span = spans.get(c.key);
+              if (!span) {
+                span = document.createElement("span");
+                span.textContent = c.text;
+                labels.append(span);
+                spans.set(c.key, span);
+              }
+              const p = g.graph2ScreenCoords(c.x, c.y, c.z);
+              span.style.transform = `translate(${Math.round(p.x)}px, ${Math.round(p.y)}px) translate(-50%, -50%)`;
+            }
+          requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
       }
       g.graphData({
         nodes: shown.nodes.map((n) => ({ ...n })),
         links: shown.edges.map((e) => ({ ...e })),
       });
-      if (still) g.zoomToFit(0, 40);
-      else g.onEngineStop(() => fitOnce(g));
+      g.onEngineStop(() => fitOnce(g));
       graph.current = g;
       setReady(true);
     });
@@ -422,18 +692,120 @@ export function Graph({
     return () => {
       cancelled = true;
       resize.disconnect();
+      window.clearTimeout(rotation.current.timer);
+      rotation.current.controls = null;
+      glowRef.current = null;
       graph.current?._destructor?.();
       graph.current = null;
       el.replaceChildren();
+      labels?.replaceChildren();
     };
     // The instance is rebuilt for a new mode or a new data set; filters update it below.
   }, [mode, data, empty, canRender]);
 
+  const glowRef = useRef<{ glow: any; THREE: any } | null>(null);
+  // Positions and colours of the glow follow the nodes; dimmed ones barely glow.
+  function updateGlow(nodes: any[]) {
+    const ref = glowRef.current;
+    if (!ref) return;
+    const { glow, THREE } = ref;
+    const { lit, colorOf } = helpers.current;
+    const pos = new Float32Array(nodes.length * 3);
+    const col = new Float32Array(nodes.length * 3);
+    const size = new Float32Array(nodes.length);
+    const c = new THREE.Color();
+    nodes.forEach((n, i) => {
+      pos[i * 3] = n.x || 0;
+      pos[i * 3 + 1] = n.y || 0;
+      pos[i * 3 + 2] = n.z || 0;
+      const linked = n.kind !== "page" || n.degree > 0;
+      size[i] = radius(n) * (linked ? 6 : 4);
+      const strength =
+        (linked ? 0.55 : 0.25) *
+        (lit(n.id) ? 1 : 0.15) *
+        (n.evidence === "unsupported" ? 0.5 : 1);
+      c.set(n.id === selectedRef.current ? GOLD : colorOf(n));
+      col[i * 3] = c.r * strength;
+      col[i * 3 + 1] = c.g * strength;
+      col[i * 3 + 2] = c.b * strength;
+    });
+    glow.geometry.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    glow.geometry.setAttribute("glowColor", new THREE.BufferAttribute(col, 3));
+    glow.geometry.setAttribute("glowSize", new THREE.BufferAttribute(size, 1));
+  }
+
+  // The camera turns slowly around the graph until someone uses it; it starts again
+  // a few seconds after they let go, unless a page is selected.
+  function pauseRotation(pause: boolean) {
+    const r = rotation.current;
+    if (!r.controls || reducedMotion()) return;
+    window.clearTimeout(r.timer);
+    if (pause) r.controls.autoRotate = false;
+    else
+      r.timer = window.setTimeout(() => {
+        if (r.controls && !selectedRef.current && !hovered.current)
+          r.controls.autoRotate = true;
+      }, 5000);
+  }
+
+  // Centre the graph and fill the space, with room for the caption below.
+  function fit(g: any, ms: number) {
+    const el = box.current;
+    if (!el) return;
+    // Room for the caption and the 2D / 3D switch at the bottom.
+    const padding = el.clientWidth < 600 ? 56 : 92;
+    // Fit the linked pages; the halo of unlinked ones may reach towards the edges.
+    const all = g.graphData().nodes;
+    const core = all.some((n: any) => n.kind === "page" && n.degree > 0)
+      ? (n: any) => n.kind !== "page" || n.degree > 0
+      : () => true;
+    if (mode === "2d") {
+      g.zoomToFit(ms, padding, core);
+      return;
+    }
+    // The library cannot measure instanced nodes, so the 3D fit is done here: a
+    // sphere around every node, which stays about in view as the camera turns.
+    const nodes = all.filter((n: any) => n.x !== undefined && core(n));
+    if (!nodes.length) return;
+    const lo = [Infinity, Infinity, Infinity];
+    const hi = [-Infinity, -Infinity, -Infinity];
+    for (const n of nodes)
+      [n.x, n.y, n.z].forEach((v, i) => {
+        lo[i] = Math.min(lo[i], v);
+        hi[i] = Math.max(hi[i], v);
+      });
+    const c = lo.map((v, i) => (v + hi[i]) / 2);
+    let reach = 1;
+    for (const n of nodes)
+      reach = Math.max(
+        reach,
+        Math.hypot(n.x - c[0], n.y - c[1], n.z - c[2]) + radius(n),
+      );
+    const camera = g.camera();
+    const vHalf =
+      (((camera.fov / 2) * Math.PI) / 180) *
+      Math.max(0.3, 1 - (2 * padding) / el.clientHeight);
+    const hHalf = Math.atan(Math.tan(vHalf) * camera.aspect);
+    const distance = reach / Math.tan(Math.min(vHalf, hHalf));
+    const at = g.cameraPosition();
+    let dir = [at.x - at.lookAt.x, at.y - at.lookAt.y, at.z - at.lookAt.z];
+    const len = Math.hypot(dir[0], dir[1], dir[2]);
+    dir = len > 1e-6 ? dir.map((v) => v / len) : [0, 0, 1];
+    g.cameraPosition(
+      {
+        x: c[0] + dir[0] * distance,
+        y: c[1] + dir[1] * distance,
+        z: c[2] + dir[2] * distance,
+      },
+      { x: c[0], y: c[1], z: c[2] },
+      ms,
+    );
+  }
   const fitted = useRef(false);
   function fitOnce(g: any) {
     if (fitted.current) return;
     fitted.current = true;
-    g.zoomToFit(400, 40);
+    fit(g, reducedMotion() ? 0 : 600);
   }
   useEffect(() => {
     fitted.current = false;
@@ -452,15 +824,18 @@ export function Graph({
     });
   }, [shown, ready]);
 
-  function refresh3d(g: any) {
+  function repaint3d(g: any) {
     g.nodeColor(g.nodeColor()).linkColor(g.linkColor());
+    updateGlow(g.graphData().nodes);
   }
   // A new selection redraws the highlight; in 3D the colours are rebuilt.
   useEffect(() => {
     const g = graph.current;
     if (!g) return;
-    if (mode === "3d") refresh3d(g);
-    else g.nodeCanvasObject(g.nodeCanvasObject());
+    if (mode === "3d") {
+      repaint3d(g);
+      pauseRotation(!!selected);
+    } else g.linkWidth(g.linkWidth());
   }, [selected, mode]);
 
   function focusOn(id: string) {
@@ -522,12 +897,11 @@ export function Graph({
           <p className="eyebrow">{eyebrow}</p>
           <h1>{title}</h1>
           <p>
-            {data
-              ? `${pageCount} page${pageCount === 1 ? "" : "s"} · ${pageLinks} link${pageLinks === 1 ? "" : "s"}` +
-                (data.truncated
-                  ? " · showing the 5,000 best connected nodes"
-                  : "")
-              : "Loading…"}
+            {!data
+              ? "Loading…"
+              : data.truncated
+                ? "Showing the 5,000 best connected nodes."
+                : "Hover a point for its title; select it for its links."}
           </p>
         </div>
         <div className="graph-modes">
@@ -542,29 +916,13 @@ export function Graph({
                 <button
                   key={k}
                   aria-pressed={scope === k}
-                  onClick={() => setScope(k)}
+                  onClick={() => onScope(k)}
                 >
                   {label}
                 </button>
               ))}
             </div>
           )}
-          <div className="segmented" role="group" aria-label="Graph view">
-            {(
-              [
-                ["2d", "2D"],
-                ["3d", "3D"],
-              ] as const
-            ).map(([k, label]) => (
-              <button
-                key={k}
-                aria-pressed={mode === k}
-                onClick={() => setMode(k)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
           <button
             aria-pressed={listView}
             className={listView ? "toggle-on" : ""}
@@ -701,24 +1059,106 @@ export function Graph({
       )}
       {data && !empty && (
         <div className={"graph-stage" + (sel ? " with-panel" : "")}>
-          <div
-            className="graph-canvas"
-            ref={box}
-            hidden={listView || !canRender}
-            role="img"
-            aria-label={`Graph of ${shown.nodes.length} nodes and ${shown.edges.length} links. Use List view for a readable list.`}
-            data-mode={mode}
-            data-ready={ready ? "true" : "false"}
-          />
-          {!canRender && !listView && (
-            <div className="graph-canvas graph-fallback">
-              <p>
-                <strong>3D needs WebGL.</strong> This browser has it turned off.
-                The 2D graph works without it.
+          <div className="graph-space" hidden={listView}>
+            <div
+              className="graph-canvas"
+              ref={box}
+              hidden={!canRender}
+              role="img"
+              aria-label={`Graph of ${shown.nodes.length} nodes and ${shown.edges.length} links. Use List view for a readable list.`}
+              data-mode={mode}
+              data-ready={ready ? "true" : "false"}
+            />
+            <div
+              className="graph-clusters"
+              ref={clusterBox}
+              aria-hidden="true"
+            />
+            {!canRender && (
+              <div className="graph-canvas graph-fallback">
+                <p>
+                  <strong>3D needs WebGL.</strong> This browser has it turned
+                  off. The 2D graph works without it.
+                </p>
+                <button onClick={() => setMode("2d")}>Show 2D</button>
+              </div>
+            )}
+            <ul className="graph-legend" aria-hidden="true">
+              {folders.length <= PALETTE.length &&
+                folders.map((f, i) => (
+                  <li key={f}>
+                    <span
+                      className="graph-swatch"
+                      style={{ background: PALETTE[i] }}
+                    />
+                    {colorBy === "project"
+                      ? data.nodes.find((n) => n.project_id === f)
+                          ?.project_name || f
+                      : folderLabel(f)}
+                  </li>
+                ))}
+              <li>
+                <span className="graph-ring" /> No evidence
+              </li>
+              {shown.nodes.some((n) => n.kind === "page" && !n.degree) && (
+                <li>
+                  <span
+                    className="graph-swatch small"
+                    style={{ background: UNLINKED }}
+                  />
+                  Unlinked
+                </li>
+              )}
+              {showSources && (
+                <li>
+                  <span
+                    className="graph-swatch"
+                    style={{ background: SOURCE_COLOR }}
+                  />
+                  Source
+                </li>
+              )}
+              {data.edges.some((e) => e.kind === "connection") && (
+                <li>
+                  <span className="graph-dash" /> Other project
+                </li>
+              )}
+              {data.edges.some((e) => e.kind === "conflict") && (
+                <li>
+                  <span className="graph-dash conflict" /> Open conflict
+                </li>
+              )}
+            </ul>
+            <div className="graph-dock">
+              <p className="graph-caption">
+                {[
+                  load ? "Workspace" : projectName || "This project",
+                  `${pageCount} page${pageCount === 1 ? "" : "s"}`,
+                  `${pageLinks} link${pageLinks === 1 ? "" : "s"}`,
+                ].join(" · ")}
               </p>
-              <button onClick={() => setMode("2d")}>Show 2D</button>
+              <div
+                className="graph-mode-pill"
+                role="group"
+                aria-label="Graph view"
+              >
+                {(
+                  [
+                    ["2d", "2D"],
+                    ["3d", "3D"],
+                  ] as const
+                ).map(([k, label]) => (
+                  <button
+                    key={k}
+                    aria-pressed={mode === k}
+                    onClick={() => setMode(k)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
             </div>
-          )}
+          </div>
           {listView && (
             <div className="graph-list">
               <table>
@@ -772,45 +1212,6 @@ export function Graph({
                 </tbody>
               </table>
             </div>
-          )}
-          {!listView && (
-            <ul className="graph-legend" aria-hidden="true">
-              {folders.length <= PALETTE.length &&
-                folders.map((f, i) => (
-                  <li key={f}>
-                    <span
-                      className="graph-swatch"
-                      style={{ background: PALETTE[i] }}
-                    />
-                    {colorBy === "project"
-                      ? data.nodes.find((n) => n.project_id === f)
-                          ?.project_name || f
-                      : folderLabel(f)}
-                  </li>
-                ))}
-              <li>
-                <span className="graph-ring" /> No evidence
-              </li>
-              {showSources && (
-                <li>
-                  <span
-                    className="graph-swatch"
-                    style={{ background: SOURCE_COLOR }}
-                  />
-                  Source
-                </li>
-              )}
-              {data.edges.some((e) => e.kind === "connection") && (
-                <li>
-                  <span className="graph-dash" /> Other project
-                </li>
-              )}
-              {data.edges.some((e) => e.kind === "conflict") && (
-                <li>
-                  <span className="graph-dash conflict" /> Open conflict
-                </li>
-              )}
-            </ul>
           )}
           {sel && (
             <aside

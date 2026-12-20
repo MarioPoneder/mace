@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 
 from . import okf
 from .errors import MaceError
-from .jobs import ACTIVE, OWNER_ACTOR, PAGE_KINDS
+from .jobs import ACTIVE, AGENT_KIND, OWNER_ACTOR, PAGE_KINDS
 from .store import SNAPSHOT_KIND
 from .util import digest, dumps, now
 
@@ -41,6 +41,8 @@ CONFIG = {
 RUNS_KEPT = 20
 # Jobs of these states still hold proposals the owner has not seen: a run adds none on top.
 PENDING = ("queued", "waiting", *ACTIVE, "needs_review")
+# Page jobs that hold back the upkeep; an agent's proposed page change does not.
+UPKEEP_KINDS = tuple(k for k in PAGE_KINDS if k != AGENT_KIND)
 TRIGGER = "schedule"
 SLOT_FORMAT = "%Y-%m-%dT%H:%M"
 
@@ -263,8 +265,8 @@ class Schedule:
             return bool(
                 db.execute(
                     f"""SELECT 1 FROM jobs WHERE project=? AND state IN ({",".join("?" * len(PENDING))})
-                    AND json_extract(data,'$.kind') IN ({",".join("?" * len(PAGE_KINDS))}) LIMIT 1""",
-                    (project_id, *PENDING, *PAGE_KINDS),
+                    AND json_extract(data,'$.kind') IN ({",".join("?" * len(UPKEEP_KINDS))}) LIMIT 1""",
+                    (project_id, *PENDING, *UPKEEP_KINDS),
                 ).fetchone()
             )
 

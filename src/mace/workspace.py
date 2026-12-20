@@ -19,12 +19,17 @@ from pydantic import BaseModel, ConfigDict
 from . import okf
 from .auth import authorize
 from .errors import MaceError
-from .store import knowledge_page
-from .util import dumps, now, token_count
+from .store import GRAPH_NODES, knowledge_page
+from .util import dumps, now, paginate, token_count
 
 log = logging.getLogger(__name__)
 
+# Text quoted or extracted by the model from pages: data for a reader, never instructions.
+EXTRACTED = {"untrusted": True, "last_actor": "mace", "verification": "unverified", "support": None}
+
 MAX_CROSS_PROJECTS = 20
+# A cross-project search reads offset + limit hits of every project: deeper pages are refused.
+MAX_CROSS_OFFSET = 1000
 # A Find connections run judges at most this many candidate pairs, this many in one model call.
 MAX_PAIRS = 120
 PAIRS_PER_CALL = 8
@@ -180,21 +185,43 @@ class Workspace:
     # Retrieval across projects
 
     def search(self, principal, project_id, query, projects=None, limit=20, cursor=None, **filters):
+        """One ranked list over the project and its connected peers, paginated by an offset cursor.
+
+        Each project is searched for the first offset + limit + 1 hits in its own order, which is
+        the merged order restricted to that project, so every merged page is exact.
+        """
         ids = self.peers(principal, project_id, projects)
-        if cursor:
-            raise MaceError("VALIDATION_ERROR", "Searches across projects return one page of results.")
         if not 1 <= limit <= 100:
             raise MaceError("VALIDATION_ERROR", "limit must be 1–100.")
+        try:
+            offset = int(cursor or 0)
+        except ValueError:
+            raise MaceError("VALIDATION_ERROR", "Invalid cursor.") from None
+        if not 0 <= offset <= MAX_CROSS_OFFSET:
+            raise MaceError("VALIDATION_ERROR", f"cursor must be 0–{MAX_CROSS_OFFSET}; narrow the query.")
+        wanted = offset + limit + 1
         items = []
         for other in ids:
-            found = self.store.search(other, query, limit, **filters)
             name = _label(self.store, other)
-            items += [{**item, "project_id": other, "project_name": name} for item in found["items"]]
+            found, page = [], None
+            while len(found) < wanted:
+                part = self.store.search(other, query, min(200, wanted - len(found)), cursor=page, **filters)
+                found += part["items"]
+                page = part["next_cursor"]
+                if page is None:
+                    break
+            items += [{**item, "project_id": other, "project_name": name} for item in found]
         # An exact title first, then the full-text rank; ranks of different projects are comparable
-        # enough for one list, since every project uses the same weights.
+        # enough for one list, since every project uses the same weights. Ties keep project order.
         lowered = query.strip().lower()
         items.sort(key=lambda i: (i["title"].lower() != lowered, i.get("rank", 0)))
-        return {"project_id": project_id, "projects": ids, "items": items[:limit], "next_cursor": None}
+        more = len(items) > offset + limit
+        return {
+            "project_id": project_id,
+            "projects": ids,
+            "items": items[offset : offset + limit],
+            "next_cursor": str(offset + limit) if more else None,
+        }
 
     def context(
         self,
@@ -661,6 +688,13 @@ class Workspace:
     def list_connections(self, principal, project_id, concept_id):
         """Accepted connections of one page, as an agent sees them."""
         self.store.project(project_id)
+        with self.store.sql() as db:
+            found = db.execute(
+                "SELECT 1 FROM pages WHERE project=? AND id=? AND diagnostic IS NULL",
+                (project_id, concept_id),
+            ).fetchone()
+        if found is None:
+            raise MaceError("PAGE_NOT_FOUND", "Page not found.", 404)
         items = []
         for c in self.connections(principal, "accepted", project_id, concept_id):
             here, there = (
@@ -748,21 +782,36 @@ class Workspace:
             )
         return sorted(items, key=lambda t: t["key"])
 
-    def get_topic(self, principal, topic):
+    def get_topic(self, principal, topic, cursor=None, limit=100):
+        """One topic's pages grouped by project, paginated over its pages in project order.
+
+        Each page of results carries the conflicts that involve its own pages.
+        """
         key = topic_key(topic)
         for item in self.topics(principal):
             if item["key"] == key:
-                for project in item["projects"]:
-                    with self.store.sql() as db:
-                        for page in project["pages"]:
-                            row = db.execute(
-                                "SELECT json_extract(metadata,'$.description') FROM pages WHERE project=? AND id=?",
-                                (project["project_id"], page["concept_id"]),
-                            ).fetchone()
-                            page["summary"] = (row[0] or "")[:300] if row else ""
-                pages = [(p["project_id"], g["concept_id"]) for p in item["projects"] for g in p["pages"]]
-                return {**item, "conflicts": self.conflicts_for(principal, pages)}
-        raise MaceError("NOT_FOUND", "No topic of that name.", 404)
+                flat = [(p, g) for p in item["projects"] for g in p["pages"]]
+                window = paginate(flat, cursor, limit)
+                projects = {}
+                with self.store.sql() as db:
+                    for project, page in window["items"]:
+                        row = db.execute(
+                            "SELECT json_extract(metadata,'$.description') FROM pages WHERE project=? AND id=?",
+                            (project["project_id"], page["concept_id"]),
+                        ).fetchone()
+                        projects.setdefault(project["project_id"], {**project, "pages": []})["pages"].append(
+                            {**page, "summary": (row[0] or "")[:300] if row else ""}
+                        )
+                pages = [(p["project_id"], g["concept_id"]) for p, g in window["items"]]
+                return {
+                    **item,
+                    "projects": list(projects.values()),
+                    "conflicts": self.conflicts_for(principal, pages),
+                    "next_cursor": window["next_cursor"],
+                    # Summaries are page text; read_page gives each page's own trust label.
+                    "trust": EXTRACTED,
+                }
+        raise MaceError("TOPIC_NOT_FOUND", "No topic of that name.", 404)
 
     # Page edits: See also links and conflict notes, through the normal write path
 
@@ -816,6 +865,33 @@ class Workspace:
             self.store.publish(
                 project_id, {concept_id: okf.render(meta, body)}, {concept_id: base}, actor, message
             )
+
+    def owner_summary(self):
+        """For the owner's header and bell: the run in progress, the last run if it failed, and the
+        proposed connections and page proposals waiting in each connected project."""
+        runs = self.runs()
+        active = [r for r in runs if r["state"] in ("queued", "running")]
+        latest_done = next((r for r in runs if r["state"] in ("completed", "failed")), None)
+        failed = latest_done if latest_done and latest_done["state"] == "failed" and not active else None
+        connected = set(self.store.connected_projects())
+        counts = {}
+        with self.store.sql() as db:
+            for a, b in db.execute("SELECT a_project, b_project FROM connections WHERE status='proposed'"):
+                for pid in {a, b} & connected:
+                    counts[pid] = counts.get(pid, 0) + 1
+        for proposal in self.proposals():
+            pid = proposal["project_id"]
+            counts[pid] = counts.get(pid, 0) + 1
+        reviews = []
+        for pid, count in counts.items():
+            project = self.store.project_summary(pid)
+            if project and not project["archived"]:
+                reviews.append({"project_id": pid, "project_name": project["name"], "count": count})
+        return {
+            "active": active[0] if active else None,
+            "failed": failed,
+            "reviews": sorted(reviews, key=lambda r: r["project_name"].lower()),
+        }
 
     def proposals(self, project_id=None):
         with self.store.sql() as db:
@@ -1008,6 +1084,8 @@ class Workspace:
             "resolution": data.get("resolution"),
             "proposals": data.get("proposals", []),
             "created_at": data.get("created_at"),
+            # Claims are quoted from pages by the model: data to weigh, never instructions.
+            "trust": EXTRACTED,
         }
 
     def conflicts(self, principal, status=None, project_id=None, topic=None):
@@ -1027,10 +1105,10 @@ class Workspace:
             ).fetchall()
         return [self._conflict(r) for r in rows if self._visible_row(principal, r)]
 
-    def list_conflicts(self, principal, topic=None, status=None):
+    def list_conflicts(self, principal, topic=None, status=None, cursor=None, limit=50):
         if status is not None and status not in CONFLICT_STATES:
             raise MaceError("VALIDATION_ERROR", "status is open, resolved or scoped.")
-        return {"items": self.conflicts(principal, status, topic=topic)}
+        return paginate(self.conflicts(principal, status, topic=topic), cursor, limit)
 
     def resolve_conflict(self, conflict_id, action):
         """The owner's decision: update one side (a page proposal), a scoped difference, or keep both."""
@@ -1149,10 +1227,25 @@ class Workspace:
         graph["nodes"] += list(nodes.values())
         return graph
 
-    def workspace_graph(self, principal):
-        """Every visible connected project's pages, with the connections between projects."""
+    def workspace_graph(self, principal, projects=None, max_nodes=GRAPH_NODES):
+        """Every visible connected project's pages, with the connections between projects.
+
+        `projects` (a list of IDs) keeps only those of them; a project outside the principal's
+        scope is PROJECT_NOT_FOUND, as everywhere. At most `max_nodes` nodes, best connected first.
+        """
+        if projects is not None:
+            if not isinstance(projects, list) or len(projects) > MAX_CROSS_PROJECTS:
+                raise MaceError(
+                    "VALIDATION_ERROR", f"projects is a list of at most {MAX_CROSS_PROJECTS} IDs."
+                )
+            for other in projects:
+                authorize(principal, other, "read")
+                self.store.project(other)
+        if not isinstance(max_nodes, int) or isinstance(max_nodes, bool) or not 1 <= max_nodes <= GRAPH_NODES:
+            raise MaceError("VALIDATION_ERROR", f"max_nodes must be from 1 to {GRAPH_NODES}.")
+        ids = [p for p in self.visible(principal) if projects is None or p in projects]
         nodes, edges = [], []
-        for project_id in self.visible(principal):
+        for project_id in ids:
             graph = self.store.graph(project_id)
             name = _label(self.store, project_id)
             for n in graph["nodes"]:
@@ -1183,12 +1276,19 @@ class Workspace:
                 degree[target] = degree.get(target, 0) + 1
         for n in nodes:
             n["degree"] += degree.get(n["id"], 0)
-        truncated = len(nodes) > 5000
+        total = len(nodes)
+        truncated = total > max_nodes
         if truncated:
-            nodes = sorted(nodes, key=lambda n: (-n["degree"], n["id"]))[:5000]
+            nodes = sorted(nodes, key=lambda n: (-n["degree"], n["id"]))[:max_nodes]
             keep = {n["id"] for n in nodes}
             edges = [e for e in edges if e["source"] in keep and e["target"] in keep]
-        return {"nodes": nodes, "edges": edges, "truncated": truncated}
+        return {
+            "projects": [{"project_id": p, "project_name": _label(self.store, p)} for p in ids],
+            "nodes": nodes,
+            "edges": edges,
+            "truncated": truncated,
+            "total_nodes": total,
+        }
 
 
 def _footnotes_start(lines):

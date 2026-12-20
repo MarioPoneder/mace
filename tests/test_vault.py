@@ -33,7 +33,7 @@ def envelope():
 
 
 def agent(client, label="Agent"):
-    result = client.post("/api/clients", json={"label": label}).json()
+    result = client.post("/api/clients", json={"label": label, "capabilities": ["vault"]}).json()
     return client.app.state.credentials.client(result["token"]), result
 
 
@@ -545,7 +545,7 @@ def test_named_vault_approval_and_lock_isolation(client, envelope):
 
 def test_mcp_import_owner_encryption_atomic_commit_and_receipt(client, envelope):
     target = client.post("/api/vaults", json={"name": "Travel", "envelope": envelope}).json()
-    token = client.post("/api/clients", json={"label": "Importer", "writable": True}).json()["token"]
+    token = client.post("/api/clients", json={"label": "Importer", "capabilities": ["vault"]}).json()["token"]
 
     def call(name, args):
         response = client.post(
@@ -573,8 +573,9 @@ def test_mcp_import_owner_encryption_atomic_commit_and_receipt(client, envelope)
         "fields": {"passport_number": "PRIVATE-IMPORT-007"},
         "vault_name": "Travel",
     }
-    reader, _ = agent(client)
-    with pytest.raises(MaceError, match="read-only"):
+    without_vault = client.post("/api/clients", json={"label": "Reader", "writable": True}).json()
+    reader = client.app.state.credentials.client(without_vault["token"])
+    with pytest.raises(MaceError, match="vault capability"):
         client.app.state.service.vault.request_import(reader, **args)
     requested = call("request_vault_import", args)
     assert not requested.get("isError"), requested
@@ -609,7 +610,7 @@ def test_mcp_import_owner_encryption_atomic_commit_and_receipt(client, envelope)
 def test_import_expiry_revocation_capacity_and_safe_failures(client, monkeypatch):
     clock = [1000.0]
     monkeypatch.setattr("mace.vault.time.monotonic", lambda: clock[0])
-    token = client.post("/api/clients", json={"label": "Importer", "writable": True}).json()
+    token = client.post("/api/clients", json={"label": "Importer", "capabilities": ["vault"]}).json()
     principal = client.app.state.credentials.client(token["token"])
     vault = client.app.state.service.vault
     args = {
@@ -721,7 +722,7 @@ def test_legacy_vault_save_preserves_other_named_approvals(client, envelope):
 
 
 def test_mcp_document_import_crosses_old_transport_cap(client):
-    token = client.post("/api/clients", json={"label": "Importer", "writable": True}).json()["token"]
+    token = client.post("/api/clients", json={"label": "Importer", "capabilities": ["vault"]}).json()["token"]
     response = client.post(
         "/mcp",
         headers={

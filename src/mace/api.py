@@ -3,6 +3,7 @@ import hmac
 import os
 import re
 import tempfile
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
@@ -15,9 +16,18 @@ from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.datastructures import Headers
 
-from . import __version__, desktop, evidence, extract, waiting
+from . import __version__, audit, desktop, evidence, extract, waiting
 from .archives import MAX_ARCHIVE, export_project, import_project
-from .auth import BROWSER_SESSION_SECONDS, MAX_SCOPE_PROJECTS, OWNER, Credentials, principal_context
+from .auth import (
+    BROWSER_SESSION_SECONDS,
+    DEFAULT_EXPIRY_DAYS,
+    MAX_SCOPE_PROJECTS,
+    OWNER,
+    UNSET,
+    WRITE_CAPABILITIES,
+    Credentials,
+    principal_context,
+)
 from .errors import MaceError
 from .fetch import MAX_INPUT
 from .jobs import Jobs
@@ -33,6 +43,11 @@ from .synthesis import ConfiguredProvider
 from .util import atomic_write, safe_path
 from .vault import MAX_DISCLOSURE, MAX_VAULT, Decision, Lock, VaultCreate, VaultRename, VaultWrite
 from .vault_fields import FieldExtractor
+
+# Largest MCP request body: a 20 MiB vault import as base64 plus JSON-RPC framing. A connection
+# that can only read sends at most 1 MiB.
+MCP_BODY = MAX_DISCLOSURE + 128 * 1024
+MCP_READ_BODY = 1024 * 1024
 
 
 class StrictModel(BaseModel):
@@ -107,19 +122,32 @@ class Restore(StrictModel):
     expected_revision: str | None = None
 
 
+Capability = Literal["ingest", "pages", "vault"]
+
+
 class ClientCreate(StrictModel):
     label: str
+    # Without capabilities, writable grants ingest and pages, as before capabilities existed.
     writable: bool = False
+    capabilities: list[Capability] | None = Field(default=None, max_length=3)
+    direct_publish: bool = False
     projects: list[str] | None = Field(default=None, max_length=MAX_SCOPE_PROJECTS)
+    # Days until the token expires; null never expires.
+    expires_days: Literal[30, 90, 365] | None = DEFAULT_EXPIRY_DAYS
 
 
-class ClientScope(StrictModel):
-    projects: list[str] | None = Field(max_length=MAX_SCOPE_PROJECTS)
+class ClientUpdate(StrictModel):
+    """Fields left out keep their value; projects null means every project."""
+
+    projects: list[str] | None = Field(default=None, max_length=MAX_SCOPE_PROJECTS)
+    capabilities: list[Capability] | None = Field(default=None, max_length=3)
+    direct_publish: bool | None = None
 
 
 class OAuthDecision(StrictModel):
     allow: bool
     writable: bool = False
+    capabilities: list[Capability] | None = Field(default=None, max_length=3)
     projects: list[str] | None = Field(default=None, max_length=MAX_SCOPE_PROJECTS)
 
 
@@ -283,9 +311,13 @@ class Boundary:
             # /api/pair is open to every local process. It takes one short code.
             if path in ("/authorize", "/token", "/register", "/revoke", "/api/pair"):
                 limit = 65536
-            elif path.startswith("/mcp") and not principal.writable:
-                # Only the vault import of a writable connection carries a document.
-                limit = 1024 * 1024
+            elif path.startswith("/mcp"):
+                # A read-only connection sends small requests. Sources, pages and vault imports may
+                # be large, up to the MCP transport's own limit.
+                if principal.capabilities & (WRITE_CAPABILITIES | {"vault"}):
+                    limit = MCP_BODY
+                else:
+                    limit = MCP_READ_BODY
             elif (
                 path == "/api/vault"
                 or path.startswith("/api/vaults")
@@ -296,11 +328,21 @@ class Boundary:
                 limit = MAX_DISCLOSURE + 65536
             else:
                 limit = MAX_ARCHIVE + 1024 * 1024
-            too_large = ("LIMIT_EXCEEDED", "Request exceeds the endpoint body limit.", 413)
+            too_large = (
+                "LIMIT_EXCEEDED",
+                f"Request exceeds this endpoint's body limit of {limit:,} bytes"
+                + (
+                    " (MCP: 1 MiB for a read-only connection; with ingest, pages or vault, about "
+                    f"{MCP_BODY // 1024**2} MiB, which holds a 20 MiB file as base64)."
+                    if path.startswith("/mcp")
+                    else "."
+                ),
+                413,
+            )
             declared = headers.get("content-length", "")
             if declared.isascii() and declared.isdigit() and int(declared) > limit:
                 # Refuse a declared size at once, before the application reads any of the body.
-                raise MaceError(*too_large)
+                raise MaceError(*too_large, limit_bytes=limit)
             received, refused, started = 0, False, False
 
             async def bounded_receive():
@@ -330,7 +372,7 @@ class Boundary:
                 if not refused:
                     raise
             if refused and not started:
-                raise MaceError(*too_large)
+                raise MaceError(*too_large, limit_bytes=limit)
         except MaceError as exc:
             challenge = {}
             if path.startswith("/mcp") and exc.status == 401:
@@ -403,7 +445,8 @@ def create_app(
         stateless_http=True,
         json_response=True,
         host=host,
-        max_request_body_size=MAX_DISCLOSURE + 128 * 1024,
+        # The Boundary refuses a larger body first, with a structured LIMIT_EXCEEDED.
+        max_request_body_size=MCP_BODY,
         # The SDK's loopback default would refuse the public host. Allow exactly MACE's set.
         transport_security=TransportSecuritySettings(
             enable_dns_rebinding_protection=True,
@@ -431,9 +474,14 @@ def create_app(
                     break
 
     async def vault_janitor():
+        pruned = time.monotonic()
         while True:
             await asyncio.sleep(5)
             await asyncio.to_thread(vault.prune)
+            if time.monotonic() - pruned > 86400:
+                # The audit log keeps 90 days; startup prunes it too.
+                pruned = time.monotonic()
+                await asyncio.to_thread(audit.prune, store)
 
     async def local_pair(reader, writer):
         try:
@@ -1019,11 +1067,11 @@ def create_app(
 
     @app.get("/api/waiting")
     def waiting_for_owner():
-        return waiting.waiting(jobs, vault, oauth)
+        return waiting.waiting(jobs, vault, oauth, workspace)
 
     @app.get("/api/jobs/active")
     def active_jobs():
-        return waiting.active(jobs)
+        return waiting.active(jobs, workspace)
 
     @app.get("/api/projects/{project_id}/jobs/{job_id}/review")
     def review(project_id: str, job_id: str):
@@ -1053,6 +1101,8 @@ def create_app(
             "pdf_pages": PDF_PAGES,
             "source_tokens": jobs.source_limit(),
             "mcp_endpoint": oauth.resource,
+            "mcp_body_bytes": MCP_BODY,
+            "mcp_read_body_bytes": MCP_READ_BODY,
         }
 
     @app.get("/api/settings")
@@ -1097,8 +1147,22 @@ def create_app(
         return credentials.create_client(**data.model_dump())
 
     @app.patch("/api/clients/{client_id}")
-    def scope_client(client_id: str, data: ClientScope):
-        return credentials.set_projects(client_id, data.projects)
+    def update_client(client_id: str, data: ClientUpdate):
+        if not data.model_fields_set:
+            raise MaceError(
+                "VALIDATION_ERROR", "Name what to change: projects, capabilities or direct_publish.", 422
+            )
+        return credentials.update_client(
+            client_id,
+            projects=data.projects if "projects" in data.model_fields_set else UNSET,
+            capabilities=data.capabilities,
+            direct_publish=data.direct_publish,
+        )
+
+    @app.get("/api/audit")
+    def audit_log(client_id: str | None = None, cursor: str | None = None, limit: int = 50):
+        """The agent activity log, newest first; one connection's with client_id."""
+        return audit.listing(store, client_id, cursor, limit)
 
     @app.delete("/api/clients/{client_id}")
     def revoke(client_id: str):

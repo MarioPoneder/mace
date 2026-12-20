@@ -44,13 +44,27 @@ def _vault_requests(vault):
     return sorted(items, key=lambda i: i["expires_in"])
 
 
-def waiting(jobs, vault, oauth):
-    """Everything waiting for the owner's decision: reviews, vault requests, failures, agent approvals."""
+def waiting(jobs, vault, oauth, workspace=None):
+    """Everything waiting for the owner's decision: reviews, vault requests, failures, agent
+    approvals, and the connections that Find connections proposed."""
+    summary = workspace.owner_summary() if workspace is not None else {"reviews": [], "failed": None}
+    failed = summary["failed"]
     result = {
         "reviews": jobs.reviews(),
         "vault_requests": _vault_requests(vault),
         "failed_jobs": jobs.failures(),
         "agent_approvals": oauth.pending(),
+        "connection_reviews": summary["reviews"],
+        "failed_runs": [
+            {
+                "run_id": failed["id"],
+                "title": "Find connections",
+                "updated_at": failed.get("finished_at") or failed.get("updated_at"),
+                "error": failed.get("error") or "The run failed.",
+            }
+        ]
+        if failed
+        else [],
     }
     counts = {key: len(items) for key, items in result.items()}
     result["counts"] = counts
@@ -59,7 +73,41 @@ def waiting(jobs, vault, oauth):
     return result
 
 
-def active(jobs):
+def _run_item(run):
+    stats = run.get("stats") or {}
+    pairs = stats.get("pairs")
+    checked = stats.get("proposed", 0) + stats.get("unrelated", 0)
+    queued = run["state"] == "queued"
+    return {
+        "project_id": None,
+        "project_name": "Connected projects",
+        "job_id": run["id"],
+        "title": "Find connections",
+        "kind": "connections",
+        "created_at": run["created_at"],
+        "updated_at": run.get("updated_at", run["created_at"]),
+        "state": run["state"],
+        "stage": "queued" if queued else "connections",
+        "started_at": None if queued else run.get("started_at"),
+        "stage_started_at": None if queued else run.get("started_at"),
+        "model": None,
+        "pages": None,
+        "retired": [],
+        "cancel_requested": False,
+        "progress": f"{checked} of {pairs} pairs checked" if pairs else None,
+    }
+
+
+def active(jobs, workspace=None):
     result = jobs.active()
+    run = workspace.owner_summary()["active"] if workspace is not None else None
+    if run is not None:
+        result["items"].append(_run_item(run))
+        counts = result["counts"]
+        if run["state"] == "queued":
+            counts["queued"] += 1
+        else:
+            counts["running"] += 1
+            counts["stages"]["connections"] = 1
     result["version"] = _version(result)
     return result

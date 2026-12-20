@@ -15,7 +15,8 @@ from typing import Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .auth import authorize
+from . import audit
+from .auth import authorize, missing_capability
 from .errors import MaceError
 from .util import atomic_write, digest, dumps, safe_path
 
@@ -311,10 +312,37 @@ class Vault:
         if principal.owner:
             raise MaceError("FORBIDDEN", "Vault requests require an agent connection.", 403)
         with self.store.sql() as db:
-            row = db.execute("SELECT label FROM clients WHERE id=? AND revoked=0", (principal.id,)).fetchone()
+            row = db.execute(
+                "SELECT label,capabilities,projects FROM clients WHERE id=? AND revoked=0", (principal.id,)
+            ).fetchone()
         if not row:
             raise MaceError("FORBIDDEN", "Agent connection has been revoked.", 403)
+        # The stored connection decides, so a capability the owner removed applies at once.
+        if "vault" not in json.loads(row["capabilities"] or "[]") or not principal.can("vault"):
+            raise missing_capability("vault")
         return row["label"]
+
+    def _connection(self, client_id):
+        """What the owner needs to judge a request: the connection as Settings shows it."""
+        with self.store.sql() as db:
+            row = db.execute(
+                "SELECT id,label,capabilities,projects FROM clients WHERE id=?", (client_id,)
+            ).fetchone()
+        if not row:
+            return None
+        projects = json.loads(row["projects"]) if row["projects"] else None
+        return {
+            "id": row["id"],
+            "label": row["label"],
+            "method": "oauth" if row["id"].startswith("oauth-") else "token",
+            # An OAuth client names itself when it registers; nothing checks that name.
+            "name_unverified": row["id"].startswith("oauth-"),
+            "capabilities": json.loads(row["capabilities"] or "[]"),
+            "projects": projects,
+            "project_names": [
+                summary["name"] for p in projects or [] if (summary := self.store.project_summary(p))
+            ],
+        }
 
     def prune(self):
         with self.lock:
@@ -415,7 +443,7 @@ class Vault:
     def request_import(
         self, principal, purpose, filename, data_base64, fields, title="", tags="", vault_name=None
     ):
-        authorize(principal, None, "write")
+        self._client(principal)
         if (
             not isinstance(filename, str)
             or not filename.strip()
@@ -488,6 +516,7 @@ class Vault:
             for key in ("vault_id", "vault_name", "unknown_vault_name"):
                 if key in entry:
                     result[key] = entry[key]
+            result["connection"] = self._connection(entry["client_id"])
             if entry["mode"] == "import" and "import_payload" in entry:
                 result["import_preview"] = {
                     k: v for k, v in entry["import_payload"].items() if k != "data_base64"
@@ -509,7 +538,43 @@ class Vault:
                 ],
             }
 
-    def decide(
+    def decide(self, request_id, allow, epoch, **options):
+        """The owner's decision, recorded in the audit log by field names, never values."""
+        entry = self.requests.get(request_id) or {}
+        detail = {
+            "request_id": request_id,
+            "mode": entry.get("mode"),
+            "fields": list(entry.get("fields") or [])[:20],
+            "decision": "approved" if allow else "denied",
+        }
+        try:
+            result = self._decide(request_id, allow, epoch, **options)
+        except MaceError as exc:
+            if entry:
+                audit.record(
+                    self.store,
+                    "vault.decision",
+                    client_id=entry["client_id"],
+                    label=entry.get("client_label"),
+                    target=request_id,
+                    outcome=exc.code,
+                    detail=detail,
+                )
+            raise
+        if result.get("status") == "failed":
+            detail["decision"] = "failed"
+        audit.record(
+            self.store,
+            "vault.decision",
+            client_id=entry["client_id"],
+            label=entry.get("client_label"),
+            target=request_id,
+            outcome=result["error"]["code"] if result.get("error") else result["status"],
+            detail={**detail, **({"vault_name": entry["vault_name"]} if entry.get("vault_name") else {})},
+        )
+        return result
+
+    def _decide(
         self,
         request_id,
         allow,
@@ -596,7 +661,7 @@ class Vault:
             self.prune()
             entry = self.requests.get(request_id)
             if not entry or entry["client_id"] != principal.id:
-                raise MaceError("NOT_FOUND", "Vault request unavailable or expired.", 404)
+                raise MaceError("REQUEST_NOT_FOUND", "Vault request unavailable or expired.", 404)
             result = {"status": entry["status"]}
             if entry["status"] != "pending":
                 del self.requests[request_id]

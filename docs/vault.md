@@ -137,7 +137,7 @@ form. A remembered browser session never remembers a vault key.
 
 ## Agent imports
 
-A writable MCP connection can extract document fields using its own PDF, OCR,
+An MCP connection with the **Request vault access** capability can extract document fields using its own PDF, OCR,
 and model capabilities, then call:
 
 ```json

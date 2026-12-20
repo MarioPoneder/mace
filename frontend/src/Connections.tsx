@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, Check, Link2, Network, X } from "lucide-react";
 import { api } from "./api";
+import { tokensText } from "./estimate";
 
 export type Side = {
   project_id: string;
@@ -96,6 +97,7 @@ export function ConnectionsHealth({
   version,
   onProject,
   onOpenReviews,
+  onOpenWorkspace,
   onError,
 }: {
   project: { id: string; name: string; connected?: boolean };
@@ -103,18 +105,13 @@ export function ConnectionsHealth({
   version: unknown;
   onProject: (p: any) => void;
   onOpenReviews: () => void;
+  // Find connections runs across every connected project, so it starts from All projects.
+  onOpenWorkspace: () => void;
   onError: (message: string) => void;
 }) {
-  const [runs, setRuns] = useState<Run[]>([]);
   const [connected, setConnected] = useState<string[]>([]);
-  const [estimate, setEstimate] = useState<Estimate | null>(null);
   const [waiting, setWaiting] = useState(0);
   const [conflicts, setConflicts] = useState(0);
-  const [pending, setPending] = useState(false);
-  const [tick, setTick] = useState(0);
-  const running = runs.some(
-    (r) => r.state === "queued" || r.state === "running",
-  );
   useEffect(() => {
     let live = true;
     Promise.all([
@@ -126,7 +123,6 @@ export function ConnectionsHealth({
     ])
       .then(([r, c, k]) => {
         if (!live) return;
-        setRuns(r.items);
         setConnected(r.connected);
         setWaiting(c.items.length);
         setConflicts(k.items.length);
@@ -135,13 +131,7 @@ export function ConnectionsHealth({
     return () => {
       live = false;
     };
-  }, [project.id, project.connected, version, tick]);
-  useEffect(() => {
-    if (!running) return;
-    const t = setTimeout(() => setTick((n) => n + 1), 2000);
-    return () => clearTimeout(t);
-  }, [running, tick]);
-  const last = runs[0];
+  }, [project.id, project.connected, version]);
   async function toggle(on: boolean) {
     try {
       onProject(
@@ -149,20 +139,6 @@ export function ConnectionsHealth({
       );
     } catch (e: any) {
       onError(e.message);
-    }
-  }
-  async function find(confirm: boolean) {
-    setPending(true);
-    try {
-      const result = await api("/workspace/runs", "POST", { confirm });
-      if (confirm) {
-        setEstimate(null);
-        setTick((n) => n + 1);
-      } else setEstimate(result);
-    } catch (e: any) {
-      onError(e.message);
-    } finally {
-      setPending(false);
     }
   }
   const others = connected.filter((id) => id !== project.id).length;
@@ -211,6 +187,105 @@ export function ConnectionsHealth({
             <AlertTriangle size={14} /> {plural(conflicts, "open conflict")}
           </button>
         )}
+        <span className="muted small">
+          Find connections compares all connected projects at once.{" "}
+          <button className="link-button" onClick={onOpenWorkspace}>
+            Run it from All projects
+          </button>
+        </span>
+      </div>
+    </section>
+  );
+}
+
+// All projects: Find connections across every connected project, its cost, its last run,
+// and where its proposals wait.
+export function WorkspaceConnections({
+  version,
+  onOpenProjectReviews,
+  onError,
+}: {
+  version: unknown;
+  onOpenProjectReviews: (projectId: string) => void;
+  onError: (message: string) => void;
+}) {
+  const [runs, setRuns] = useState<Run[]>([]);
+  const [connected, setConnected] = useState<string[]>([]);
+  const [estimate, setEstimate] = useState<Estimate | null>(null);
+  const [pending, setPending] = useState(false);
+  const [tick, setTick] = useState(0);
+  const [waitingIn, setWaitingIn] = useState<
+    { project_id: string; project_name: string; count: number }[]
+  >([]);
+  const running = runs.some(
+    (r) => r.state === "queued" || r.state === "running",
+  );
+  useEffect(() => {
+    let live = true;
+    Promise.all([api("/workspace/runs"), api("/waiting").catch(() => ({}))])
+      .then(([r, w]) => {
+        if (!live) return;
+        setRuns(r.items);
+        setConnected(r.connected);
+        setWaitingIn(w.connection_reviews || []);
+      })
+      .catch((e) => live && onError(e.message));
+    return () => {
+      live = false;
+    };
+  }, [version, tick]);
+  useEffect(() => {
+    if (!running) return;
+    const t = setTimeout(() => setTick((n) => n + 1), 2000);
+    return () => clearTimeout(t);
+  }, [running, tick]);
+  const last = runs[0];
+  async function find(confirm: boolean) {
+    setPending(true);
+    try {
+      const result = await api("/workspace/runs", "POST", { confirm });
+      if (confirm) {
+        setEstimate(null);
+        setTick((n) => n + 1);
+      } else setEstimate(result);
+    } catch (e: any) {
+      onError(e.message);
+    } finally {
+      setPending(false);
+    }
+  }
+  return (
+    <section
+      className="health-section connections-health workspace-connections"
+      aria-labelledby="workspace-connections-heading"
+    >
+      <div className="section-heading">
+        <h2 id="workspace-connections-heading">
+          <Network size={18} /> Connections across projects
+        </h2>
+      </div>
+      <p className="muted">
+        {connected.length >= 2
+          ? `Compares the ${connected.length} connected projects: pages about the same thing become proposed connections, and claims that disagree become conflicts. You review them in each project.`
+          : "Turn on “Connect with other projects” in the Wiki health of at least two projects to compare them."}
+      </p>
+      <div className="connections-status">
+        {waitingIn.length > 0 && (
+          <span className="muted small">
+            Waiting for review in{" "}
+            {waitingIn.map((x, i) => (
+              <span key={x.project_id}>
+                {i > 0 && ", "}
+                <button
+                  className="link-button"
+                  onClick={() => onOpenProjectReviews(x.project_id)}
+                >
+                  {x.project_name} ({x.count})
+                </button>
+              </span>
+            ))}
+          </span>
+        )}
         {last && (
           <span className="muted small">
             {last.state === "completed"
@@ -225,7 +300,7 @@ export function ConnectionsHealth({
         <div className="estimate" role="status">
           <p>
             {estimate.pairs || estimate.topics
-              ? `${plural(estimate.pairs, "candidate pair")} across ${plural(estimate.projects.length, "project")} and ${plural(estimate.topics, "topic")} to check for conflicts: ${plural(estimate.calls, "model call")}, about ${fmt(estimate.input_tokens)} input tokens.`
+              ? `${plural(estimate.pairs, "candidate pair")} across ${plural(estimate.projects.length, "project")} and ${plural(estimate.topics, "topic")} to check for conflicts: ${plural(estimate.calls, "model call")}, ${tokensText(estimate.input_tokens)}.`
               : "No new candidate pairs and no topics to check: nothing would be sent."}
           </p>
           <div className="actions">
@@ -241,9 +316,7 @@ export function ConnectionsHealth({
         </div>
       ) : (
         <button
-          disabled={
-            pending || running || !project.connected || others === 0 || readOnly
-          }
+          disabled={pending || running || connected.length < 2}
           onClick={() => void find(false)}
         >
           {running ? "Finding connections…" : "Find connections…"}

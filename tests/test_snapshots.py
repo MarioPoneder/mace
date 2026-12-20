@@ -205,3 +205,10 @@ def test_a_snapshot_reference_is_a_valid_reference_page(store, project):
     meta, body = okf.parse(path.read_text(), path.name)
     assert meta["type"] == "Reference" and body.startswith("[Download original](/assets/")
     assert store.read_page(project, snap["resource"][1:-3])["read_only"]
+
+
+def test_page_snapshots_are_not_counted_as_sources(store, project, markdown):
+    store.write_page(project, "concepts/launch", markdown, None, create=True)
+    store.snapshot_page(project, "concepts/launch")
+    assert store.snapshot_ids(project)
+    assert store.project(project)["source_count"] == 0

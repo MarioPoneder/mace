@@ -41,7 +41,13 @@ import agentConnectionsGuide from "../../docs/agent-connections.md?raw";
 import ingestionGuide from "../../docs/ingestion.md?raw";
 import "./style.css";
 import { PageHistory } from "./PageHistory";
-import { ProjectScope, scopeSummary } from "./ProjectScope";
+import { ProjectScope } from "./ProjectScope";
+import {
+  AgentClients,
+  CapabilityPicker,
+  capabilitySummary,
+  type Capability,
+} from "./AgentAccess";
 import { Vault } from "./Vault";
 import { VaultApproval } from "./VaultApproval";
 import { Combobox } from "./Combobox";
@@ -55,10 +61,12 @@ import { Reviews } from "./Reviews";
 import {
   ConnectionReviews,
   ConnectionsHealth,
+  WorkspaceConnections,
   OtherProjects,
 } from "./Connections";
-// The graph and its drawing libraries load only when the Graph view opens.
-const Graph = React.lazy(() => import("./Graph"));
+// The graph's heading and filters come with the app; its drawing libraries load only
+// when the Graph view opens.
+import { Graph } from "./Graph";
 import {
   ActivityStatus,
   NotificationBell,
@@ -501,14 +509,13 @@ function App() {
     "captured",
   );
   const [review, setReview] = useState<any | null>(null);
+  const [graphScope, setGraphScope] = useState<"project" | "workspace">(
+    "project",
+  );
   const [diagnostics, setDiagnostics] = useState<any[]>([]);
   const [settings, setSettings] = useState<any | null>(null);
   const [apiKey, setApiKey] = useState("");
   const [localModels, setLocalModels] = useState<string[]>([]);
-  const [clients, setClients] = useState<any[]>([]);
-  const [clientLabel, setClientLabel] = useState("");
-  const [writable, setWritable] = useState(false);
-  const [newToken, setNewToken] = useState("");
   const [oauthRequestId, setOauthRequestId] = useState(() =>
     new URLSearchParams(location.search).get("oauth_request"),
   );
@@ -516,14 +523,9 @@ function App() {
   const [vaultRequestId] = useState(() =>
     new URLSearchParams(location.search).get("vault_request"),
   );
-  const [oauthWritable, setOauthWritable] = useState(false);
+  const [oauthCaps, setOauthCaps] = useState<Capability[]>([]);
   // null: every project. A list: only those projects.
   const [oauthScope, setOauthScope] = useState<string[] | null>(null);
-  const [clientScope, setClientScope] = useState<string[] | null>(null);
-  const [scopeEdit, setScopeEdit] = useState<{
-    id: string;
-    projects: string[] | null;
-  } | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const dirty = editing && draft !== originalDraft;
   const activeProject = useRef<string | null>(null);
@@ -694,12 +696,39 @@ function App() {
   }
   // Opens what an address names: on startup, and when the back or forward button changes it.
   async function openRoute(route: Route, list = projects) {
+    await openRouteView(route, list);
+    // What the address adds to the screen: the open review and the graph's scope.
+    setGraphScope(route.graphScope === "workspace" ? "workspace" : "project");
+    if (route.jobId && route.projectId) {
+      if (review?.job_id !== route.jobId)
+        try {
+          setReview(
+            await api(
+              "/projects/" +
+                route.projectId +
+                "/jobs/" +
+                route.jobId +
+                "/review",
+            ),
+          );
+        } catch {
+          setReview(null);
+          setNotice("That review is no longer waiting.");
+        }
+    } else setReview(null);
+  }
+  async function openRouteView(route: Route, list = projects) {
     if (!route.projectId) {
       setEditing(false);
       setView(route.view);
       return;
     }
-    const target = list.find((p) => p.id === route.projectId);
+    let target = list.find((p) => p.id === route.projectId);
+    // A project made since the list was loaded (by an agent, or in another tab): look again.
+    if (!target)
+      target = (await refreshProjects().catch(() => list)).find(
+        (p) => p.id === route.projectId,
+      );
     if (!target) {
       setView("projects");
       setNotice("That project is no longer available.");
@@ -716,28 +745,61 @@ function App() {
     else setView(route.view);
   }
   const routed = useRef(false);
+  // An open review shows over any screen; its address is the review's, so a reload reopens it.
   const currentHash = formatRoute({
-    view,
+    view: review && project ? "reviews" : view,
     projectId: project?.id,
     pageId: creating ? undefined : page?.concept_id,
+    jobId: review && project ? review.job_id : undefined,
+    graphScope: graphScope === "workspace" ? "workspace" : undefined,
   });
+  // While the app opens an address, its in-between screens replace that history entry
+  // instead of adding their own, so Back returns to where the owner was.
+  const following = useRef(false);
+  // An address the owner went to while an action ran: opened once the action ends.
+  const pendingHash = useRef<string | null>(null);
+  async function follow(hash: string) {
+    following.current = true;
+    try {
+      await run(() => openRoute(parseRoute(hash)));
+    } finally {
+      setTimeout(() => {
+        following.current = false;
+      }, 0);
+    }
+  }
   useEffect(() => {
-    // Each screen, project, or page the user opens becomes a browser history entry.
-    if (routed.current && location.hash !== currentHash)
-      history.pushState(null, "", currentHash);
+    // Each screen, project, page, or review the user opens becomes a browser history entry.
+    if (!routed.current || pendingHash.current || location.hash === currentHash)
+      return;
+    if (following.current) history.replaceState(null, "", currentHash);
+    else history.pushState(null, "", currentHash);
   }, [currentHash]);
   useEffect(() => {
     function changed() {
       if (location.hash === currentHash) return;
-      if (busy || !canLeave()) {
+      if (busy) {
+        // Not lost: opened when the running action ends.
+        pendingHash.current = location.hash;
+        return;
+      }
+      if (!canLeave()) {
         history.pushState(null, "", currentHash);
         return;
       }
-      void run(() => openRoute(parseRoute(location.hash)));
+      void follow(location.hash);
     }
     window.addEventListener("hashchange", changed);
     return () => window.removeEventListener("hashchange", changed);
   });
+  useEffect(() => {
+    const hash = pendingHash.current;
+    if (busy || !hash) return;
+    pendingHash.current = null;
+    if (hash === location.hash && hash !== currentHash) void follow(hash);
+    else if (location.hash !== currentHash)
+      history.replaceState(null, "", currentHash);
+  }, [busy]);
   useEffect(() => {
     api("/session")
       .then((d) => {
@@ -758,9 +820,13 @@ function App() {
         const list = await refreshProjects();
         setLimits(await api("/limits"));
         if (!routed.current) {
+          following.current = true;
           try {
             await openRoute(parseRoute(location.hash), list);
           } finally {
+            setTimeout(() => {
+              following.current = false;
+            }, 0);
             routed.current = true;
             if (!location.hash) history.replaceState(null, "", "#/projects");
           }
@@ -787,6 +853,10 @@ function App() {
   const reviewsByProject: Record<string, number> = {};
   for (const r of waiting?.reviews || [])
     reviewsByProject[r.project_id] = (reviewsByProject[r.project_id] || 0) + 1;
+  // Proposed connections are reviewed on the same screen.
+  for (const c of waiting?.connection_reviews || [])
+    reviewsByProject[c.project_id] =
+      (reviewsByProject[c.project_id] || 0) + c.count;
   const projectReviews = (project && reviewsByProject[project.id]) || 0;
   const otherReviews = Object.entries(reviewsByProject)
     .filter(([id]) => id !== project?.id)
@@ -830,6 +900,10 @@ function App() {
     );
   }, [activeIds.join(), project?.id]);
   useEffect(() => () => clearTimeout(refreshTimer.current), []);
+  // Find connections runs across projects: its controls are on All projects.
+  function openConnections() {
+    navigate("projects");
+  }
   async function openFromBell(
     projectId: string,
     then: (pid: string) => Promise<void> = async () => {},
@@ -928,7 +1002,6 @@ function App() {
     if (view === "settings")
       void run(async () => {
         setSettings(await api("/settings"));
-        setClients((await api("/clients")).items);
       });
   }, [view]);
   useEffect(() => {
@@ -1134,9 +1207,9 @@ function App() {
                 <strong>{oauthRequest.client_name}</strong> wants to access your
                 knowledge.
               </p>
-              <p className="muted small">
-                The name is supplied by the connecting app. Check its client ID
-                and callback before approving.
+              <p className="unverified-note">
+                Client name supplied by the agent — unverified. Check its client
+                ID and callback before approving.
               </p>
               <label>
                 Client ID
@@ -1146,22 +1219,18 @@ function App() {
                 Return to
                 <code className="endpoint">{oauthRequest.redirect_uri}</code>
               </label>
-              <div className="field">
-                <span className="field-label">Access level</span>
-                <Combobox
-                  label="Access level"
-                  className="input-sized"
-                  value={oauthWritable ? "write" : "read"}
-                  searchable={false}
-                  options={[
-                    { value: "read", label: "Read-only" },
-                    ...(oauthRequest.requested_scopes.includes("mace:write")
-                      ? [{ value: "write", label: "Read and write" }]
-                      : []),
-                  ]}
-                  onChange={(v) => setOauthWritable(v === "write")}
-                />
-              </div>
+              <CapabilityPicker
+                value={oauthCaps}
+                onChange={setOauthCaps}
+                allowed={[
+                  ...(oauthRequest.requested_scopes.includes("mace:write")
+                    ? (["ingest", "pages"] as Capability[])
+                    : []),
+                  ...(oauthRequest.requested_scopes.includes("mace:vault")
+                    ? (["vault"] as Capability[])
+                    : []),
+                ]}
+              />
               <ProjectScope
                 label="Project access"
                 projects={projects}
@@ -1169,9 +1238,8 @@ function App() {
                 onChange={setOauthScope}
               />
               <p>
-                {oauthWritable
-                  ? "This agent can search and read knowledge, add sources, and create or update wiki pages."
-                  : "This agent can search and read wiki pages, context, and captured sources."}
+                {capabilitySummary(oauthCaps)}. Page changes wait for your
+                review in Reviews.
               </p>
               <p className="muted small">
                 You can change the projects or revoke access in Settings &
@@ -1193,7 +1261,7 @@ function App() {
                           allow
                             ? {
                                 allow,
-                                writable: oauthWritable,
+                                capabilities: oauthCaps,
                                 projects: oauthScope,
                               }
                             : { allow },
@@ -1420,6 +1488,7 @@ function App() {
             <ActivityStatus
               activity={activity}
               onOpenJob={(pid) => void run(() => openFromBell(pid))}
+              onOpenConnections={openConnections}
             />
             <NotificationBell
               waiting={waiting}
@@ -1439,6 +1508,14 @@ function App() {
               }
               onVault={() => navigate("vault")}
               onFailed={(pid) => void run(() => openFromBell(pid))}
+              onConnections={(pid) =>
+                void run(() =>
+                  openFromBell(pid, async () => {}, {
+                    view: "reviews",
+                  } as Route),
+                )
+              }
+              onOpenConnections={openConnections}
               onDismiss={async (pid, jid) => {
                 try {
                   await api(
@@ -1660,6 +1737,17 @@ function App() {
                 ))}
               </div>
             )}
+            <WorkspaceConnections
+              version={activity?.version}
+              onOpenProjectReviews={(pid) =>
+                void run(() =>
+                  openFromBell(pid, async () => {}, {
+                    view: "reviews",
+                  } as Route),
+                )
+              }
+              onError={setError}
+            />
             <div className="principles">
               <div>
                 <FileText />
@@ -2833,29 +2921,22 @@ function App() {
           />
         )}
         {view === "graph" && project && (
-          <React.Suspense
-            fallback={
-              <section className="content">
-                <p className="muted">Loading the graph…</p>
-              </section>
+          <Graph
+            key={project.id}
+            prefix={prefix}
+            projectName={project.name}
+            version={activity?.version}
+            connected={!!project.connected}
+            scope={graphScope}
+            onScope={setGraphScope}
+            onOpenPage={(cid, pid) =>
+              pid && pid !== project.id ? openCross(pid, cid) : openLinked(cid)
             }
-          >
-            <Graph
-              key={project.id}
-              prefix={prefix}
-              version={activity?.version}
-              connected={!!project.connected}
-              onOpenPage={(cid, pid) =>
-                pid && pid !== project.id
-                  ? openCross(pid, cid)
-                  : openLinked(cid)
-              }
-              onOpenHealth={() => {
-                setHealthFocus(null);
-                navigate("health");
-              }}
-            />
-          </React.Suspense>
+            onOpenHealth={() => {
+              setHealthFocus(null);
+              navigate("health");
+            }}
+          />
         )}
         {view === "health" && project && (
           <WikiHealth
@@ -2894,6 +2975,7 @@ function App() {
                 );
               }}
               onOpenReviews={() => navigate("reviews")}
+              onOpenWorkspace={openConnections}
               onError={setError}
             />
           </WikiHealth>
@@ -3294,8 +3376,8 @@ function App() {
               <p>
                 For OAuth, add this endpoint without a fixed bearer token, then
                 use your agent's Authenticate or Sign in action. Pair the
-                browser if needed, then approve read-only or read/write access.
-                No external account is required.
+                browser if needed, then choose what the agent can do. No
+                external account is required.
               </p>
               <details className="connection-guide">
                 <summary>
@@ -3308,160 +3390,11 @@ function App() {
                   </Markdown>
                 </div>
               </details>
-              <h3>Manual client token</h3>
-              <p className="muted small">
-                For clients that require a fixed authentication header.
-              </p>
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void run(async () => {
-                    const d = await api("/clients", "POST", {
-                      label: clientLabel,
-                      writable,
-                      projects: clientScope,
-                    });
-                    setNewToken(d.token);
-                    setClientLabel("");
-                    setClientScope(null);
-                    setClients((await api("/clients")).items);
-                  });
-                }}
-              >
-                <div className="two-columns">
-                  <label>
-                    Client label
-                    <input
-                      value={clientLabel}
-                      onChange={(e) => setClientLabel(e.target.value)}
-                      placeholder="e.g. Research assistant"
-                      required
-                      maxLength={100}
-                    />
-                  </label>
-                  <div className="field">
-                    <span className="field-label">Capability</span>
-                    <Combobox
-                      label="Capability"
-                      className="input-sized"
-                      value={writable ? "write" : "read"}
-                      searchable={false}
-                      options={[
-                        { value: "read", label: "Read-only" },
-                        { value: "write", label: "Read and write" },
-                      ]}
-                      onChange={(v) => setWritable(v === "write")}
-                    />
-                  </div>
-                </div>
-                <ProjectScope
-                  label="Project access"
-                  projects={projects}
-                  value={clientScope}
-                  onChange={setClientScope}
-                />
-                <button
-                  className="primary"
-                  disabled={busy || clientScope?.length === 0}
-                >
-                  <Plus size={16} /> Create client token
-                </button>
-              </form>
-              {newToken && (
-                <div className="token-box">
-                  <strong>Copy this token now. It is shown only once.</strong>
-                  <code>{newToken}</code>
-                  <button
-                    onClick={() =>
-                      void run(async () => {
-                        await navigator.clipboard.writeText(newToken);
-                        setNotice("Token copied.");
-                      })
-                    }
-                  >
-                    Copy token
-                  </button>
-                  <button onClick={() => setNewToken("")}>Dismiss</button>
-                  <p className="small">
-                    Send it as <code>Authorization: Bearer TOKEN</code>.
-                  </p>
-                </div>
-              )}
-              <div className="client-list">
-                {clients.map((c) => (
-                  <div className="client" key={c.id}>
-                    <span>
-                      <strong>{c.label}</strong>
-                      <small>
-                        {c.method === "oauth" ? "OAuth · " : "Token · "}
-                        {c.revoked
-                          ? "Revoked"
-                          : c.writable
-                            ? "Read and write"
-                            : "Read-only"}{" "}
-                        · {scopeSummary(c.projects, projects)} ·{" "}
-                        {fmtDate(c.created)}
-                      </small>
-                    </span>
-                    <span className="client-actions">
-                      <button
-                        disabled={!!c.revoked || busy}
-                        aria-label={"Change projects for " + c.label}
-                        onClick={() =>
-                          setScopeEdit(
-                            scopeEdit?.id === c.id
-                              ? null
-                              : { id: c.id, projects: c.projects },
-                          )
-                        }
-                      >
-                        Projects
-                      </button>
-                      <button
-                        disabled={!!c.revoked || busy}
-                        onClick={() =>
-                          void run(async () => {
-                            await api("/clients/" + c.id, "DELETE");
-                            setClients((await api("/clients")).items);
-                            setScopeEdit(null);
-                            setNotice("Connection revoked.");
-                          })
-                        }
-                      >
-                        Revoke
-                      </button>
-                    </span>
-                    {scopeEdit && scopeEdit.id === c.id && (
-                      <div className="client-scope">
-                        <ProjectScope
-                          label={"Project access for " + c.label}
-                          projects={projects}
-                          value={scopeEdit.projects}
-                          onChange={(value) =>
-                            setScopeEdit({ id: c.id, projects: value })
-                          }
-                        />
-                        <button
-                          className="primary"
-                          disabled={busy || scopeEdit.projects?.length === 0}
-                          onClick={() =>
-                            void run(async () => {
-                              await api("/clients/" + c.id, "PATCH", {
-                                projects: scopeEdit.projects,
-                              });
-                              setClients((await api("/clients")).items);
-                              setScopeEdit(null);
-                              setNotice("Projects updated.");
-                            })
-                          }
-                        >
-                          Save projects
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
+              <AgentClients
+                projects={projects}
+                onNotice={setNotice}
+                onError={setError}
+              />
             </section>
             <button
               className="subtle"
@@ -3469,7 +3402,6 @@ function App() {
                 void run(async () => {
                   await api("/logout", "POST");
                   setCsrf("");
-                  setNewToken("");
                   location.reload();
                 })
               }

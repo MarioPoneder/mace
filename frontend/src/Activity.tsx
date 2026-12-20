@@ -3,7 +3,8 @@ import { Bell, LoaderCircle } from "lucide-react";
 import { api } from "./api";
 
 export type ActiveJob = {
-  project_id: string;
+  // None for Find connections, which runs across the connected projects.
+  project_id: string | null;
   project_name: string;
   job_id: string;
   title: string;
@@ -19,6 +20,8 @@ export type ActiveJob = {
   // A folder improved in parts: the part this job is on.
   part?: number;
   parts?: number;
+  // Find connections: how far it got.
+  progress?: string | null;
 };
 export type Activity = {
   items: ActiveJob[];
@@ -62,6 +65,18 @@ export type Waiting = {
     client_name: string;
     expires_at: string;
   }[];
+  // Connections and page proposals from Find connections, per connected project.
+  connection_reviews?: {
+    project_id: string;
+    project_name: string;
+    count: number;
+  }[];
+  failed_runs?: {
+    run_id: string;
+    title: string;
+    updated_at: string;
+    error: string;
+  }[];
   counts: Record<string, number>;
   total: number;
   version: string;
@@ -76,6 +91,7 @@ const STAGES: Record<string, string> = {
   synthesizing: "Synthesizing",
   validating: "Validating",
   combining: "Combining the parts",
+  connections: "Comparing pages across projects",
   publishing: "Publishing",
 };
 
@@ -190,9 +206,11 @@ function usePopover() {
 export function ActivityStatus({
   activity,
   onOpenJob,
+  onOpenConnections,
 }: {
   activity: Activity | null;
   onOpenJob: (projectId: string) => void;
+  onOpenConnections: () => void;
 }) {
   const { open, setOpen, root } = usePopover();
   const [now, setNow] = useState(Date.now());
@@ -209,8 +227,13 @@ export function ActivityStatus({
         <span className="status-dot" /> Idle
       </span>
     );
+  const connecting = activity!.items.some(
+    (j) => j.kind === "connections" && j.state === "running",
+  );
+  const synthesizing = c.running - (connecting ? 1 : 0);
   const parts = [
-    c.running ? "Synthesizing " + c.running : "",
+    synthesizing ? "Synthesizing " + synthesizing : "",
+    connecting ? "Finding connections" : "",
     c.queued ? c.queued + " queued" : "",
     waitingJobs ? waitingJobs + " waiting" : "",
     c.needs_review ? c.needs_review + " in review" : "",
@@ -250,7 +273,8 @@ export function ActivityStatus({
               className="popover-item"
               onClick={() => {
                 setOpen(false);
-                onOpenJob(j.project_id);
+                if (j.project_id) onOpenJob(j.project_id);
+                else onOpenConnections();
               }}
             >
               <strong>{j.title}</strong>
@@ -266,9 +290,13 @@ export function ActivityStatus({
               {j.stage === "waiting" && j.waiting_reason && (
                 <span className="muted small">{j.waiting_reason}</span>
               )}
-              {(j.model || (j.pages?.length ?? 0) > 0) && (
+              {(j.model || j.progress || (j.pages?.length ?? 0) > 0) && (
                 <span className="popover-meta">
-                  {[j.model, j.pages?.length ? j.pages.length + " pages" : ""]
+                  {[
+                    j.model,
+                    j.progress,
+                    j.pages?.length ? j.pages.length + " pages" : "",
+                  ]
                     .filter(Boolean)
                     .join(" · ")}
                 </span>
@@ -288,11 +316,15 @@ export function NotificationBell({
   onVault,
   onFailed,
   onDismiss,
+  onConnections,
+  onOpenConnections,
 }: {
   waiting: Waiting | null;
   onReview: (projectId: string, jobId: string) => void;
   onVault: () => void;
   onFailed: (projectId: string) => void;
+  onConnections: (projectId: string) => void;
+  onOpenConnections: () => void;
   onDismiss: (projectId: string, jobId: string) => Promise<void>;
 }) {
   const { open, setOpen, root } = usePopover();
@@ -353,6 +385,32 @@ export function NotificationBell({
                   : ""}
                 {r.outdated ? " · based on an older version" : ""}
               </span>
+            </button>
+          ))}
+          {waiting?.connection_reviews?.map((c) => (
+            <button
+              key={"c" + c.project_id}
+              className="popover-item"
+              onClick={go(() => onConnections(c.project_id))}
+            >
+              <span className="item-kind">Connections</span>
+              <strong>
+                {c.count} proposed connection{c.count === 1 ? "" : "s"}
+              </strong>
+              <span className="muted small">
+                {c.project_name} · accept or dismiss in Reviews
+              </span>
+            </button>
+          ))}
+          {waiting?.failed_runs?.map((f) => (
+            <button
+              key={f.run_id}
+              className="popover-item failed"
+              onClick={go(onOpenConnections)}
+            >
+              <span className="item-kind">Failed</span>
+              <strong>{f.title}</strong>
+              <span className="muted small">{f.error}</span>
             </button>
           ))}
           {waiting?.vault_requests.map((v) => (
@@ -453,6 +511,21 @@ export function useWaitingAlerts(
       ...waiting.failed_jobs.map((f) => ({
         key: "f" + f.job_id,
         text: "A job failed: " + f.title,
+        desktop: false,
+      })),
+      // A new key when the number changes, so a later run's proposals are news too.
+      ...(waiting.connection_reviews ?? []).map((c) => ({
+        key: "c" + c.project_id + ":" + c.count,
+        text:
+          c.count +
+          (c.count === 1 ? " connection is" : " connections are") +
+          " waiting for review in " +
+          c.project_name,
+        desktop: true,
+      })),
+      ...(waiting.failed_runs ?? []).map((f) => ({
+        key: "w" + f.run_id,
+        text: "Find connections failed: " + f.error,
         desktop: false,
       })),
     ];

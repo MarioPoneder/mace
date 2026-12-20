@@ -139,7 +139,7 @@ store = Store(__import__("pathlib").Path(sys.argv[1]))
 project = store.create_project("Research")["id"]
 Service(store, Jobs(store, None)).call(
     "create_page",
-    Principal("abc123", "agent:abc123", True),
+    Principal("abc123", "agent:abc123", True, direct_publish=True),
     project_id=project,
     concept_id="concepts/brackets",
     markdown=sys.argv[2] + "[a](" * (128 * 1024),

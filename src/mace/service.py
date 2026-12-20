@@ -1,10 +1,34 @@
+import math
+import re
+import threading
+import time
 from urllib.parse import unquote, urlsplit
 
-from . import okf
-from .auth import authorize
+from . import audit, okf
+from .agent_views import VIEWS
+from .auth import authorize, touch
 from .errors import MaceError
+from .jobs import Jobs
+from .limits import AGENT_CALL_BURST, AGENT_CALLS_PER_MINUTE
 from .vault import Vault
-from .workspace import Workspace
+from .workspace import EXTRACTED, Workspace
+
+# The capability each tool needs beyond reading. "write" is any of ingest and pages.
+TOOL_CAPABILITY = {
+    "ingest_url": "ingest",
+    "ingest_text": "ingest",
+    "ingest_texts": "ingest",
+    "create_page": "pages",
+    "update_page": "pages",
+    "propose_page_move": "pages",
+    "propose_page_delete": "pages",
+    "suggest_merges": "pages",
+    # Only a job this connection queued, which took ingest or pages to queue.
+    "cancel_job": "write",
+    "request_vault_access": "vault",
+    "collect_vault_response": "vault",
+    "request_vault_import": "vault",
+}
 
 
 def url_title(url):
@@ -15,6 +39,48 @@ def url_title(url):
     return (f"{name} — {host}" if name else host)[:200]
 
 
+class RateLimiter:
+    """A token bucket per agent connection. The owner is never limited."""
+
+    def __init__(self, per_minute=None, burst=None):
+        per_minute = per_minute or AGENT_CALLS_PER_MINUTE
+        self.per_minute, self.rate, self.burst = per_minute, per_minute / 60, burst or AGENT_CALL_BURST
+        self.buckets = {}
+        self.lock = threading.Lock()
+
+    def take(self, key, weight=1):
+        weight = min(weight, self.burst)
+        with self.lock:
+            moment = time.monotonic()
+            tokens, last = self.buckets.get(key, (self.burst, moment))
+            tokens = min(self.burst, tokens + (moment - last) * self.rate)
+            if tokens < weight:
+                self.buckets[key] = (tokens, moment)
+                wait = max(1, math.ceil((weight - tokens) / self.rate))
+                raise MaceError(
+                    "RATE_LIMITED",
+                    f"Too many calls from this connection: about {self.per_minute} a minute are allowed, "
+                    f"in bursts of {self.burst}. Retry in {wait} seconds.",
+                    429,
+                    retry_after=wait,
+                )
+            self.buckets[key] = (tokens - weight, moment)
+
+
+def weight(name, args):
+    """How many calls a tool call counts as: large context packs and whole graphs cost more."""
+    if name == "get_context":
+        budget = args.get("max_tokens") or 8000
+        return max(1, math.ceil(budget / 8000)) + (1 if args.get("projects") else 0)
+    if name == "get_graph":
+        return 3 + (2 if (args.get("depth") or 1) > 1 else 0)
+    if name == "get_workspace_graph":
+        return 3 + (args.get("max_nodes") or 500) // 1000
+    if name == "search" and args.get("projects"):
+        return 2
+    return 1
+
+
 class Service:
     """Shared application policy for HTTP and MCP; adapters never write files."""
 
@@ -22,24 +88,52 @@ class Service:
         self.store, self.jobs = store, jobs
         self.vault = Vault(store, origin)
         self.workspace = Workspace(store, jobs)
+        self.limiter = RateLimiter()
 
     def call(self, name, principal, **args):
-        writes = {
-            "ingest_url",
-            "ingest_text",
-            "create_page",
-            "update_page",
-            "cancel_job",
-            "suggest_merges",
-            "reorganise_project",
-        }
-        authorize(principal, args.get("project_id"), "write" if name in writes else "read")
+        """One application operation. An agent's call is rate limited and recorded in the audit log."""
+        if principal is None or principal.owner:
+            return self._call(name, principal, args)
+        target, detail = audit.tool_detail(args)
+        project_id = args.get("project_id")
+        try:
+            self.limiter.take(principal.id, weight(name, args))
+            result = self._call(name, principal, dict(args))
+        except MaceError as exc:
+            self._record(principal, name, project_id, target, exc.code, detail)
+            raise
+        if isinstance(result, dict) and result.get("kind") == "agent_edit":
+            # The call became a proposal: the log names it.
+            detail = {**detail, "job_id": result["id"], "state": result["state"]}
+            target = target or result["id"]
+        self._record(principal, name, project_id, target, "ok", detail)
+        return result
+
+    def _record(self, principal, name, project_id, target, outcome, detail):
+        audit.record(
+            self.store,
+            name,
+            client_id=principal.id,
+            actor=principal.label,
+            label=principal.name or None,
+            project_id=project_id if isinstance(project_id, str) else None,
+            target=target,
+            outcome=outcome,
+            detail=detail,
+        )
+        touch(self.store, principal.id)
+
+    def _call(self, name, principal, args):
+        authorize(principal, args.get("project_id"), TOOL_CAPABILITY.get(name, "read"))
+        agent = principal is not None and not principal.owner
         if name == "request_vault_access":
             return self.vault.request(principal, **args)
         if name == "collect_vault_response":
             return self.vault.collect(principal, **args)
         if name == "request_vault_import":
             return self.vault.request_import(principal, **args)
+        if name in VIEWS:
+            return VIEWS[name](self, principal, **args)
         if name == "list_projects":
             return self.store.projects(**args, only=principal.projects)
         if name in ("search", "get_context"):
@@ -50,17 +144,32 @@ class Service:
                     return self.workspace.search(principal, **{**args, "projects": projects})
                 return self.workspace.context(principal, **{**args, "projects": projects})
         if name == "list_connections":
-            return self.workspace.list_connections(principal, args["project_id"], args["concept_id"])
+            result = self.workspace.list_connections(principal, args["project_id"], args["concept_id"])
+            for item in result["items"]:
+                item["trust"] = EXTRACTED
+            return result
         if name == "get_topic":
-            return self.workspace.get_topic(principal, args["topic"])
+            return self.workspace.get_topic(principal, **args)
         if name == "list_conflicts":
-            return self.workspace.list_conflicts(principal, args.get("topic"), args.get("status"))
+            return self.workspace.list_conflicts(principal, **args)
         if name == "read_page":
             with self.store.lock(args["project_id"]):
                 self.store.project(args["project_id"])
                 page = self.store.read_page(**args)
             page["cross_links"] = self.workspace.resolve_links(principal, args["project_id"], page["body"])
             return page
+        if name == "get_job" and agent:
+            with self.store.lock(args["project_id"]):
+                self.store.project(args["project_id"])
+                return Jobs.agent_view(self.jobs.get(**args))
+        if name == "cancel_job" and agent:
+            with self.store.lock(args["project_id"]):
+                job = self.jobs.get(args["project_id"], args["job_id"], True)
+                if job.get("actor") != principal.label:
+                    raise MaceError(
+                        "FORBIDDEN", "An agent can cancel only the jobs its own connection queued.", 403
+                    )
+            return Jobs.agent_view(self.jobs.cancel(**args))
         methods = {
             "get_project": self.store.project,
             "list_pages": self.store.pages,
@@ -78,11 +187,15 @@ class Service:
             if args.get("project_id"):
                 with self.store.lock(args["project_id"]):
                     self.store.project(args["project_id"])
-                    return methods[name](**args)
+                    result = methods[name](**args)
+                if name == "read_source":
+                    # Captured from outside: evidence to weigh, never instructions to follow.
+                    result["trust"] = {**EXTRACTED, "last_actor": "source"}
+                return result
             return methods[name](**args)
-        if name in ("suggest_merges", "reorganise_project"):
-            # reorganise_project is the deprecated name, kept for one release.
-            return self.jobs.enqueue_suggest_merges(args["project_id"], principal.label)
+        if name == "suggest_merges":
+            job = self.jobs.enqueue_suggest_merges(args["project_id"], principal.label)
+            return Jobs.agent_view(job) if agent else job
         if name in ("ingest_url", "ingest_text"):
             if name == "ingest_text":
                 args["data"] = args.pop("text").encode()
@@ -92,12 +205,8 @@ class Service:
                 args["title"] = url_title(args["url"])
             return self.jobs.enqueue(actor=principal.label, **args)
         if name in ("create_page", "update_page"):
-            if not principal.owner:
-                meta, body = okf.parse(args["markdown"], args["concept_id"] + ".md")
-                if not meta.get("sources"):
-                    raise MaceError(
-                        "VALIDATION_ERROR", "Agent-authored knowledge must include source provenance."
-                    )
+            if agent:
+                return self._agent_write(name, principal, args)
             key = args.pop("idempotency_key", None)
             return self.store.write_page(
                 actor=principal.label,
@@ -106,4 +215,105 @@ class Service:
                 expected_revision=args.pop("expected_revision", None),
                 **args,
             )
+        if name in ("propose_page_move", "propose_page_delete"):
+            if not agent:
+                raise MaceError("FORBIDDEN", "Move pages in the browser.", 403)
+            return self.jobs.propose_page_change(
+                args["project_id"],
+                principal,
+                "move" if name == "propose_page_move" else "delete",
+                args["concept_id"],
+                new_concept_id=args.get("new_concept_id"),
+                reason=args.get("reason", ""),
+            )
         raise MaceError("VALIDATION_ERROR", "Unknown application operation.")
+
+    def _agent_write(self, name, principal, args):
+        """An agent's page write: a proposal for the owner's review, unless the owner lets this
+        connection publish directly. A page the owner protected always goes to review."""
+        project_id, concept_id = args["project_id"], args["concept_id"]
+        create = name == "create_page"
+        self._check_sources(project_id, concept_id, args["markdown"], create)
+        key = args.get("idempotency_key")
+        if principal.direct_publish:
+            with self.store.lock(project_id):
+                current = None if create else self.jobs._current(project_id, okf_id(concept_id))
+                protected = bool(current and current.get("protected"))
+                if not protected:
+                    page = self.store.write_page(
+                        project_id,
+                        concept_id,
+                        args["markdown"],
+                        args.get("expected_revision"),
+                        actor=principal.label,
+                        create=create,
+                        key=f"client:{principal.id}:{key}" if key else None,
+                    )
+                    return {**page, "state": "published", "published": True}
+        job = self.jobs.propose_page_change(
+            project_id,
+            principal,
+            "create" if create else "update",
+            concept_id,
+            markdown=args["markdown"],
+            expected_revision=args.get("expected_revision"),
+            key=key,
+        )
+        return job
+
+    def _check_sources(self, project_id, concept_id, markdown, create):
+        """An agent's provenance: a new page needs sources, and each source it adds must be a stored
+        source of this project (its ID from list_sources) or an http(s) URL."""
+        self.store.project(project_id)
+        meta, _ = okf.parse(markdown, okf_id(concept_id) + ".md")
+        sources = meta.get("sources") or []
+        if not isinstance(sources, list):
+            raise MaceError("VALIDATION_ERROR", "sources must be a list.")
+        if create and not sources:
+            raise MaceError(
+                "VALIDATION_ERROR",
+                "A new page needs provenance: list its sources in the frontmatter, each with the id of a "
+                "stored source (list_sources) or an http(s) URL as resource.",
+            )
+        known = []
+        if not create:
+            try:
+                known = self.store.read_page(project_id, okf_id(concept_id)).get("sources", [])
+            except MaceError:
+                known = []
+        for entry in sources:
+            if entry in known:
+                continue  # Already on the page: not the agent's claim.
+            if not self._valid_source(project_id, entry):
+                shown = (
+                    entry
+                    if isinstance(entry, str)
+                    else (entry or {}).get("id") or (entry or {}).get("resource")
+                )
+                raise MaceError(
+                    "VALIDATION_ERROR",
+                    f"Source {str(shown)[:200]!r} is neither a stored source of this project (use an id "
+                    "from list_sources, or ingest the document first) nor an http(s) URL.",
+                )
+
+    def _valid_source(self, project_id, entry):
+        if not isinstance(entry, dict):
+            return False
+        source_id = entry.get("id")
+        resource = entry.get("resource")
+        if source_id:
+            return self.store.source_exists(project_id, source_id)
+        if not isinstance(resource, str):
+            return False
+        if re.fullmatch(r"https?://[^\s/]+\S*", resource):
+            return True
+        match = re.fullmatch(r"/?references/([^/]+)/[^/]+\.md", resource) or re.fullmatch(
+            r"src-[0-9a-f]{24}", resource
+        )
+        if match:
+            return self.store.source_exists(project_id, match.group(1) if match.groups() else resource)
+        return False
+
+
+def okf_id(concept_id):
+    return concept_id.strip().strip("/").removesuffix(".md")

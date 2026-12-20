@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Check, FileText, GitMerge, Trash2, X } from "lucide-react";
+import { Bot, Check, FileText, GitMerge, Trash2, X } from "lucide-react";
+import { AgentText } from "./AgentAccess";
 import { api } from "./api";
 import {
   diffLines,
@@ -19,7 +20,10 @@ export type ReviewItem = {
   unit?: string;
   decision?: "accept" | "reject" | null;
   retired?: boolean;
-  merged_into?: string;
+  merged_into?: string | null;
+  // A deletion an agent proposed: the page goes, and links to it lead nowhere.
+  deleted?: boolean;
+  backlinks?: string[];
 };
 export type ReviewData = {
   project_id: string;
@@ -28,7 +32,7 @@ export type ReviewData = {
   items: ReviewItem[];
   units?: {
     unit: string;
-    kind: "page" | "merge";
+    kind: "page" | "merge" | "delete";
     concept_ids: string[];
     decision: "accept" | "reject" | null;
     // New pages of this proposal the page links to: they are accepted or rejected with it.
@@ -41,6 +45,15 @@ export type ReviewData = {
   change_requests?: { note: string; at?: string; by?: string }[];
   warnings: string[];
   outdated: string[];
+  kind?: string;
+  // An agent's page change: who proposed it, what, and the reason it gave (unverified).
+  agent_change?: {
+    action: "create" | "update" | "move" | "delete";
+    concept_id: string;
+    new_concept_id?: string;
+    reason?: string;
+    label?: string;
+  };
 };
 
 function DiffView({
@@ -233,6 +246,8 @@ export function Review({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const perPage = !!review.units;
+  // An agent's change has no model behind it: it is accepted, edited or rejected, never synthesized again.
+  const agent = review.kind === "agent_edit" ? review.agent_change : undefined;
   const base = prefix + "/jobs/" + review.job_id;
   // Typed work that closing would lose: edited proposals or a change request note.
   const unsaved = Object.keys(edits).length > 0 || note.trim() !== "";
@@ -427,7 +442,25 @@ export function Review({
             {error}
           </div>
         )}
-        {review.outdated.length > 0 && (
+        {agent && (
+          <div className="agent-change">
+            <Bot size={16} strokeWidth={1.75} aria-hidden="true" />
+            <span>
+              Proposed by <strong>{agent.label}</strong>, an agent connection.
+              Its text is untrusted: read it before you accept.
+            </span>
+          </div>
+        )}
+        {review.outdated.length > 0 && agent && (
+          <div className="banner error" role="alert">
+            <p>
+              This change is based on an older version of{" "}
+              {review.outdated.join(", ")}. Accepting it would undo the changes
+              made since: reject it, and ask the agent to propose it again.
+            </p>
+          </div>
+        )}
+        {review.outdated.length > 0 && !agent && (
           <div className="banner error" role="alert">
             <p>
               This proposal is based on an older version of{" "}
@@ -502,7 +535,13 @@ export function Review({
             id="review-panel-notes"
             aria-labelledby={tabIds.conversation}
           >
-            <h3>What the model noted</h3>
+            {agent?.reason && (
+              <AgentText
+                label="Reason given by the agent"
+                text={agent.reason}
+              />
+            )}
+            <h3>{agent ? "Notes" : "What the model noted"}</h3>
             {review.warnings.length === 0 && (
               <p className="muted">No warnings or contradictions.</p>
             )}
@@ -539,7 +578,7 @@ export function Review({
                 </ul>
               </>
             )}
-            {perPage && (
+            {perPage && !agent && (
               <form
                 className="request-changes"
                 onSubmit={(e) => {
@@ -622,6 +661,8 @@ export function Review({
                         strokeWidth={1.75}
                         aria-hidden="true"
                       />
+                    ) : u.kind === "delete" ? (
+                      <Trash2 size={15} strokeWidth={1.75} aria-hidden="true" />
                     ) : (
                       <FileText
                         size={15}
@@ -636,10 +677,12 @@ export function Review({
                       <span className="pill" title={u.movedFrom.concept_id}>
                         Moved from {u.movedFrom.concept_id}
                       </span>
+                    ) : u.kind === "delete" ? (
+                      <span className="pill pill-removed">Delete page</span>
                     ) : (
                       isNew && <span className="pill">New page</span>
                     )}
-                    {u.folded.length > 0 && (
+                    {u.folded.length > 0 && u.kind !== "delete" && (
                       <span className="pill pill-removed">
                         Folds in {u.folded.length} page
                         {u.folded.length === 1 ? "" : "s"}
@@ -745,7 +788,7 @@ export function Review({
                   </header>
                   {!viewed[u.unit] && !decided && (
                     <div className="review-file-body">
-                      {m === "diff" && (
+                      {m === "diff" && u.kind !== "delete" && (
                         <DiffView
                           lines={u.lines}
                           split={split && wide}
@@ -779,10 +822,19 @@ export function Review({
                             <Trash2 size={14} aria-hidden="true" />
                             <code>{r.concept_id}</code>
                             <span className="removed">−{r.stats.removed}</span>
-                            <span className="muted small">
-                              Deleted: folded into <code>{u.unit}</code>; links
-                              to it will point there.
-                            </span>
+                            {r.deleted ? (
+                              <span className="muted small">
+                                Deleted.{" "}
+                                {r.backlinks?.length
+                                  ? `${r.backlinks.length} page${r.backlinks.length === 1 ? " links" : "s link"} to it: ${r.backlinks.join(", ")}. Those links will lead nowhere.`
+                                  : "No page links to it."}
+                              </span>
+                            ) : (
+                              <span className="muted small">
+                                Deleted: folded into <code>{u.unit}</code>;
+                                links to it will point there.
+                              </span>
+                            )}
                           </header>
                           <DiffView
                             lines={r.lines}

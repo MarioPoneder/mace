@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { AgentText, ConnectionSummary } from "./AgentAccess";
 import { Combobox } from "./Combobox";
 import { api } from "./api";
 import { sendVaultDecision, type Approval } from "./vault-access";
@@ -263,7 +264,10 @@ export function VaultApproval({ requestId }: { requestId: string }) {
         {request && (
           <>
             <p>
-              <strong>{request.client_label}</strong> requests{" "}
+              <strong>
+                {request.connection?.label ?? request.client_label}
+              </strong>{" "}
+              requests{" "}
               {request.mode === "import"
                 ? "to import a confidential document"
                 : request.mode === "document"
@@ -271,10 +275,15 @@ export function VaultApproval({ requestId }: { requestId: string }) {
                   : "selected confidential fields"}
               .
             </p>
-            <p className="muted small">
-              Connection: <code className="endpoint">{request.client_id}</code>
-            </p>
-            <p>Agent-stated purpose: {request.purpose}</p>
+            {request.connection ? (
+              <ConnectionSummary connection={request.connection} />
+            ) : (
+              <p className="muted small">
+                Connection:{" "}
+                <code className="endpoint">{request.client_id}</code>
+              </p>
+            )}
+            <AgentText text={request.purpose} />
             {request.vault_name && (
               <p>
                 Requested vault: <strong>{request.vault_name}</strong>

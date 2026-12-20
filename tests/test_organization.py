@@ -138,3 +138,21 @@ async def test_small_wiki_skips_selection(store, project):
     await jobs.run(project, job["id"])
     assert not hasattr(provider, "selection_map")
     assert [i["concept_id"] for i in provider.seen_map] == ["concepts/only"]
+
+
+def test_the_index_lists_each_source_once_and_no_page_snapshots():
+    def ref(title, sid, kind, at):
+        return {"title": title, "mace": {"source": {"id": sid, "kind": kind, "captured_at": at}}}
+
+    root = indexes.build(
+        {
+            "concepts/plan": {"title": "Plan"},
+            "references/src-a/v1": ref("Guide, first capture", "src-a", "url", "2026-01-01T00:00:00Z"),
+            "references/src-a/v2": ref("Guide, second capture", "src-a", "url", "2026-02-01T00:00:00Z"),
+            "references/src-p/v1": ref("Page snapshot: Plan", "src-p", "page", "2026-02-01T00:00:00Z"),
+            "references/src-p/v2": ref("Page snapshot: Plan", "src-p", "page", "2026-03-01T00:00:00Z"),
+        }
+    )["index.md"]
+    assert "Guide, second capture" in root
+    assert "Guide, first capture" not in root
+    assert "Page snapshot" not in root

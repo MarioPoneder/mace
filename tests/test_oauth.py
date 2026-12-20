@@ -116,7 +116,7 @@ def test_discovery_and_existing_token_compatibility(client):
     resource = client.get("/.well-known/oauth-protected-resource/mcp").json()
     assert resource["resource"] == RESOURCE
     assert resource["authorization_servers"] == [ORIGIN + "/"]
-    assert resource["scopes_supported"] == [READ, WRITE]
+    assert resource["scopes_supported"] == [READ, WRITE, "mace:vault"]
     assert client.get("/.well-known/oauth-protected-resource").json() == resource
     metadata = client.get("/.well-known/oauth-authorization-server").json()
     assert metadata["issuer"] == ORIGIN + "/"

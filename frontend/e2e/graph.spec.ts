@@ -15,6 +15,8 @@ const md = (title: string, body: string, tags = "[]") =>
 test("the graph view draws pages, switches 2D and 3D, and opens a page", async ({
   page,
 }) => {
+  // The first draw waits for the lazily loaded graph libraries.
+  test.setTimeout(120000);
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await pairContext(page.context());
@@ -51,13 +53,24 @@ test("the graph view draws pages, switches 2D and 3D, and opens a page", async (
         })
       ).ok(),
     ).toBe(true);
+  // A fresh load of the graph route; the drawing libraries load on demand, which takes
+  // a while on slow runners.
+  await page.goto("about:blank");
   await page.goto(`/#/projects/${project.id}/graph`);
+  await page.reload();
   await expect(
     page.getByRole("heading", { name: "Graph", exact: true }),
-  ).toBeVisible();
-  await expect(page.getByText("3 pages · 3 links")).toBeVisible();
+  ).toBeVisible({ timeout: 30000 });
+  await expect(page.locator(".graph-caption")).toHaveText(
+    "Graph project · 3 pages · 3 links",
+  );
+  const modes = page.getByRole("group", { name: "Graph view" });
+  await expect(modes.getByRole("button")).toHaveText(["2D", "3D"]);
+  await expect(
+    modes.getByRole("button", { name: "2D", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
   const stage = page.locator(".graph-canvas[data-mode]");
-  await expect(stage).toHaveAttribute("data-ready", "true");
+  await expect(stage).toHaveAttribute("data-ready", "true", { timeout: 45000 });
   await expect(stage.locator("canvas").first()).toBeVisible();
 
   await page.getByRole("button", { name: "3D", exact: true }).click();

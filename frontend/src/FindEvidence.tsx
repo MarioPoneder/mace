@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { SearchCheck } from "lucide-react";
 import { api, ApiError } from "./api";
+import { tokensText } from "./estimate";
 
 // What finding evidence would send, from POST /find-evidence without confirm.
 export type EvidenceEstimate = {
@@ -111,7 +112,7 @@ export function EvidenceEstimateView({
           )}
           {data.model_calls > 0 && (
             <p className="muted small">
-              Up to about {fmt(data.approx_input_tokens)} input tokens
+              Input up to {tokensText(data.approx_input_tokens)}
               {data.max_output_tokens
                 ? ` and at most ${fmt(data.max_output_tokens)} output tokens`
                 : ""}

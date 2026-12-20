@@ -1,7 +1,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from mace import extract
+from mace import extract, service
 from mace.api import create_app
 from mace.store import Store
 
@@ -11,6 +11,13 @@ def converter_private_paths(monkeypatch):
     # A service has one data directory. Without this, each test's store stays private for
     # all later tests, and a test tool beside those stores becomes unreadable to converters.
     monkeypatch.setattr(extract, "PRIVATE_PATHS", set())
+
+
+@pytest.fixture(autouse=True)
+def unlimited_agent_calls(monkeypatch):
+    # Tests call tools far faster than an agent would; test_agent_security checks the limit itself.
+    monkeypatch.setattr(service, "AGENT_CALLS_PER_MINUTE", 10**6)
+    monkeypatch.setattr(service, "AGENT_CALL_BURST", 10**6)
 
 
 @pytest.fixture
