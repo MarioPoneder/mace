@@ -8,6 +8,7 @@ import {
   FileText,
   GitMerge,
   Inbox,
+  SearchCheck,
   Sparkles,
 } from "lucide-react";
 
@@ -29,6 +30,7 @@ const KIND: Record<string, { label: string; icon: React.ReactNode }> = {
   suggest_merges: { label: "Merge suggestions", icon: <GitMerge size={18} /> },
   reorganise: { label: "Merge suggestions", icon: <GitMerge size={18} /> },
   improve: { label: "Reorganise", icon: <Sparkles size={18} /> },
+  find_evidence: { label: "Find evidence", icon: <SearchCheck size={18} /> },
 };
 
 function when(iso?: string): string {

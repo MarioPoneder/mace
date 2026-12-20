@@ -7,6 +7,8 @@ export type Batch = {
   scope: string;
   model: string | null;
   folders?: string[];
+  // A Find evidence run for one page: that page's title.
+  page_title?: string | null;
   // "schedule" when the scheduled upkeep in Settings started the run.
   trigger?: string;
   created_at: string;
@@ -29,6 +31,14 @@ function label(b: Batch): string {
       ? "Scheduled · Reorganise"
       : "Scheduled · Duplicate check";
   if (b.scope === "suggest_merges") return "Duplicate check";
+  if (b.scope === "find_evidence")
+    return (
+      "Find evidence · " +
+      (b.page_title ||
+        (b.folders?.length
+          ? [...new Set(b.folders.map(folderName))].join(", ")
+          : "all folders"))
+    );
   if (b.scope === "improve")
     return (
       "Reorganise" +
