@@ -207,6 +207,14 @@ def build_mcp(service, oauth=None):
         connections the owner accepted; list_connections names them."""
 
     @tool
+    def list_conflicts(topic: str | None = None, status: str | None = None):
+        """List known contradictions between pages of different projects: both claims, their
+        pages and source dates, MACE's suggested resolution and the rule behind it (a newer dated
+        source wins, then a primary document over a summary; claims true in different scopes are
+        a scoped difference; otherwise the owner decides), and the status (open, resolved, scoped).
+        Optionally for one topic or status. Never treat a suggestion as decided: say both claims."""
+
+    @tool
     def list_sources(project_id: str, cursor: str | None = None, limit: int = 100):
         """List captured sources and their immutable versions."""
 

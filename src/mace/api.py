@@ -65,6 +65,10 @@ class ConnectionDecision(StrictModel):
     see_also: bool = False
 
 
+class ConflictAction(StrictModel):
+    action: Literal["update_a", "update_b", "scoped", "dismiss"]
+
+
 class ProposalDecision(StrictModel):
     accept: bool
 
@@ -824,6 +828,14 @@ def create_app(
         if not data.confirm:
             return workspace.estimate()
         return workspace.start(OWNER.label)
+
+    @app.get("/api/workspace/conflicts")
+    def conflicts(status: str | None = None, project_id: str | None = None, topic: str | None = None):
+        return {"items": workspace.conflicts(OWNER, status, project_id, topic)}
+
+    @app.post("/api/workspace/conflicts/{conflict_id}")
+    def resolve_conflict(conflict_id: str, data: ConflictAction):
+        return workspace.resolve_conflict(conflict_id, data.action)
 
     @app.get("/api/workspace/proposals")
     def page_proposals(project_id: str | None = None):

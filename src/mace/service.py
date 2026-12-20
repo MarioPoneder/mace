@@ -53,6 +53,8 @@ class Service:
             return self.workspace.list_connections(principal, args["project_id"], args["concept_id"])
         if name == "get_topic":
             return self.workspace.get_topic(principal, args["topic"])
+        if name == "list_conflicts":
+            return self.workspace.list_conflicts(principal, args.get("topic"), args.get("status"))
         if name == "read_page":
             with self.store.lock(args["project_id"]):
                 self.store.project(args["project_id"])
