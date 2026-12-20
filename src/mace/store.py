@@ -3,6 +3,7 @@
 import base64
 import copy
 import difflib
+import errno
 import fcntl
 import json
 import os
@@ -18,11 +19,15 @@ from .errors import MaceError
 from .limits import PAGE_REVISIONS, REVISION_BYTES
 from .util import (
     atomic_write,
+    check_layout,
     digest,
     dumps,
     exact_case,
     fsync_dir,
+    link_text,
+    new_page_path,
     now,
+    page_link,
     page_path,
     paginate,
     safe_path,
@@ -409,6 +414,7 @@ class Store:
 
     def _transaction(self, project_id, changes, actor, message, key=None, request_hash=None):
         root = self.project_dir(project_id)
+        check_layout(root, changes)
         txid = str(uuid.uuid4())
         before = {}
         for rel in changes:
@@ -455,9 +461,18 @@ class Store:
                     record.get("message"),
                     record.get("at"),
                 )
-            except OSError:
-                raise  # Storage is unavailable. Keep the journal and try again on the next start.
-            except Exception:
+            except Exception as exc:
+                # Storage is unavailable: keep the journal and try again on the next start. A
+                # path that the filesystem can never hold (a file where a folder must be, a
+                # name that is too long) is not such an error.
+                impossible = (FileExistsError, NotADirectoryError, IsADirectoryError)
+                refused_name = (errno.ENAMETOOLONG, errno.EILSEQ, errno.EINVAL)
+                if (
+                    isinstance(exc, OSError)
+                    and not isinstance(exc, impossible)
+                    and exc.errno not in refused_name
+                ):
+                    raise
                 # A record that can never replay must not stop the service. Keep it for
                 # inspection; the startup rescan indexes the files that are on disk.
                 os.replace(journal, journal.with_suffix(".failed"))
@@ -585,7 +600,13 @@ class Store:
             changes = {}
             for path in (root / "wiki").rglob("*.md"):
                 rel = path.relative_to(root / "wiki").as_posix()
+                try:
+                    rel.encode()
+                except UnicodeEncodeError:
+                    continue  # A file name that is not UTF-8 cannot be a concept ID.
                 safe_path(root / "wiki", rel)
+                if not path.is_file():
+                    continue  # A folder named like a page.
                 old = previous.pop(rel[:-3], None)
                 stat = path.stat()
                 signature = (stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino)
@@ -907,6 +928,8 @@ class Store:
             self.ensure_writable(project_id)
             root = self.project_dir(project_id)
             self.rescan(project_id)
+            with self.sql() as db:
+                known = {r["id"] for r in db.execute("SELECT id FROM pages WHERE project=?", (project_id,))}
             changes = {
                 rel: okf.normalize_page(data.decode(), rel[5:]).encode()
                 if data is not None
@@ -918,6 +941,9 @@ class Store:
             }
             for cid, markdown in pages.items():
                 rel = page_path(cid)
+                if markdown is not None and cid not in known:
+                    # An ID that is not yet a page. A page that exists keeps the ID it has.
+                    new_page_path(cid)
                 current_path = safe_path(root / "wiki", rel)
                 current = current_path.read_bytes() if current_path.exists() else None
                 actual = digest(current) if current is not None else None
@@ -972,9 +998,11 @@ class Store:
             old_log = (
                 (root / "wiki/log.md").read_text() if (root / "wiki/log.md").exists() else "# Change log\n"
             )
-            entries = ", ".join(f"[{c}](/{c}.md)" for c in pages)
+            # The message and the labels repeat concept IDs. Without brackets they cannot
+            # open a link around the real ones.
+            entries = ", ".join(f"[{link_text(c)}]({page_link(c)})" for c in pages)
             changes["wiki/log.md"] = (
-                f"# Change log\n\n## {now()[:10]}\n\n- {now()} · {actor}: {message} {entries}\n\n"
+                f"# Change log\n\n## {now()[:10]}\n\n- {now()} · {actor}: {link_text(message)} {entries}\n\n"
                 + trim_log(old_log.removeprefix("# Change log").lstrip())
             ).encode()
             p = json.loads((root / "project.json").read_text())
@@ -1230,7 +1258,7 @@ class Store:
     def move(self, project_id, concept_id, new_id, expected_revision):
         with self.lock(project_id):
             old = self.read_page(project_id, concept_id)
-            if old["read_only"] or okf.reserved(page_path(new_id)) or okf.system_area(new_id):
+            if old["read_only"] or okf.reserved(new_page_path(new_id)) or okf.system_area(new_id):
                 raise MaceError("FORBIDDEN", "Only knowledge concepts can move.", 403)
             # Moving is also how a page created elsewhere joins concepts/.
             okf.check_new_concept_id(new_id)
