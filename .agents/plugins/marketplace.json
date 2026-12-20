@@ -1,0 +1,12 @@
+{
+  "name": "mace",
+  "interface": { "displayName": "MACE" },
+  "plugins": [
+    {
+      "name": "mace",
+      "source": { "source": "local", "path": "./plugins/mace" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Developer Tools"
+    }
+  ]
+}

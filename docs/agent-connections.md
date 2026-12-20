@@ -84,6 +84,8 @@ MACE uses dynamic client registration. Current Codex selects that automatically;
 
 ## Claude Code
 
+The simplest way is the MACE plugin, which adds the connection and skills that teach Claude when and how to use MACE: `/plugin install mace --marketplace mhl42/mace`, then enter your MACE address when asked and sign in from `/mcp`. See [plugins/mace](../plugins/mace/README.md). To connect without the plugin:
+
 Register a new local HTTP connection without an authentication header:
 
 ```bash

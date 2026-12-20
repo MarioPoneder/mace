@@ -1,0 +1,23 @@
+{
+  "name": "mace",
+  "description": "Connects Claude Code to your MACE knowledge base: look things up before answering, add knowledge as sources, propose page edits for the owner's review",
+  "version": "0.3.3",
+  "author": { "name": "Mostly Harmless", "url": "https://mhl42.ai" },
+  "repository": "https://github.com/mhl42/mace",
+  "license": "MIT",
+  "userConfig": {
+    "mace_url": {
+      "type": "string",
+      "title": "MACE MCP address",
+      "description": "Your MACE endpoint, as shown in MACE under Settings & agents. Local: http://127.0.0.1:7820/mcp. On another device: your private https://…/mcp address.",
+      "default": "http://127.0.0.1:7820/mcp",
+      "required": true
+    }
+  },
+  "mcpServers": {
+    "mace": {
+      "type": "http",
+      "url": "${user_config.mace_url}"
+    }
+  }
+}
