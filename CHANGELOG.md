@@ -4,6 +4,8 @@ All notable changes to MACE are listed here. The format follows [Keep a Changelo
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-21
+
 ### Added
 
 - Agents can send a local file unchanged: `create_upload` returns a one-time link, and an HTTP PUT of the file to it queues the source (#72).
@@ -133,7 +135,8 @@ The first published release. It includes 0.1.0, which was tagged but not publish
 - Synthesis budgets follow the selected model (#9).
 - CI, release and dependency rules (#10, #11).
 
-[Unreleased]: https://github.com/mhl42/mace/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/mhl42/mace/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/mhl42/mace/releases/tag/v0.5.0
 [0.4.0]: https://github.com/mhl42/mace/releases/tag/v0.4.0
 [0.3.5]: https://github.com/mhl42/mace/releases/tag/v0.3.5
 [0.3.4]: https://github.com/mhl42/mace/releases/tag/v0.3.4
