@@ -12,7 +12,7 @@ pipeline. Vault imports can optionally reuse PDF/OCR converters and the configur
 
 | What you have | Browser workflow | MCP workflow | Uses MACE's synthesis provider? |
 | --- | --- | --- | --- |
-| Local documents or images | Project → Add knowledge → choose/drop files | No binary-file upload tool; upload in the UI or have your agent extract text and call `ingest_text` | Yes, for synthesis |
+| Local documents or images | Project → Add knowledge → choose/drop files | `create_upload`, then an HTTP PUT of the file to the one-time link | Yes, for synthesis |
 | Public web page or downloadable document | Add knowledge → Capture public URLs | `ingest_url` | Yes, for synthesis |
 | Notes, pasted text, or agent-captured evidence | Add knowledge → paste text → Synthesize text | `ingest_text` | Yes, for synthesis |
 | Finished knowledge page | Knowledge wiki → Create page / edit an existing page | `create_page` / `update_page` | No |
@@ -74,7 +74,11 @@ Replace the example URL with an accessible public resource. Both tools return a 
 
 Reuse the same idempotency key only when retrying the same submission. Reusing it with changed content produces a conflict. Previously completed identical captures can be reused without another synthesis call. Review approval, explicit retry of failed jobs, and file replacement are browser workflows; the current MCP tools do not expose those actions. To refresh a URL through MCP, submit the same URL with a new idempotency key so MACE fetches it again.
 
-MCP ingestion does not read a local file path from the caller's machine. For PDFs, Office files, or images, the UI preserves the original binary capture. If an agent extracts a file itself and submits `ingest_text`, MACE preserves that supplied text as the capture, not the original file. Include the original source name or URL in the submitted text when useful for provenance.
+MCP never reads a file path from the agent's machine. To send a local file unchanged, an agent calls `create_upload` with the project and the file's name, and gets a one-time `upload_url`. It then sends the file's bytes there with HTTP PUT, for example `curl -sS --fail-with-body -T report.pdf '<upload_url>'`. The answer is the queued job, exactly as for a file dropped in the UI: MACE keeps the original capture and converts it itself.
+
+- The link is the only credential the upload needs: it works once, for 15 minutes, for one file up to the input limit (50 MiB by default), in the project and under the name given to `create_upload`. A connection may hold 20 unused links at a time. Only a hash of each link is kept, in memory, so a restart ends them.
+- The file is queued as the connection that asked for the link, as that connection is when the file arrives: a revoked connection, or one that has since lost the `ingest` capability or the project, is refused. The same quotas apply as to `ingest_text`.
+- The link uses the address the agent connected to MCP on, so it works for local and remote connections alike. An agent with no shell or HTTP client (claude.ai, ChatGPT) cannot use it; it can extract the text itself and call `ingest_text`, and MACE then keeps that text as the capture, not the original file.
 
 ### Find connections between projects
 

@@ -40,7 +40,7 @@ You decide how eager an agent is:
 | Capability | Tools | OAuth scope |
 | --- | --- | --- |
 | Search and read (always) | projects, pages, search, context, captured sources, jobs, pending reviews, topics, conflicts and graphs | `mace:read` |
-| Add sources | `ingest_url`, `ingest_text`, `ingest_texts`, `cancel_job` for its own jobs | `mace:write` |
+| Add sources | `ingest_url`, `ingest_text`, `ingest_texts`, `create_upload`, `cancel_job` for its own jobs | `mace:write` |
 | Propose page changes | `create_page`, `update_page`, `patch_page`, `propose_page_move`, `propose_page_delete`, `propose_page_deprecate`, `suggest_merges`, `cancel_job` for its own jobs | `mace:write` |
 | Request vault access | `request_vault_access`, `request_vault_import`, `collect_vault_response` | `mace:vault` |
 
@@ -228,6 +228,7 @@ Every tool declares a title, annotations (`readOnlyHint`, `destructiveHint`, `id
 | `ingest_url` | write | ingest | additive, open world | Asynchronous: poll `get_job`. |
 | `ingest_text` | write | ingest | additive | Asynchronous: poll `get_job`. |
 | `ingest_texts` | write | ingest | additive | Up to 20 texts, each with the limits and quotas of `ingest_text`; one result per item. |
+| `create_upload` | write | ingest | additive | A one-time link to PUT a local file to; the upload returns the job. See [Ingestion](ingestion.md). |
 | `suggest_merges` | write | pages | additive, idempotent | Returns the open job while one is queued, running or in review; always reviewed by the owner. |
 | `cancel_job` | write | ingest or pages | destructive, idempotent | Only jobs this connection queued; not for proposals in review. |
 | `create_page` | write | pages | additive | A proposal for review unless the connection may publish directly; must cite stored sources or URLs. |
