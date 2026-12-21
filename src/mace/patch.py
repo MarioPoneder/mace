@@ -1,0 +1,320 @@
+"""Partial page edits and partial reads.
+
+A section is a heading and everything under it, up to the next heading of the same or a higher
+level. It is named by its heading text, or by a heading path such as "Setup > Install" when the
+same heading appears more than once. Lines are counted from 1 in the full Markdown, front
+matter included, as read_page's uncited ranges are. Headings inside code fences do not count.
+"""
+
+import difflib
+import re
+
+import yaml
+
+from .errors import MaceError
+from .util import token_count
+
+MAX_OPERATIONS = 50
+FRONT_MATTER_KEYS = ("title", "description", "tags", "status", "sources", "type")
+OPERATIONS = (
+    "replace",
+    "insert_before",
+    "insert_after",
+    "append",
+    "prepend",
+    "replace_section",
+    "set_front_matter",
+)
+FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
+HEADING = re.compile(r"^\s{0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
+FRONT = re.compile(r"\A---[ \t]*\r?\n.*?^---[ \t]*(?:\r?\n|\Z)", re.S | re.M)
+
+
+def split(markdown):
+    """The front matter block, as written, and the body after it."""
+    match = FRONT.match(markdown)
+    return (markdown[: match.end()], markdown[match.end() :]) if match else ("", markdown)
+
+
+def _fences(lines):
+    """For each line, whether it is part of a code fence, and whether a fence is open after it."""
+    inside, marker, part, open_after = False, "", [], []
+    for line in lines:
+        match = FENCE.match(line)
+        if match and not inside:
+            inside, marker = True, match.group(1)
+            part.append(True)
+        elif match and inside and match.group(1)[0] == marker[0] and len(match.group(1)) >= len(marker):
+            inside = bool(line.strip()[len(match.group(1)) :])
+            part.append(True)
+        else:
+            part.append(inside)
+        open_after.append(inside)
+    return part, open_after
+
+
+def _key(text):
+    return " ".join(text.split()).casefold()
+
+
+def outline(markdown):
+    """Headings with their level, path and line range (start_line is the heading line)."""
+    front, _ = split(markdown)
+    offset = front.count("\n")
+    lines = markdown.split("\n")
+    fenced, _ = _fences(lines)
+    headings, stack = [], []
+    for index in range(offset, len(lines)):
+        match = None if fenced[index] else HEADING.match(lines[index])
+        if not match:
+            continue
+        level, text = len(match.group(1)), match.group(2).strip()
+        while stack and stack[-1]["level"] >= level:
+            stack.pop()
+        heading = {
+            "level": level,
+            "text": text,
+            "path": [h["text"] for h in stack] + [text],
+            "start_line": index + 1,
+        }
+        headings.append(heading)
+        stack.append(heading)
+    last = len(lines) - (1 if lines and lines[-1] == "" else 0)
+    for i, heading in enumerate(headings):
+        end = last
+        for later in headings[i + 1 :]:
+            if later["level"] <= heading["level"]:
+                end = later["start_line"] - 1
+                break
+        heading["end_line"] = max(end, heading["start_line"])
+    return headings
+
+
+def find_section(markdown, section, operation=None):
+    """The one heading that section names, by its text or the end of its heading path."""
+    wanted = [_key(part) for part in section.split(">") if part.strip()]
+    if not wanted:
+        raise MaceError("VALIDATION_ERROR", "Name a section by its heading text.", **_at(operation))
+    headings = outline(markdown)
+    found = [h for h in headings if [_key(p) for p in h["path"][-len(wanted) :]] == wanted]
+    if not found:
+        raise MaceError(
+            "SECTION_NOT_FOUND",
+            f"No section is headed {section!r}.",
+            404,
+            sections=[" > ".join(h["path"]) for h in headings[:100]],
+            **_at(operation),
+        )
+    if len(found) > 1:
+        raise MaceError(
+            "PATCH_AMBIGUOUS",
+            f"{len(found)} sections are headed {section!r}: name it by its heading path.",
+            409,
+            sections=[" > ".join(h["path"]) for h in found],
+            **_at(operation),
+        )
+    return found[0]
+
+
+def _at(operation):
+    return {} if operation is None else {"operation": operation}
+
+
+def _block(text, operation):
+    if not isinstance(text, str) or not text.strip():
+        raise MaceError("VALIDATION_ERROR", "This operation needs text.", **_at(operation))
+    return text.strip("\n").split("\n")
+
+
+def _insert(lines, at, block):
+    """Insert block at index at, keeping a blank line on each side of it."""
+    before = [""] if at > 0 and lines[at - 1].strip() else []
+    after = [""] if at < len(lines) and lines[at].strip() else []
+    return lines[:at] + before + block + after + lines[at:]
+
+
+def _set_front_matter(markdown, values, operation):
+    if not isinstance(values, dict) or not values:
+        raise MaceError("VALIDATION_ERROR", "set_front_matter needs front_matter values.", **_at(operation))
+    unknown = sorted(set(values) - set(FRONT_MATTER_KEYS))
+    if unknown:
+        raise MaceError(
+            "VALIDATION_ERROR",
+            f"set_front_matter can change only {', '.join(FRONT_MATTER_KEYS)}; not {', '.join(unknown)}.",
+            **_at(operation),
+        )
+    if "title" in values and not values["title"]:
+        raise MaceError("VALIDATION_ERROR", "A page keeps a title.", **_at(operation))
+    front, body = split(markdown)
+    try:
+        meta = yaml.safe_load(front.strip().strip("-")) if front else {}
+    except yaml.YAMLError:
+        raise MaceError("VALIDATION_ERROR", "The page's front matter is not valid YAML.") from None
+    meta = dict(meta or {})
+    for key, value in values.items():
+        if value is None:
+            meta.pop(key, None)
+        else:
+            meta[key] = value
+    dumped = yaml.safe_dump(meta, sort_keys=False, allow_unicode=True).strip()
+    if not body.startswith("\n"):
+        body = "\n" + body
+    return "---\n" + dumped + "\n---\n" + body
+
+
+def _apply_one(markdown, op, index):
+    kind = op.get("op")
+    if kind not in OPERATIONS:
+        raise MaceError("VALIDATION_ERROR", f"Unknown operation {kind!r}.", operation=index)
+    if kind == "set_front_matter":
+        return _set_front_matter(markdown, op.get("front_matter"), index)
+    front, body = split(markdown)
+    if kind == "replace":
+        old, new, count = op.get("old_text"), op.get("text"), op.get("count") or 1
+        if not isinstance(old, str) or not old:
+            raise MaceError("VALIDATION_ERROR", "replace needs old_text.", operation=index)
+        if not isinstance(new, str):
+            raise MaceError("VALIDATION_ERROR", "replace needs text (empty to delete).", operation=index)
+        found = body.count(old)
+        if found == 0:
+            raise MaceError(
+                "PATCH_NO_MATCH",
+                "old_text is not in the page body; read the page again.",
+                409,
+                operation=index,
+            )
+        if found != count:
+            raise MaceError(
+                "PATCH_AMBIGUOUS",
+                f"old_text occurs {found} times, not {count}: add surrounding text, or set count.",
+                409,
+                operation=index,
+                occurrences=found,
+            )
+        return front + body.replace(old, new)
+    lines = markdown.split("\n")
+    section = op.get("section")
+    if kind in ("insert_before", "insert_after", "replace_section") and not section:
+        raise MaceError("VALIDATION_ERROR", f"{kind} needs a section.", operation=index)
+    target = find_section(markdown, section, index) if section else None
+    block = _block(op.get("text"), index) if kind != "replace_section" else None
+    if kind == "replace_section":
+        text = op.get("text")
+        if not isinstance(text, str):
+            raise MaceError(
+                "VALIDATION_ERROR", "replace_section needs text (empty to clear).", operation=index
+            )
+        start, end = target["start_line"], target["end_line"]  # start is the heading line, kept
+        inner = [""] + text.strip("\n").split("\n") + [""] if text.strip() else [""]
+        lines = lines[:start] + inner + lines[end:]
+    elif kind == "insert_before":
+        lines = _insert(lines, target["start_line"] - 1, block)
+    elif kind == "insert_after":
+        lines = _insert(lines, _content_end(lines, target["end_line"]), block)
+    elif kind == "append":
+        end = _content_end(lines, target["end_line"] if target else len(lines))
+        lines = _insert(lines, end, block)
+    else:  # prepend
+        lines = _insert(lines, target["start_line"] if target else front.count("\n") + _leading(body), block)
+    result = "\n".join(lines).rstrip("\n")
+    return result + "\n" if markdown.endswith("\n") else result
+
+
+def _content_end(lines, end):
+    """The index just after the last non-blank line at or before line end."""
+    while end > 0 and not lines[end - 1].strip():
+        end -= 1
+    return end
+
+
+def _leading(body):
+    return len(body) - len(body.lstrip("\n"))
+
+
+def apply(markdown, operations):
+    """Apply operations in order. All of them apply, or a MaceError names the one that failed."""
+    if not isinstance(operations, list) or not operations:
+        raise MaceError("VALIDATION_ERROR", "Send at least one operation.")
+    if len(operations) > MAX_OPERATIONS:
+        raise MaceError("LIMIT_EXCEEDED", f"Send at most {MAX_OPERATIONS} operations at once.")
+    result = markdown
+    for index, op in enumerate(operations):
+        result = _apply_one(result, dict(op), index)
+    if result == markdown:
+        raise MaceError("VALIDATION_ERROR", "The patch changes nothing.")
+    return result, changes(markdown, result)
+
+
+def changes(before, after):
+    added = removed = 0
+    for line in difflib.unified_diff(before.split("\n"), after.split("\n"), lineterm="", n=0):
+        if line.startswith("+") and not line.startswith("+++"):
+            added += 1
+        elif line.startswith("-") and not line.startswith("---"):
+            removed += 1
+    return {"lines_added": added, "lines_removed": removed}
+
+
+def _lines(spec, total):
+    match = re.fullmatch(r"\s*(\d+)\s*(?:-\s*(\d*)\s*)?", spec or "")
+    if not match:
+        raise MaceError("VALIDATION_ERROR", "lines takes a range such as 40-80, or 40- for the rest.")
+    start = int(match.group(1))
+    end = int(match.group(2)) if match.group(2) else (total if "-" in spec else start)
+    if not 1 <= start <= end or start > total:
+        raise MaceError("VALIDATION_ERROR", f"The page has {total} lines.", total_lines=total)
+    return start, min(end, total)
+
+
+def _cut(lines, start, end, budget):
+    """The last line to return so the part fits budget, never inside a code fence or a table."""
+    _, open_after = _fences(lines)
+
+    def table(number):
+        return 1 <= number <= len(lines) and lines[number - 1].lstrip().startswith("|")
+
+    used, safe, last = 0, None, None
+    for number in range(start, end + 1):
+        used += token_count(lines[number - 1]) + 1
+        if used > budget:
+            break
+        last = number
+        if not open_after[number - 1] and not (table(number) and table(number + 1)):
+            safe = number
+    if last == end:
+        return end
+    return safe if safe is not None else (last if last is not None else start)
+
+
+def part(markdown, section=None, lines=None, max_tokens=None, outline_only=False):
+    """Part of a page: its text, line range and outline. None when no part was asked for."""
+    if not (section or lines or max_tokens or outline_only):
+        return None
+    if section and lines:
+        raise MaceError("VALIDATION_ERROR", "Ask for a section or for lines, not both.")
+    all_lines = markdown.split("\n")
+    total = len(all_lines) - (1 if all_lines and all_lines[-1] == "" else 0)
+    headings = outline(markdown)
+    result = {
+        "outline": [
+            {k: h[k] for k in ("level", "text", "start_line", "end_line")} | {"path": " > ".join(h["path"])}
+            for h in headings
+        ],
+        "total_lines": total,
+    }
+    if outline_only:
+        return {**result, "text": "", "start_line": 0, "end_line": 0, "truncated": False}
+    if section:
+        heading = find_section(markdown, section)
+        start, end = heading["start_line"], heading["end_line"]
+        result["section"] = " > ".join(heading["path"])
+    elif lines:
+        start, end = _lines(lines, total)
+    else:
+        start, end = 1, total
+    stop = _cut(all_lines, start, end, max_tokens) if max_tokens else end
+    text = "\n".join(all_lines[start - 1 : stop])
+    result.update(text=text, start_line=start, end_line=stop, truncated=stop < end)
+    if stop < end:
+        result["next_lines"] = f"{stop + 1}-{end}"
+    return result
