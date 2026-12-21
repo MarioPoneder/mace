@@ -41,7 +41,7 @@ You decide how eager an agent is:
 | --- | --- | --- |
 | Search and read (always) | projects, pages, search, context, captured sources, jobs, pending reviews, topics, conflicts and graphs | `mace:read` |
 | Add sources | `ingest_url`, `ingest_text`, `ingest_texts`, `cancel_job` for its own jobs | `mace:write` |
-| Propose page changes | `create_page`, `update_page`, `patch_page`, `propose_page_move`, `propose_page_delete`, `suggest_merges`, `cancel_job` for its own jobs | `mace:write` |
+| Propose page changes | `create_page`, `update_page`, `patch_page`, `propose_page_move`, `propose_page_delete`, `propose_page_deprecate`, `suggest_merges`, `cancel_job` for its own jobs | `mace:write` |
 | Request vault access | `request_vault_access`, `request_vault_import`, `collect_vault_response` | `mace:vault` |
 
 None of them grants administration or access to API keys. A tool outside the connection's capabilities answers `FORBIDDEN`. A new connection can only read until you tick more.
@@ -234,6 +234,7 @@ Every tool declares a title, annotations (`readOnlyHint`, `destructiveHint`, `id
 | `update_page` | write | pages | destructive | Needs `expected_revision`; a proposal for review unless the connection may publish directly (never for protected pages). |
 | `propose_page_move` | write | pages | additive | Always reviewed; links are redirected on acceptance. |
 | `propose_page_delete` | write | pages | destructive | Always reviewed; the owner sees the pages that link to it. |
+| `propose_page_deprecate` | write | pages | | Mark a page out of date, optionally `replaced_by` a current page. Always reviewed; search and context then leave it out and point to the replacement. |
 | `request_vault_access` | vault | vault | additive | Owner approves in the browser. |
 | `request_vault_import` | vault | vault | additive | Owner approves and encrypts in the browser. |
 | `collect_vault_response` | vault | vault | additive | One-time delivery. |

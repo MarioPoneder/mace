@@ -608,6 +608,26 @@ def build_mcp(service, oauth=None):
         the proposal (job_id, state needs_review); poll get_job. Needs mace:write and the pages
         capability."""
 
+    @tool("Propose marking a page out of date")
+    def propose_page_deprecate(
+        project_id: ProjectId,
+        concept_id: ConceptId,
+        reason: Annotated[
+            str, Field(min_length=1, max_length=2000, description="Why it is out of date; the owner sees it.")
+        ],
+        replaced_by: Annotated[
+            str | None,
+            Field(
+                description="The current page that replaces it, in the same project, e.g. concepts/pricing-2027."
+            ),
+        ] = None,
+    ):
+        """Propose marking a page out of date instead of deleting it: the page, its history and
+        links stay, but search and get_context leave it out and point to replaced_by. Use it when
+        a decision, process or fact was superseded. Always reviewed by the owner; returns the
+        proposal (job_id, state needs_review); poll get_job. Errors: PAGE_NOT_FOUND (the page or
+        replaced_by), PAGE_IN_REVIEW. Needs mace:write and the pages capability."""
+
     # Vault
 
     @tool("Request vault access")

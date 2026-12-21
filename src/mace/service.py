@@ -23,6 +23,7 @@ TOOL_CAPABILITY = {
     "patch_page": "pages",
     "propose_page_move": "pages",
     "propose_page_delete": "pages",
+    "propose_page_deprecate": "pages",
     "suggest_merges": "pages",
     # Only a job this connection queued, which took ingest or pages to queue.
     "cancel_job": "write",
@@ -218,6 +219,17 @@ class Service:
                 key=f"client:{principal.id}:{key}" if key else None,
                 expected_revision=args.pop("expected_revision", None),
                 **args,
+            )
+        if name == "propose_page_deprecate":
+            if not agent:
+                raise MaceError("FORBIDDEN", "Mark pages out of date in the browser.", 403)
+            return self.jobs.propose_page_change(
+                args["project_id"],
+                principal,
+                "deprecate",
+                args["concept_id"],
+                reason=args.get("reason", ""),
+                replaced_by=args.get("replaced_by"),
             )
         if name in ("propose_page_move", "propose_page_delete"):
             if not agent:

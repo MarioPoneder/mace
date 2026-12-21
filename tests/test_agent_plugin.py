@@ -58,5 +58,8 @@ def test_skills_have_front_matter_and_name_only_real_tools():
             "insert_after",
             "replace_section",
             "set_front_matter",
+            # propose_page_deprecate and search/get_context results
+            "replaced_by",
+            "out_of_date",
         }
         assert named - not_tools <= tools, (path.name, sorted(named - not_tools - tools))

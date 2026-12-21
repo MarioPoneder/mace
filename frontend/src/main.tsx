@@ -26,6 +26,7 @@ import {
   Network,
   LockKeyhole,
   FolderInput,
+  Archive,
   LockKeyholeOpen,
   Plus,
   RefreshCw,
@@ -110,6 +111,8 @@ type Page = {
   backlinks: string[];
   read_only: boolean;
   protected: boolean;
+  status?: string;
+  replaced_by?: string | null;
   verification?: "verified" | "stale" | "unverified";
   verified_by?: string | null;
   verified_at?: string | null;
@@ -497,7 +500,11 @@ function App() {
   const [creating, setCreating] = useState(false);
   const [preview, setPreview] = useState(false);
   const [conflict, setConflict] = useState<Page | null>(null);
-  const [modal, setModal] = useState<"create" | "rename" | "move" | null>(null);
+  const [modal, setModal] = useState<
+    "create" | "rename" | "move" | "deprecate" | null
+  >(null);
+  const [outdatedReason, setOutdatedReason] = useState("");
+  const [replacedBy, setReplacedBy] = useState("");
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [jobs, setJobs] = useState<any[]>([]);
@@ -2132,6 +2139,22 @@ function App() {
                                   setModal("move");
                                 },
                               },
+                              ...(page.status !== "deprecated"
+                                ? [
+                                    {
+                                      label: "Mark as out of date",
+                                      icon: (
+                                        <Archive size={15} aria-hidden="true" />
+                                      ),
+                                      hint: "Keep the page and its history, but leave it out of search and agent context",
+                                      run: () => {
+                                        setOutdatedReason("");
+                                        setReplacedBy("");
+                                        setModal("deprecate");
+                                      },
+                                    },
+                                  ]
+                                : []),
                             ]}
                           />
                         </>
@@ -2194,6 +2217,61 @@ function App() {
                         </button>
                       ))}
                     </div>
+                    {page.status === "deprecated" && (
+                      <section
+                        className="uncited-banner outdated-banner"
+                        aria-labelledby="outdated-title"
+                      >
+                        <div className="uncited-head">
+                          <p id="outdated-title">
+                            <strong>This page is out of date.</strong>{" "}
+                            {page.metadata?.mace?.deprecated?.reason}
+                            {page.replaced_by && (
+                              <>
+                                {" "}
+                                Replaced by
+                                <button
+                                  className="link-button"
+                                  onClick={() =>
+                                    void loadPage(page.replaced_by!)
+                                  }
+                                >
+                                  {pages.find(
+                                    (p) => p.concept_id === page.replaced_by,
+                                  )?.title ?? page.replaced_by}
+                                </button>
+                              </>
+                            )}
+                          </p>
+                          {!page.read_only && (
+                            <div className="actions">
+                              <button
+                                disabled={busy || project.archived}
+                                onClick={() =>
+                                  void run(async () => {
+                                    setPage(
+                                      await api(
+                                        prefix + "/deprecation",
+                                        "POST",
+                                        {
+                                          concept_id: page.concept_id,
+                                          expected_revision: page.revision,
+                                          deprecated: false,
+                                        },
+                                      ),
+                                    );
+                                    await refreshProject();
+                                    setNotice("Marked as current again.");
+                                  })
+                                }
+                              >
+                                Mark as current again
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </section>
+                    )}
                     {!!page.uncited?.length && (
                       <section
                         className="uncited-banner"
@@ -3411,7 +3489,97 @@ function App() {
           </section>
         )}
       </main>
-      {modal && (
+      {modal === "deprecate" && page && (
+        <Dialog
+          labelledBy="outdated-modal-title"
+          onClose={() => {
+            if (!busy) setModal(null);
+          }}
+        >
+          <button
+            className="close"
+            aria-label="Close dialog"
+            disabled={busy}
+            onClick={() => setModal(null)}
+          >
+            <X size={20} />
+          </button>
+          <h2 id="outdated-modal-title">Mark as out of date</h2>
+          <p className="muted">
+            The page and its history stay, and links to it keep working. Search
+            and agents leave it out, and point to the page that replaces it.
+          </p>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void run(async () => {
+                setPage(
+                  await api(prefix + "/deprecation", "POST", {
+                    concept_id: page.concept_id,
+                    expected_revision: page.revision,
+                    deprecated: true,
+                    reason: outdatedReason,
+                    replaced_by: replacedBy || null,
+                  }),
+                );
+                await refreshProject();
+                setModal(null);
+                setNotice("Marked as out of date.");
+              });
+            }}
+          >
+            <label>
+              Why (optional)
+              <textarea
+                autoFocus
+                rows={3}
+                maxLength={2000}
+                value={outdatedReason}
+                onChange={(e) => setOutdatedReason(e.target.value)}
+              />
+            </label>
+            <div className="field">
+              <span className="field-label">Replaced by (optional)</span>
+              <Combobox
+                label="Replaced by"
+                value={replacedBy}
+                placeholder="No replacement"
+                searchPlaceholder="Find a page…"
+                searchable
+                options={[
+                  { value: "", label: "No replacement" },
+                  ...pages
+                    .filter(
+                      (p) =>
+                        p.concept_id.startsWith("concepts/") &&
+                        p.concept_id !== page.concept_id &&
+                        p.status !== "deprecated",
+                    )
+                    .map((p) => ({
+                      value: p.concept_id,
+                      label: p.title,
+                      description: p.concept_id,
+                    })),
+                ]}
+                onChange={setReplacedBy}
+              />
+            </div>
+            <div className="actions">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setModal(null)}
+              >
+                Cancel
+              </button>
+              <button className="primary" disabled={busy}>
+                Mark as out of date
+              </button>
+            </div>
+          </form>
+        </Dialog>
+      )}
+      {modal && modal !== "deprecate" && (
         <Dialog
           labelledBy="modal-title"
           onClose={() => {

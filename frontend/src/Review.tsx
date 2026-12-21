@@ -48,7 +48,7 @@ export type ReviewData = {
   kind?: string;
   // An agent's page change: who proposed it, what, and the reason it gave (unverified).
   agent_change?: {
-    action: "create" | "update" | "move" | "delete";
+    action: "create" | "update" | "move" | "delete" | "deprecate";
     concept_id: string;
     new_concept_id?: string;
     reason?: string;

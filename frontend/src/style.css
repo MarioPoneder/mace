@@ -4940,3 +4940,11 @@ tr.diff-del td {
     width: 100%;
   }
 }
+/* A page marked out of date: solid, so it reads apart from the dashed evidence notice. */
+.outdated-banner {
+  border-style: solid;
+}
+.evidence-badge.outdated {
+  border-style: solid;
+  margin-right: 4px;
+}

@@ -49,6 +49,7 @@ AGENT_TITLES = {
     "update": "Page change by {label}",
     "move": "Page move by {label}",
     "delete": "Page deletion by {label}",
+    "deprecate": "Page marked out of date by {label}",
 }
 # Jobs that work on existing pages and the sources they cite, without a source of their own.
 PAGE_KINDS = (*MERGE_KINDS, "improve", "find_evidence", AGENT_KIND)
@@ -636,8 +637,9 @@ class Jobs:
         new_concept_id=None,
         reason="",
         key=None,
+        replaced_by=None,
     ):
-        """An agent's create, update, move or delete of a page, as a proposal waiting in Reviews.
+        """An agent's create, update, move, delete or out-of-date mark of a page, as a proposal waiting in Reviews.
 
         Nothing is published: the owner accepts or rejects it page by page, like a synthesis proposal.
         A move writes the page under its new ID and retires the old one, with links redirected; a
@@ -648,8 +650,13 @@ class Jobs:
         reason = " ".join(str(reason or "").split())
         if len(reason) > 2000:
             raise MaceError("VALIDATION_ERROR", "A reason holds at most 2,000 characters.")
-        if action in ("move", "delete") and not reason:
-            raise MaceError("VALIDATION_ERROR", "Say why the page should be moved or deleted.")
+        if action in ("move", "delete", "deprecate") and not reason:
+            raise MaceError(
+                "VALIDATION_ERROR",
+                "Say why the page is out of date."
+                if action == "deprecate"
+                else "Say why the page should be moved or deleted.",
+            )
         if key is not None and (not isinstance(key, str) or len(key) > 200):
             raise MaceError("VALIDATION_ERROR", "Idempotency key is too long.")
         if action == "create":
@@ -667,7 +674,10 @@ class Jobs:
             if okf.reserved(rel) or okf.system_area(concept_id) or _read_only_id(concept_id):
                 raise MaceError("FORBIDDEN", "Source versions and generated indexes/logs are read-only.", 403)
             fingerprint = digest(
-                dumps([action, concept_id, markdown, expected_revision, new_concept_id]).encode()
+                dumps(
+                    [action, concept_id, markdown, expected_revision, new_concept_id]
+                    + ([replaced_by] if action == "deprecate" else [])
+                ).encode()
             )
             if key:
                 with self.store.sql() as db:
@@ -733,6 +743,13 @@ class Jobs:
                 pages.append({"concept_id": new_id, "markdown": okf.render(meta, body)})
                 retired.append({"concept_id": concept_id, "merged_into": new_id})
                 bases[new_id] = None
+            elif action == "deprecate":
+                meta, body = okf.parse(current["markdown"], rel)
+                if okf.deprecation(meta) is not None:
+                    raise MaceError("VALIDATION_ERROR", "This page is already marked out of date.")
+                replaced_by = self.store.check_replacement(project_id, concept_id, replaced_by)
+                okf.set_deprecated(meta, True, reason, replaced_by, principal.label, now())
+                pages.append({"concept_id": concept_id, "markdown": okf.render(meta, body)})
             else:
                 retired.append({"concept_id": concept_id, "merged_into": None})
             touched = [p["concept_id"] for p in pages] + [r["concept_id"] for r in retired]
@@ -784,6 +801,7 @@ class Jobs:
                         "action": action,
                         "concept_id": concept_id,
                         **({"new_concept_id": pages[0]["concept_id"]} if action == "move" else {}),
+                        **({"replaced_by": replaced_by} if action == "deprecate" else {}),
                         "reason": reason,
                     },
                 }
