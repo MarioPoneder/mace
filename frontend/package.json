@@ -11,10 +11,10 @@
     "format:check": "prettier --check src e2e *.ts *.json index.html"
   },
   "dependencies": {
-    "@noble/hashes": "2.5.0",
+    "@noble/hashes": "2.5.1",
     "3d-force-graph": "1.81.2",
     "force-graph": "1.52.1",
-    "lucide-react": "^1.93.0",
+    "lucide-react": "^1.94.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "react-markdown": "^10.1.0",
@@ -22,12 +22,12 @@
     "three": "0.187.0"
   },
   "devDependencies": {
-    "@playwright/test": "^1.66.0",
+    "@playwright/test": "^1.66.1",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.2.0",
     "@vitejs/plugin-react": "^6.3.1",
     "prettier": "3.10.3",
-    "typescript": "^7.0.2",
+    "typescript": "^7.1.2",
     "vite": "^8.4.4"
   }
 }
