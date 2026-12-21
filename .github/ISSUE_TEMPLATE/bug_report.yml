@@ -1,0 +1,67 @@
+name: Bug report
+description: Something in MACE doesn't work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. For a security problem, don't open an issue: use **Security → Report a vulnerability** instead (see SECURITY.md).
+        Please leave out private documents, API keys, tokens and personal data.
+  - type: input
+    id: version
+    attributes:
+      label: MACE version
+      description: Output of `mace --version`, or the version in Settings.
+      placeholder: "0.4.0"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: "macOS 15 (Apple Silicon), Ubuntu 24.04, ..."
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How MACE is installed
+      options:
+        - From a release (pipx, uv or pip)
+        - From source
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: setup
+    attributes:
+      label: Model provider and agent client, if relevant
+      placeholder: "Anthropic, Claude Code; OpenAI, Codex; LM Studio; ..."
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+      description: Include any error code and message MACE showed.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant lines from the service log. Check them for private content first.
+      render: text

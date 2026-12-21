@@ -1,6 +1,6 @@
 name: Release
 # Pushing a tag vX.Y.Z publishes a GitHub release, after the full CI passes on that commit.
-# The steps are in docs/releasing.md.
+# The steps are in docs/development/releasing.md.
 on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
@@ -32,10 +32,12 @@ jobs:
             echo "::error::Tag $GITHUB_REF_NAME does not match src/mace/__init__.py ($version)."
             exit 1
           fi
-          if ! grep -qx "VERSION=$version" README.md; then
-            echo "::error::README.md's install instructions do not name VERSION=$version."
-            exit 1
-          fi
+          for doc in README.md docs/get-started/install.md; do
+            if ! grep -qx "VERSION=$version" "$doc"; then
+              echo "::error::$doc's install instructions do not name VERSION=$version."
+              exit 1
+            fi
+          done
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
             echo "::error::Tag $GITHUB_REF_NAME points to a commit that is not on main."
             exit 1
