@@ -905,8 +905,8 @@ def create_app(
         return {"items": workspace.conflicts(OWNER, status, project_id, topic)}
 
     @app.post("/api/workspace/conflicts/{conflict_id}")
-    def resolve_conflict(conflict_id: str, data: ConflictAction):
-        return workspace.resolve_conflict(conflict_id, data.action)
+    async def resolve_conflict(conflict_id: str, data: ConflictAction):
+        return await workspace.resolve_conflict(conflict_id, data.action)
 
     @app.get("/api/workspace/proposals")
     def page_proposals(project_id: str | None = None):

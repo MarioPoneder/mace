@@ -19,8 +19,9 @@ class WorkspaceProvider:
     line "Scope: …" makes the difference scoped.
     """
 
-    def __init__(self):
+    def __init__(self, correct=True):
         self.calls = []
+        self.correct = correct
 
     async def structured(self, content, instructions, schema):
         data = json.loads(content)
@@ -71,4 +72,10 @@ class WorkspaceProvider:
                         }
                     )
             return {"conflicts": conflicts}, {"total_tokens": 20}
+        if schema.__name__ == "ClaimCorrection":
+            # Replaces the outdated claim with the correct one, when the page states it as quoted.
+            old = data["outdated_claim"]
+            if self.correct and old in data["page"]["text"]:
+                return {"old_text": old, "new_text": data["correct_claim"]["text"]}, {"total_tokens": 5}
+            return {"old_text": "not in the page", "new_text": "x"}, {"total_tokens": 5}
         raise AssertionError("Unexpected schema " + schema.__name__)

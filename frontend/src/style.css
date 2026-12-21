@@ -2755,6 +2755,13 @@ button.tag:hover {
 .popover-item:hover {
   background: var(--inset);
 }
+/* An item that only informs: no hover, so it does not look clickable. */
+.popover-item.is-static:hover {
+  background: none;
+}
+.popover-item.is-static {
+  cursor: default;
+}
 .popover-item.failed {
   flex-direction: row;
   align-items: center;
@@ -4637,12 +4644,92 @@ tr.diff-del td {
 }
 .cross-diff {
   margin: 0;
-  padding: 10px 12px;
+  padding: 8px 12px;
   border-radius: 8px;
   background: var(--inset);
-  font: 12px/1.5 var(--mono);
-  white-space: pre-wrap;
+  font-size: 13px;
+  line-height: 1.5;
   overflow-wrap: anywhere;
+  display: grid;
+  gap: 4px;
+}
+.cross-diff p {
+  margin: 0;
+  display: grid;
+  grid-template-columns: 14px 1fr;
+  gap: 6px;
+}
+.cross-diff span {
+  color: var(--muted);
+  font-family: var(--mono);
+}
+.cross-diff del {
+  color: var(--danger);
+}
+.cross-diff ins {
+  text-decoration: none;
+  color: var(--ok-text);
+}
+.conflict-summary {
+  margin: 0;
+  font-size: 14px;
+}
+.conflict-question {
+  margin: 0;
+  font-weight: 600;
+  font-size: 13px;
+}
+.conflict-card .conflict-side {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px;
+  gap: 8px;
+}
+.conflict-card .conflict-side.is-suggested {
+  border-color: var(--line-strong);
+  background: var(--inset);
+}
+.conflict-card .conflict-side.is-suggested blockquote {
+  background: var(--surface);
+}
+.conflict-pick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+.conflict-tag {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.conflict-other {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 18px;
+}
+.conflict-other .conflict-link {
+  border: 0;
+  background: none;
+  min-height: 32px;
+  padding: 4px 0;
+  color: var(--muted);
+  font-size: 13px;
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 3px;
+}
+.conflict-other .conflict-link:hover {
+  color: var(--text);
+}
+@media (max-width: 720px) {
+  .cross-sides {
+    grid-template-columns: 1fr;
+  }
 }
 .other-projects {
   margin-top: 22px;
@@ -4939,4 +5026,15 @@ tr.diff-del td {
   .wc-action {
     width: 100%;
   }
+}
+.cross-card > p.small > .link-button {
+  border: 0;
+  background: none;
+  min-height: 0;
+  padding: 0;
+  font-weight: 600;
+  color: var(--text);
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 3px;
 }

@@ -39,6 +39,9 @@ export type PageProposal = {
   message: string;
   before: string;
   after: string;
+  title?: string;
+  reason?: string;
+  correction?: "rewritten" | "note";
 };
 type Run = {
   id: string;
@@ -486,7 +489,7 @@ export function ConnectionReviews({
                 ? "Marked as a scoped difference."
                 : action === "dismiss"
                   ? "Conflict closed."
-                  : "Resolution proposed: review the page change below.",
+                  : "Correction proposed: review the page change below.",
             )
           }
         />
@@ -506,10 +509,11 @@ export function ConnectionReviews({
               className="link-button"
               onClick={() => onOpenCross(p.project_id, p.concept_id)}
             >
-              {p.concept_id}
+              {p.title || p.concept_id}
             </button>
+            {p.reason && <span className="muted"> · {p.reason}</span>}
           </p>
-          <pre className="cross-diff">{addedLines(p.before, p.after)}</pre>
+          <PageChangePreview before={p.before} after={p.after} />
           <footer>
             <span />
             <div className="actions">
@@ -548,14 +552,49 @@ export function ConnectionReviews({
   );
 }
 
-// The lines a page change adds, for a compact preview.
-function addedLines(before: string, after: string) {
-  const old = new Set(before.split("\n"));
-  return after
-    .split("\n")
-    .filter((l) => !old.has(l) && l.trim())
-    .map((l) => "+ " + l)
-    .join("\n");
+// What a page change removes and adds, as readable text rather than Markdown.
+function changedLines(before: string, after: string) {
+  const was = new Set(before.split("\n"));
+  const now = new Set(after.split("\n"));
+  const pick = (lines: string[], other: Set<string>) =>
+    lines.filter((l) => !other.has(l) && l.trim()).map(readable);
+  return {
+    removed: pick(before.split("\n"), now),
+    added: pick(after.split("\n"), was),
+  };
+}
+
+function readable(line: string) {
+  return line
+    .replace(/^>\s?/, "")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1");
+}
+
+function PageChangePreview({
+  before,
+  after,
+}: {
+  before: string;
+  after: string;
+}) {
+  const { removed, added } = changedLines(before, after);
+  return (
+    <div className="cross-diff">
+      {removed.map((l, i) => (
+        <p key={"r" + i} className="is-removed">
+          <span aria-hidden="true">−</span>
+          <del>{l}</del>
+        </p>
+      ))}
+      {added.map((l, i) => (
+        <p key={"a" + i} className="is-added">
+          <span aria-hidden="true">+</span>
+          <ins>{l}</ins>
+        </p>
+      ))}
+    </div>
+  );
 }
 
 export const SUGGESTION: Record<string, string> = {
@@ -576,15 +615,21 @@ function ConflictCard({
   onOpenCross: (projectId: string, cid: string) => void;
   onAct: (action: string) => void;
 }) {
-  const outdated =
+  // The side MACE thinks is right: the other one relies on an older source or a summary.
+  const right =
     k.suggestion === "update_a"
-      ? k.a
+      ? "b"
       : k.suggestion === "update_b"
-        ? k.b
+        ? "a"
         : null;
+  const why = /newer/i.test(k.rule)
+    ? "Newer source"
+    : /primary/i.test(k.rule)
+      ? "Primary document"
+      : "Suggested";
   return (
     <article
-      className="cross-card is-conflict"
+      className="cross-card is-conflict conflict-card"
       aria-label={`Conflict: ${k.topic}`}
     >
       <header>
@@ -593,58 +638,78 @@ function ConflictCard({
         </span>
         <strong>{k.topic}</strong>
       </header>
-      <div className="cross-sides">
-        {[k.a, k.b].map((side) => (
-          <div key={side.project_id + side.concept_id}>
-            <SideLink side={side} here={projectId} onOpenCross={onOpenCross} />
-            <blockquote>{side.claim}</blockquote>
-            <small className="muted">
-              {[
-                side.source_date ? "Source dated " + side.source_date : "",
-                side.primary ? "Primary document" : "",
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-            </small>
-          </div>
-        ))}
-      </div>
-      <p className="small">
-        <strong>Suggested: </strong>
-        {outdated
-          ? `update “${outdated.title}” (${outdated.project_name}) — ${k.rule}`
-          : SUGGESTION[k.suggestion] +
-            (k.scope_note ? ` (${k.scope_note})` : "")}
+      {k.summary && (
+        <p className="conflict-summary">
+          <strong>What differs: </strong>
+          {k.summary}
+        </p>
+      )}
+      <p className="conflict-question">
+        {k.suggestion === "scoped"
+          ? "MACE thinks both can be true" +
+            (k.scope_note ? `: ${k.scope_note}` : ".")
+          : "Which one is right?"}
       </p>
-      <footer>
-        <span />
-        <div className="actions">
-          <button disabled={busy} onClick={() => onAct("dismiss")}>
-            Keep both as they are
-          </button>
-          <button disabled={busy} onClick={() => onAct("scoped")}>
-            Mark as scoped difference
-          </button>
-          {k.suggestion !== "scoped" && (
-            <>
-              <button
-                className={k.suggestion === "update_a" ? "primary" : ""}
-                disabled={busy}
-                onClick={() => onAct("update_a")}
-              >
-                Update in {k.a.project_name}
-              </button>
-              <button
-                className={k.suggestion === "update_b" ? "primary" : ""}
-                disabled={busy}
-                onClick={() => onAct("update_b")}
-              >
-                Update in {k.b.project_name}
-              </button>
-            </>
-          )}
-        </div>
-      </footer>
+      <div className="cross-sides">
+        {(["a", "b"] as const).map((key) => {
+          const side = k[key];
+          const suggested = right === key;
+          return (
+            <div
+              key={key}
+              className={"conflict-side" + (suggested ? " is-suggested" : "")}
+            >
+              <SideLink
+                side={side}
+                here={projectId}
+                onOpenCross={onOpenCross}
+              />
+              <blockquote>{side.claim}</blockquote>
+              <small className="muted">
+                {[
+                  side.source_date ? "Source dated " + side.source_date : "",
+                  side.primary ? "Primary document" : "",
+                ]
+                  .filter(Boolean)
+                  .join(" · ") || "No source date"}
+              </small>
+              <div className="conflict-pick">
+                <button
+                  className={suggested ? "primary" : ""}
+                  disabled={busy}
+                  aria-label={`${side.title} (${side.project_name}) is right`}
+                  onClick={() => onAct(key === "a" ? "update_b" : "update_a")}
+                >
+                  <Check size={15} /> This one is right
+                </button>
+                {suggested && <span className="conflict-tag">{why}</span>}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      <p className="small muted">
+        Picking one proposes a correction to the other page. Nothing changes
+        until you accept it.
+      </p>
+      <div className="conflict-other">
+        <button
+          className={
+            k.suggestion === "scoped" ? "primary" : "link-button conflict-link"
+          }
+          disabled={busy}
+          onClick={() => onAct("scoped")}
+        >
+          Both are right: they cover different situations
+        </button>
+        <button
+          className="link-button conflict-link"
+          disabled={busy}
+          onClick={() => onAct("dismiss")}
+        >
+          Not a real conflict: dismiss
+        </button>
+      </div>
     </article>
   );
 }

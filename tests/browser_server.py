@@ -25,7 +25,7 @@ class BrowserProvider(FakeProvider):
     """
 
     async def structured(self, content, instructions, schema):
-        if schema.__name__ in ("ConnectionJudgments", "ConflictReport"):
+        if schema.__name__ in ("ConnectionJudgments", "ConflictReport", "ClaimCorrection"):
             # Same titles are one topic; pages naming different "Rate:" figures conflict.
             return await WorkspaceProvider().structured(content, instructions, schema)
         if schema.__name__ == "PageClusters":
