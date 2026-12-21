@@ -185,6 +185,25 @@ OUTPUT = {
             "warnings": arr(STR),
             "read_only": BOOL,
             "cross_links": arr(obj(["href", "state"], href=STR, state=STR)),
+            "part": obj(
+                ["outline", "total_lines", "start_line", "end_line", "truncated"],
+                outline=arr(
+                    obj(
+                        ["level", "text", "path", "start_line", "end_line"],
+                        level=INT,
+                        text=STR,
+                        path=STR,
+                        start_line=INT,
+                        end_line=INT,
+                    )
+                ),
+                total_lines=INT,
+                section=STR,
+                start_line=INT,
+                end_line=INT,
+                truncated=BOOL,
+                next_lines=STR,
+            ),
         },
     },
     "search": page_of(SEARCH_HIT, "project_id", project_id=STR, projects=arr(STR)),
@@ -372,6 +391,10 @@ PUBLISHED = {
 # connection may publish directly or the owner writes.
 OUTPUT["create_page"] = OUTPUT["update_page"] = {"type": "object", "anyOf": [PROPOSAL, PUBLISHED]}
 OUTPUT["propose_page_move"] = OUTPUT["propose_page_delete"] = PROPOSAL
+OUTPUT["patch_page"] = {
+    **OUTPUT["update_page"],
+    "properties": {"patch": obj(["lines_added", "lines_removed"], lines_added=INT, lines_removed=INT)},
+}
 OUTPUT["get_job"] = OUTPUT["suggest_merges"] = OUTPUT["cancel_job"] = {
     **JOB,
     "properties": {**JOB["properties"], "job_id": STR, "summary": PROPOSAL["properties"]["summary"]},

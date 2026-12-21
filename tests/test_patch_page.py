@@ -1,0 +1,259 @@
+"""Partial page edits (patch_page) and partial reads (read_page with section, lines, max_tokens)."""
+
+import pytest
+from test_agent_security import connect, pages, review, setup  # noqa: F401  (the fixture)
+
+from mace import patch
+from mace.auth import OWNER
+from mace.errors import MaceError
+
+PAGE = """---
+type: Concept
+title: Setup
+tags: [ops]
+sources:
+- resource: https://example.com/setup
+---
+
+# Setup
+
+Intro.
+
+## Install
+
+Run the installer.
+
+```bash
+# not a heading
+make install
+```
+
+## Usage
+
+Use it.
+
+| a | b |
+|---|---|
+| 1 | 2 |
+
+## Notes
+
+### Install
+
+Old notes on installing.
+"""
+
+
+def apply(*operations):
+    markdown, _ = patch.apply(PAGE, list(operations))
+    return markdown
+
+
+def error(*operations, markdown=PAGE):
+    with pytest.raises(MaceError) as raised:
+        patch.apply(markdown, list(operations))
+    return raised.value
+
+
+def test_the_outline_skips_headings_in_code_and_counts_lines_in_the_full_markdown():
+    headings = {" > ".join(h["path"]): (h["start_line"], h["end_line"]) for h in patch.outline(PAGE)}
+    assert list(headings) == [
+        "Setup",
+        "Setup > Install",
+        "Setup > Usage",
+        "Setup > Notes",
+        "Setup > Notes > Install",
+    ]
+    lines = PAGE.split("\n")
+    assert lines[headings["Setup > Usage"][0] - 1] == "## Usage"
+    assert headings["Setup"][1] == len(lines) - 1  # the whole page, without the final newline
+
+
+def test_each_operation_changes_only_its_place():
+    assert "Introduction." in apply({"op": "replace", "old_text": "Intro.", "text": "Introduction."})
+    appended = apply({"op": "append", "section": "Setup > Install", "text": "Then restart."})
+    assert "make install\n```\n\nThen restart.\n\n## Usage" in appended
+    before = apply({"op": "insert_before", "section": "Usage", "text": "## Configure\n\nSet a key."})
+    assert "```\n\n## Configure\n\nSet a key.\n\n## Usage" in before
+    after = apply({"op": "insert_after", "section": "Usage", "text": "See also Notes."})
+    assert "| 1 | 2 |\n\nSee also Notes.\n\n## Notes" in after
+    replaced = apply({"op": "replace_section", "section": "Usage", "text": "Use it daily."})
+    assert "## Usage\n\nUse it daily.\n\n## Notes" in replaced and "| a | b |" not in replaced
+    first = apply({"op": "prepend", "text": "> Draft."})
+    assert first.split("---\n", 2)[2].startswith("\n> Draft.\n\n# Setup")
+    last = apply({"op": "append", "text": "The end."})
+    assert last.endswith("Old notes on installing.\n\nThe end.\n")
+    # Everything outside the change stays byte for byte, front matter included.
+    assert replaced.startswith(PAGE[: PAGE.index("## Usage")])
+    assert replaced.endswith(PAGE[PAGE.index("## Notes") :])
+
+
+def test_front_matter_changes_only_the_fields_named():
+    changed = apply({"op": "set_front_matter", "front_matter": {"tags": ["ops", "setup"], "status": None}})
+    meta = patch.split(changed)[0]
+    assert "- setup" in meta and "title: Setup" in meta and "https://example.com/setup" in meta
+    assert patch.split(changed)[1] == patch.split(PAGE)[1]
+    assert error({"op": "set_front_matter", "front_matter": {"mace": {}}}).code == "VALIDATION_ERROR"
+    assert error({"op": "set_front_matter", "front_matter": {"title": ""}}).code == "VALIDATION_ERROR"
+
+
+def test_refusals_name_the_operation_and_apply_nothing():
+    missing = error({"op": "append", "text": "x"}, {"op": "replace", "old_text": "Nowhere", "text": "y"})
+    assert (missing.code, missing.details["operation"]) == ("PATCH_NO_MATCH", 1)
+    twice = error({"op": "replace", "old_text": "Install", "text": "Set up"})
+    assert twice.code == "PATCH_AMBIGUOUS" and twice.details["occurrences"] == 2
+    assert "Set up" in apply({"op": "replace", "old_text": "Install", "text": "Set up", "count": 2})
+    repeated = error({"op": "append", "section": "Install", "text": "x"})
+    assert repeated.code == "PATCH_AMBIGUOUS"
+    assert repeated.details["sections"] == ["Setup > Install", "Setup > Notes > Install"]
+    unknown = error({"op": "replace_section", "section": "Nope", "text": "x"})
+    assert unknown.code == "SECTION_NOT_FOUND" and "Setup > Usage" in unknown.details["sections"]
+    assert error({"op": "append", "text": "  "}).code == "VALIDATION_ERROR"
+    assert error({"op": "replace", "old_text": "Intro.", "text": "Intro."}).code == "VALIDATION_ERROR"
+    assert error(*[{"op": "append", "text": "x"}] * 51).code == "LIMIT_EXCEEDED"
+
+
+def test_a_part_is_a_section_a_line_range_or_what_fits_a_budget():
+    section = patch.part(PAGE, section="Notes > Install")
+    assert section["text"] == "### Install\n\nOld notes on installing."
+    assert section["section"] == "Setup > Notes > Install" and not section["truncated"]
+    lines = patch.part(PAGE, lines="9-11")
+    assert lines["text"] == "# Setup\n\nIntro." and (lines["start_line"], lines["end_line"]) == (9, 11)
+    assert patch.part(PAGE, lines="30-")["end_line"] == lines["total_lines"]
+    assert patch.part(PAGE) is None
+    with pytest.raises(MaceError):
+        patch.part(PAGE, lines="999-1000")
+    with pytest.raises(MaceError):
+        patch.part(PAGE, section="Usage", lines="1-2")
+
+
+def test_a_budget_never_cuts_a_code_fence_or_a_table_in_two():
+    all_lines = PAGE.split("\n")
+    fence = all_lines.index("```bash")
+    for budget in range(100, len(PAGE.encode()) + 50, 7):
+        cut = patch.part(PAGE, max_tokens=budget)
+        shown = cut["text"].split("\n")
+        assert cut["text"].count("```") % 2 == 0, budget
+        if cut["truncated"]:
+            assert not shown[-1].startswith("|") or shown[-1] == "| 1 | 2 |", budget
+            assert cut["next_lines"] == f"{cut['end_line'] + 1}-{cut['total_lines']}"
+            assert len(cut["text"].encode()) <= budget or cut["end_line"] <= fence + 1
+        else:
+            assert cut["end_line"] == cut["total_lines"]
+
+
+def test_an_agent_reads_one_section_then_patches_it_as_a_proposal(setup):  # noqa: F811
+    client, service, project = setup
+    _, agent = connect(client, "Editor", capabilities=["pages"])
+    first = service.call("create_page", OWNER, project_id=project, concept_id="concepts/setup", markdown=PAGE)
+    part_before = service.call("read_page", agent, project_id=project, concept_id="concepts/setup")
+    part = service.call(
+        "read_page", agent, project_id=project, concept_id="concepts/setup", section="Usage", max_tokens=1000
+    )
+    assert part["markdown"].startswith("## Usage") and "Intro." not in part["markdown"]
+    assert part["revision"] == first["revision"] and part["part"]["section"] == "Setup > Usage"
+    job = service.call(
+        "patch_page",
+        agent,
+        project_id=project,
+        concept_id="concepts/setup",
+        expected_revision=part["revision"],
+        operations=[{"op": "replace", "old_text": "Use it.", "text": "Use it every day."}],
+    )
+    assert job["state"] == "needs_review" and job["patch"] == {"lines_added": 1, "lines_removed": 1}
+    # Nothing changes until the owner accepts, and the review holds the whole patched page.
+    assert (
+        "every day"
+        not in service.call("read_page", OWNER, project_id=project, concept_id="concepts/setup")["body"]
+    )
+    shown = review(client, project, job["id"])
+    assert "Use it every day." in str(shown) and "Run the installer." in str(shown)
+    response = client.post(f"/api/projects/{project}/jobs/{job['id']}/review", json={"accept": True})
+    assert response.status_code == 200, response.text
+    after = service.call("read_page", OWNER, project_id=project, concept_id="concepts/setup")
+    # Only the patched line differs from the page as it was stored.
+    assert after["body"] == part_before["body"].replace("Use it.", "Use it every day.")
+
+
+def test_a_stale_revision_or_a_page_in_review_is_refused(setup):  # noqa: F811
+    client, service, project = setup
+    _, agent = connect(client, capabilities=["pages"])
+    first = service.call("create_page", OWNER, project_id=project, concept_id="concepts/setup", markdown=PAGE)
+    service.call(
+        "patch_page",
+        OWNER,
+        project_id=project,
+        concept_id="concepts/setup",
+        expected_revision=first["revision"],
+        operations=[{"op": "append", "text": "Owner note."}],
+    )
+    with pytest.raises(MaceError) as stale:
+        service.call(
+            "patch_page",
+            agent,
+            project_id=project,
+            concept_id="concepts/setup",
+            expected_revision=first["revision"],
+            operations=[{"op": "append", "text": "Agent note."}],
+        )
+    assert stale.value.code == "REVISION_CONFLICT"
+    current = service.call("read_page", agent, project_id=project, concept_id="concepts/setup")
+    assert current["markdown"].endswith("Owner note.\n")
+    patch_args = {
+        "project_id": project,
+        "concept_id": "concepts/setup",
+        "expected_revision": current["revision"],
+        "operations": [{"op": "append", "text": "Agent note."}],
+    }
+    service.call("patch_page", agent, **patch_args)
+    with pytest.raises(MaceError) as waiting:
+        service.call(
+            "patch_page", agent, **{**patch_args, "operations": [{"op": "prepend", "text": "Again."}]}
+        )
+    assert waiting.value.code == "PAGE_IN_REVIEW"
+
+
+def test_direct_publishing_applies_a_patch_but_never_to_a_protected_page(setup):  # noqa: F811
+    client, service, project = setup
+    _, agent = connect(client, capabilities=["pages"], direct_publish=True)
+    free = service.call("create_page", agent, project_id=project, concept_id="concepts/free", markdown=PAGE)
+    published = service.call(
+        "patch_page",
+        agent,
+        project_id=project,
+        concept_id="concepts/free",
+        expected_revision=free["revision"],
+        operations=[{"op": "append", "section": "Setup > Install", "text": "Then restart."}],
+    )
+    assert published["state"] == "published" and "Then restart." in published["markdown"]
+    owned = service.call("create_page", OWNER, project_id=project, concept_id="concepts/owned", markdown=PAGE)
+    assert owned["protected"] is True
+    proposal = service.call(
+        "patch_page",
+        agent,
+        project_id=project,
+        concept_id="concepts/owned",
+        expected_revision=owned["revision"],
+        operations=[{"op": "append", "text": "x"}],
+    )
+    assert proposal["state"] == "needs_review"
+    assert "concepts/free" in pages(service, project)
+
+
+def test_patched_sources_must_be_real_and_a_read_only_connection_cannot_patch(setup):  # noqa: F811
+    client, service, project = setup
+    _, agent = connect(client, capabilities=["pages"])
+    _, reader = connect(client, "Reader")
+    first = service.call("create_page", OWNER, project_id=project, concept_id="concepts/setup", markdown=PAGE)
+    invented = [{"op": "set_front_matter", "front_matter": {"sources": [{"id": "made-up"}]}}]
+    for principal, code in ((agent, "VALIDATION_ERROR"), (reader, "FORBIDDEN")):
+        with pytest.raises(MaceError) as refused:
+            service.call(
+                "patch_page",
+                principal,
+                project_id=project,
+                concept_id="concepts/setup",
+                expected_revision=first["revision"],
+                operations=invented,
+            )
+        assert refused.value.code == code

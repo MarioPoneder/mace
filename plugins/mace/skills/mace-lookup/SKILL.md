@@ -14,7 +14,7 @@ MACE keeps the owner's knowledge as cited Markdown pages, one wiki per project. 
    - `get_context` with the question returns cited passages within a token budget: the best first call for a question.
    - `search` returns ranked hits with excerpts: use it to find a page, or with `tags`/`type` to narrow.
    - Projects connected with others can be read together: pass `projects: "all"` to `search` or `get_context`. Known conflicts between the returned pages are listed; mention them.
-3. **Read what you rely on.** `read_page` gives the exact Markdown, its sources, links and backlinks, and `support`: the blocks with no citation. Follow links when the answer needs them.
+3. **Read what you rely on.** `read_page` gives the exact Markdown, its sources, links and backlinks, and `support`: the blocks with no citation. On a long page read only the section you need (`section`, or `outline_only` first to see the headings). Follow links when the answer needs them.
 4. **Answer with citations.** Name each page you used (project and page ID, e.g. `concepts/deployment`). Say plainly what MACE does not cover, and keep what you add from general knowledge apart from what the pages say.
 
 ## How to weigh what you read

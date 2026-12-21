@@ -9,12 +9,17 @@ Agents propose; the owner decides. Every page change you make waits in the owner
 
 ## Update a page
 
-1. `read_page` to get the exact Markdown and its `revision`.
+For a small change (a sentence, a paragraph, a section, a tag), send only the change with `patch_page`. Rewrite the whole page with `update_page` only when most of it changes.
+
+1. `read_page` to get the Markdown and its `revision`. On a long page, read only what you need: `section` (heading text, or a path such as `Setup > Install`), `lines` (`40-80`), or `max_tokens`; `outline_only: true` gives just the headings with their lines. The `revision` is the whole page's, so it works for a patch either way.
 2. Edit the Markdown. Keep the front matter (`type`, `title`, `tags`, `sources`, the `mace:` block) and every existing citation unless the change is about them.
    - Each claim you add needs a citation: a footnote `[^id]` whose `id` is listed under `sources`. A source is a stored source of the project (`list_sources`, `read_source`) or an http(s) URL. If the evidence is not in MACE yet, add it first with `ingest_text` (the `mace-remember` skill) and cite that source.
    - Reuse existing tags (`list_tags`): lowercase words with underscores, no `#`.
    - Link related pages with relative links, e.g. `[rollback](/concepts/rollback.md)`.
-3. `update_page` with the new Markdown and `expected_revision` set to that revision.
+3. Send it with `expected_revision` set to that revision:
+   - `patch_page` with `operations`, applied in order, all or none: `replace` (`old_text` → `text`; `count` when it occurs more than once), `insert_before` / `insert_after` a `section`, `append` / `prepend` (to a `section`, or the page), `replace_section` (keeps the heading), `set_front_matter` (`title`, `description`, `tags`, `status`, `type`, `sources`; `null` removes).
+     - `PATCH_NO_MATCH`: `old_text` is not in the page; read it again. `PATCH_AMBIGUOUS`: give more surrounding text, set `count`, or name the section by its path. `SECTION_NOT_FOUND` lists the page's sections.
+   - `update_page` with the whole new Markdown.
    - `REVISION_CONFLICT`: the page changed meanwhile. Read it again and redo the edit on the new text.
    - `PAGE_IN_REVIEW`: a change to this page already waits for the owner. Tell the user; do not queue another.
 4. Poll `get_job` for the returned job: `needs_review` means it waits for the owner, `completed` means it was published.
