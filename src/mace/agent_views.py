@@ -117,7 +117,18 @@ def ingest_texts(service, principal, project_id, items):
     return {"project_id": project_id, "items": results}
 
 
+def recent_changes(service, principal, project_id, since=None, limit=50):
+    """Page changes since an earlier call, oldest first, and the proposals waiting for review."""
+    result = service.store.recent_changes(project_id, since, limit)
+    waiting = list_reviews(service, principal, project_id)["items"]
+    result["waiting"] = [
+        {k: item.get(k) for k in ("id", "title", "pages", "proposed_by", "created_at")} for item in waiting
+    ]
+    return result
+
+
 VIEWS = {
+    "recent_changes": recent_changes,
     "list_jobs": list_jobs,
     "list_topics": list_topics,
     "list_reviews": list_reviews,

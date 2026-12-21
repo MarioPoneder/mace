@@ -483,6 +483,21 @@ def build_mcp(service, oauth=None):
         pages, who proposed them and whether they are outdated. Use it to see whether your
         change is still pending; only the owner accepts or discards, in the browser. Needs mace:read."""
 
+    @read("Recent changes")
+    def recent_changes(
+        project_id: ProjectId,
+        since: Annotated[
+            str | None,
+            Field(description="next from your previous call, or an ISO time; omit for the latest changes."),
+        ] = None,
+        limit: Annotated[int, Field(ge=1, le=200)] = 50,
+    ):
+        """What changed in a project's pages since you last looked: each page created, changed
+        or deleted, oldest first, with when, who (the owner, MACE, or an agent connection and its
+        label) and the change message, plus the proposals still waiting for the owner's review.
+        Keep next and pass it as since next time; more means call again now with since=next.
+        Sources and generated indexes are left out. Needs mace:read."""
+
     # Writes
 
     @tool("Ingest URL", open_world=True, prepare=keyed)

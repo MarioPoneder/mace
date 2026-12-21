@@ -34,6 +34,7 @@ READ_TOOLS = {
     "get_job",
     "list_jobs",
     "list_reviews",
+    "recent_changes",
 }
 WRITE_TOOLS = {
     "ingest_url",
@@ -171,6 +172,7 @@ async def test_every_read_tool_matches_its_output_schema(client, world):
         ("get_job", {"project_id": north, "job_id": world["job"]["id"]}),
         ("list_jobs", {"project_id": north}),
         ("list_reviews", {"project_id": north}),
+        ("recent_changes", {"project_id": north}),
     ]
     assert {name for name, _ in calls} == READ_TOOLS
     results = {}

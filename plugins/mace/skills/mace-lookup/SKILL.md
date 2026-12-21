@@ -9,6 +9,8 @@ MACE keeps the owner's knowledge as cited Markdown pages, one wiki per project. 
 
 ## Steps
 
+When you come back to a project you used before, `recent_changes` with the `next` you kept shows what changed since: pages created, changed or deleted, and by whom.
+
 1. **Pick the project.** The MCP server's instructions name the projects you can read; `list_projects` describes them. If the question could belong to several, search each likely one, or ask.
 2. **Find the pages.**
    - `get_context` with the question returns cited passages within a token budget: the best first call for a question.
