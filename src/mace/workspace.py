@@ -200,13 +200,15 @@ class Workspace:
         if not 0 <= offset <= MAX_CROSS_OFFSET:
             raise MaceError("VALIDATION_ERROR", f"cursor must be 0–{MAX_CROSS_OFFSET}; narrow the query.")
         wanted = offset + limit + 1
-        items = []
+        items, out_of_date = [], []
         for other in ids:
             name = _label(self.store, other)
             found, page = [], None
             while len(found) < wanted:
                 part = self.store.search(other, query, min(200, wanted - len(found)), cursor=page, **filters)
                 found += part["items"]
+                if page is None and not offset:
+                    out_of_date += [{**o, "project_id": other} for o in part.get("out_of_date", [])]
                 page = part["next_cursor"]
                 if page is None:
                     break
@@ -216,12 +218,15 @@ class Workspace:
         lowered = query.strip().lower()
         items.sort(key=lambda i: (i["title"].lower() != lowered, i.get("rank", 0)))
         more = len(items) > offset + limit
-        return {
+        result = {
             "project_id": project_id,
             "projects": ids,
             "items": items[offset : offset + limit],
             "next_cursor": str(offset + limit) if more else None,
         }
+        if out_of_date:
+            result["out_of_date"] = out_of_date
+        return result
 
     def context(
         self,
@@ -266,6 +271,8 @@ class Workspace:
             result["truncated"] = result["truncated"] or part["truncated"]
             for passage in part["passages"]:
                 result["passages"].append({**passage, "project_id": other, "project_name": name})
+            for old in part.get("out_of_date", []):
+                result.setdefault("out_of_date", []).append({**old, "project_id": other})
         result["conflicts"] = self.conflicts_for(
             principal, [(p["project_id"], p["concept_id"]) for p in result["passages"]]
         )
