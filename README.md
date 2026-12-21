@@ -7,19 +7,25 @@
 
 # MACE — Multi-Agent Context Engine
 
-MACE is a local, single-user MVP for sharing context between AI agents such as Claude Code, Pi, and Codex. It gives those agents a common knowledge workspace, so you can carry context between tools without repeatedly copying it into each one. It also organizes that knowledge logically by project in a cited Markdown wiki that humans can browse, search, and edit.
+MACE is a local knowledge base that your AI agents share. You and your agents add documents, web pages and notes; MACE turns them into a cited Markdown wiki, organised by project, that people can browse and agents such as Claude Code, Claude Desktop and Codex read through MCP.
 
-MACE turns captured documents and public URLs into wiki pages, serves a browser workspace, and exposes the same project-scoped application services through MCP.
+[![CI](https://github.com/mhl42/mace/actions/workflows/ci.yml/badge.svg)](https://github.com/mhl42/mace/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/mhl42/mace)](https://github.com/mhl42/mace/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-Each project has its own portable wiki: `concepts/` holds reusable pages organized by topic and connected with Markdown links, `references/` holds extracted source material, and `assets/` preserves the original captures. Synthesis places new pages in topic folders under `concepts/` and can merge pages that cover the same topic (always after review; **Suggest merges** cleans up existing overlap), and MACE generates the navigation from those folders: the root `index.md` lists the topics, each topic folder gets its own `index.md` listing its pages, and `log.md` records changes. Pages carry types, tags, and source citations so people and agents can find related knowledge and trace it back to the evidence. Tags are normalized on every write (lowercase, hyphenated, no duplicates), and the owner can merge near-duplicate tags that MACE suggests.
+<p align="center"><img src="docs/images/workspace.png" alt="A MACE project: a cited page on the release process, with its topic folders, evidence status and sources" width="900"></p>
 
-This follows [Andrej Karpathy's LLM Wiki idea](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f): retain sources and use an LLM to build and maintain interconnected knowledge over time. MACE stores its wikis using [Open Knowledge Format (OKF) v0.2](https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/0b87c52c6ef999286c745e19998fdfcd03d5dbee/SPEC.md), an open specification that [standardizes the LLM wiki pattern](https://cloud.google.com/blog/products/data-analytics/how-the-open-knowledge-format-can-improve-data-sharing) through shared Markdown and metadata conventions, making knowledge portable across tools and agents.
+## Features
 
-The implementation includes projects, protected owner edits, full-text search, bounded context packs, durable ingestion and review, a choice of synthesis provider (OpenAI, Anthropic's Claude, or a local OpenAI-compatible server such as LM Studio or Ollama), revocable client tokens, portable import/export, and named encrypted document vaults with reviewed field extraction and browser approval for agent access and imports. Agent connections can be limited to selected projects. A **Graph** view draws each project's pages and the links between them in 2D or 3D, coloured by topic folder, with search, filters, a focused neighbourhood view and an accessible list; agents read the same graph with `get_graph`. Projects you **connect with each other** (off by default) can link pages across projects with `mace://` links; **Find connections** proposes connections between their pages for review, builds a topic index from the ones you accept, and records claims that contradict each other between projects with a suggested resolution (newer dated source, then primary document, else you decide) that you resolve in Reviews. Agents search and get context across connected projects in their scope with `projects`, and read `list_connections`, `get_topic` and `list_conflicts`; scheduled upkeep can run Find connections too. Each concept page keeps a bounded local history that records who made each change, and the owner can restore an earlier version. Source captures remain available as citation evidence. Agent context includes relevant current concepts by default, with source text available on request. Runtime knowledge, vault files, and credentials live outside this repository.
+- **One knowledge base for every agent.** Agents search, read and add knowledge over MCP, so context carries from one tool to the next instead of being pasted into each.
+- **Sources in, cited pages out.** Drop in PDFs, Office files, XBRL, web pages or text. A model of your choice (OpenAI, Claude, or a local server such as LM Studio or Ollama) writes pages in which every claim cites its source.
+- **You stay in control.** Agent changes and risky updates wait in **Reviews**; pages you edit are protected; every page keeps its history.
+- **Plain, portable files.** Each project is a folder of Markdown in the [Open Knowledge Format](https://github.com/GoogleCloudPlatform/open-knowledge-format), with search, a graph view and import and export.
+- **Local and private by design.** Runs on your computer, gives each agent connection its own permissions and projects, converts files in a sandbox, and keeps confidential documents in encrypted vaults.
 
-## Install
+## Quick start
 
-Linux or macOS with Python 3.11+. OCR of scanned PDFs and images needs Tesseract with English language data; Linux converters need `libseccomp2`. Node.js is not needed: each release contains the built browser UI.
+Linux or macOS with Python 3.11 or later. Tesseract is needed for OCR of scans and images.
 
 ```bash
 # macOS:          brew install python@3.14 tesseract   (then use python3.14 below)
@@ -32,188 +38,34 @@ python3 -m venv ~/.local/share/mace-app
 ~/.local/share/mace-app/bin/mace serve
 ```
 
-The first `pip install` takes the exact dependency versions that the release was tested with, checked against their hashes. Releases are listed on the [releases page](https://github.com/mhl42/mace/releases). To check a downloaded file, compare it with the release's `SHA256SUMS`, or run `gh attestation verify <file> --repo mhl42/mace`.
+1. Open <http://127.0.0.1:7820> and enter the pairing code that `mace serve` prints.
+2. In **Settings & agents**, choose a model provider for synthesis. Reading, search and editing work without one.
+3. Create a project and add a document under **Add knowledge**.
+4. Connect an agent. In Claude Code:
 
-**Update:** run the two `pip install` lines again with the new `VERSION`, then restart MACE (or its [background service](#persistent-background-service)). Connected agents pick up changes to MACE's tools and instructions when they reconnect: start a new session, or reconnect MACE in the client (`/mcp` in Claude Code). **Start at login:** see [persistent background service](#persistent-background-service). Intel Macs: Homebrew builds Python and Tesseract from source there; see the [macOS guide](docs/macos-setup.md).
+   ```text
+   /plugin marketplace add mhl42/mace
+   /plugin install mace@mace
+   ```
 
-## Build from source
+   Other clients connect to `http://127.0.0.1:7820/mcp`; see [Connect agents](docs/guides/connect-agents.md).
 
-For development, or to run unreleased changes. Linux or macOS, Python 3.11+, and Node.js 22+ are required. CI tests Python 3.11 and 3.14; see [testing, pull requests, and releases](docs/releasing.md). OCR requires Tesseract with English language data. Linux converters require `libseccomp2`; macOS uses the built-in `/usr/bin/sandbox-exec`. See the [macOS setup guide](docs/macos-setup.md) for Apple Silicon and Intel installation, background startup, and troubleshooting.
+To start MACE at login, run `~/.local/share/mace-app/bin/mace install-service --start`. The [install guide](docs/get-started/install.md) covers the details, building from source and upgrades.
 
-### macOS prerequisites
+## Documentation
 
-Install [Homebrew](https://brew.sh/) first, then run:
+| | |
+|---|---|
+| **Get started** | [Install](docs/get-started/install.md) · [Your first project](docs/get-started/first-project.md) |
+| **Guides** | [Connect agents](docs/guides/connect-agents.md) · [Remote access](docs/guides/remote-access.md) · [Add knowledge](docs/guides/add-knowledge.md) · [Reviews](docs/guides/reviews.md) · [Vaults](docs/guides/vaults.md) · [Backups and upgrades](docs/guides/backups-and-upgrades.md) · [Troubleshooting](docs/guides/troubleshooting.md) |
+| **Reference** | [MCP tools](docs/reference/mcp-tools.md) · [Configuration](docs/reference/configuration.md) · [Limits](docs/reference/limits.md) · [Errors](docs/reference/errors.md) |
+| **Concepts** | [How MACE works](docs/concepts/how-it-works.md) · [Pages](docs/concepts/pages.md) · [Security](docs/concepts/security.md) · [Architecture](docs/concepts/architecture.md) |
 
-```bash
-brew install python@3.14 node@22 tesseract
-export PATH="$(brew --prefix node@22)/bin:$PATH"
-python3.14 -m venv .venv
-```
+All pages are listed in the [documentation index](docs/README.md). The design decisions are in the [specification](spec.md).
 
-### Ubuntu/Debian prerequisites
+## Contributing
 
-```bash
-# Ubuntu/Debian system prerequisites
-sudo apt-get install python3-venv tesseract-ocr tesseract-ocr-eng libseccomp2
-python3 -m venv .venv
-```
-
-### Install and start (both platforms)
-
-Run from the repository directory after creating the virtual environment above:
-
-```bash
-.venv/bin/pip install --require-hashes -r requirements.lock
-.venv/bin/pip install --no-deps --no-build-isolation -e .
-
-cd frontend
-npm ci
-npm run build
-cd ..
-
-.venv/bin/mace serve
-```
-
-After updating MACE, rebuild the frontend and restart the foreground process or
-configured user service so both the browser assets and MCP server use the new
-code. See the background-service instructions below and the [macOS restart guide](docs/macos-setup.md#background-service-optional).
-
-Open [the local workspace](http://127.0.0.1:7820) and enter the pairing code that the service prints at startup. Reading, searching, writing, and exporting work without a model provider. To synthesize sources, open **Settings & agents**, choose a provider (OpenAI, Anthropic, or a local server), enter its key or server URL, and choose a synthesis model. Save settings, then test the saved connection to confirm model access. With a hosted provider, the connection test makes a small billable API request.
-
-Default data directory: `~/Library/Application Support/MACE` on macOS and `~/.local/share/mace` on Linux. Setting `$XDG_DATA_HOME` selects `$XDG_DATA_HOME/mace` on either platform. Override it with `--data-dir /absolute/path`. MACE refuses a public bind address and refuses runtime data inside a Git repository. One process may own a data directory.
-
-```bash
-.venv/bin/mace serve --host 127.0.0.1 --port 7820 --data-dir /path/to/mace-data
-```
-
-For a new pairing code, run this on the same computer and with the same data directory:
-
-```bash
-.venv/bin/mace pair --data-dir /path/to/mace-data
-```
-
-Pairing codes expire after ten minutes and work once. The code travels through an owner-only Unix socket in the data directory, so only your operating-system account can read it. Loopback access alone gives no owner session: a local process or an agent that can send HTTP requests to the port cannot manage settings, create tokens, or approve its own access. Type the code yourself and do not give it to an agent. The browser stays paired across MACE restarts, and its one-year session is renewed when the workspace opens. **Disconnect this browser** in Settings forgets it. Host, Origin, Fetch Metadata, and CSRF checks reject foreign browser requests. Agent connections also require OAuth approval or a client token, and every vault disclosure requires unlocking and explicit consent.
-
-## Persistent background service
-
-Stop any foreground MACE process with Ctrl-C. Then run, as your normal user (without `sudo`), the `mace` of the environment where MACE is installed:
-
-```bash
-~/.local/share/mace-app/bin/mace install-service --start   # release install
-.venv/bin/mace install-service --start                     # source checkout
-```
-
-Pass `--data-dir` and `--public-origin` here as you would to `mace serve`. After an update, restart the service so it runs the new version.
-
-On macOS, the installer writes `~/Library/LaunchAgents/local.mace.plist` and starts MACE at login. Check it with `launchctl print "gui/$(id -u)/local.mace"`. The service stops at logout; see the [macOS guide](docs/macos-setup.md#background-service-optional) for logs, restart, and uninstall commands.
-
-On Linux, the installer writes a user systemd unit with restart-on-failure, owner-only file creation, and a writable data directory. With `--start` it also enables the unit, so it starts at login, and starts it now. Without `--start` it only writes the unit: run `systemctl --user enable --now mace` yourself to start it now and at every login. The service does not require an open terminal. User services normally stop after logout; enable user lingering through your system administrator if the service must survive logout or start before login. For a custom data location, pass the same `--data-dir` to the service installer and foreground server. Check status with `systemctl --user status mace`; stop with `systemctl --user stop mace`.
-
-## Connect agents
-
-For Claude Code, the MACE plugin connects MACE and adds skills that tell Claude when to look things up, how to add knowledge and how to propose page edits:
-
-```text
-/plugin install mace --marketplace mhl42/mace
-```
-
-Codex users can install the same skills from the plugin marketplace `mhl42/mace`; see [plugins/mace](plugins/mace/README.md).
-
-See the [client connection guide](docs/agent-connections.md) for Claude Code/Desktop, Codex, Pi, OpenCode, and other MCP clients, with configuration examples and troubleshooting. It is also available under **Settings & agents → Connection setup** in the app.
-
-MACE supports both OAuth and manual bearer tokens. For **OAuth**, add the endpoint from **Settings & agents** (normally `http://127.0.0.1:7820/mcp`) using Streamable HTTP without a fixed bearer token. Save the server, then use the agent's Authenticate/Sign in action or login command to open MACE’s browser approval page. An unpaired browser asks for the pairing code first; pairing does not approve the connection. Review and approve what the agent can do: read, and optionally add sources, propose page changes (which wait in Reviews), or request vault access. Manual tokens expire after 90 days by default; Settings shows each connection's last use and activity. An OAuth dropdown is not required in the local HTTP dialog. No external login account or copied token is required. Revoke approved connections in Settings.
-
-For a **manual bearer token**, create a client token in Settings. Paste the raw token into a dedicated Bearer token field, or configure this HTTP header. No OAuth sign-in is required for this method:
-
-```text
-Authorization: Bearer YOUR_CLIENT_TOKEN
-```
-
-Read-only is the default. Write-enabled clients can add sources and propose page changes, which wait in **Reviews** unless you let that connection publish directly (never for protected pages); neither permission grants administration or API-key access. OAuth access tokens expire after fifteen minutes and refresh tokens rotate. OAuth adds local browser approval; hosted chats still require a separately configured reachable endpoint. Manual tokens are displayed once. Access/refresh tokens and authorization codes are stored as hashes, and connections are checked on every MCP request. Synthesis provider keys are separate.
-
-The pinned official Python SDK is **mcp 2.3.0**. Tests cover **2026-07-28** discovery/calls and **2025-11-25** initialization/tools/resources. Each project-scoped call requires `project_id`; there is no global current project. See [the protocol and storage notes](docs/architecture.md).
-
-## Documents and retrieval
-
-See [adding sources and knowledge](docs/ingestion.md) for browser and MCP intake, supported source types, direct agent-written pages, import bundles, limits, and which workflow uses MACE’s synthesis provider. The same guide is available on the **Add knowledge** screen.
-
-The tested converters cover TXT, Markdown, HTML, text PDF, scanned PDF, DOCX, PPTX including notes, XLSX, CSV, JSON, XML of any vocabulary (XBRL filings as tables of values), EPUB in spine order, and PNG/JPEG/TIFF OCR. Extraction runs in a separate process with kernel-enforced network denial, file confinement, and CPU, time, and output limits. The converter can write only to its temporary work directory and cannot read your home directory, mounted volumes, or the MACE data directory. macOS enforces this with `sandbox-exec`. Linux uses seccomp and Landlock; a kernel without Landlock (before 5.13) still extracts, but adds a warning to the job because the file confinement is absent. Linux additionally enforces a 1.5-GiB address-space limit; macOS has no equivalent hard memory cap in this implementation. ZIP-based formats and import bundles are inflated in bounded steps, and a member that is larger than its declared size is rejected. Office formulas and macros are never executed. See [validation and limitations](docs/validation.md) for the fixture coverage and release checks.
-
-Every page shows how much of it cites evidence (supported, partial, or unsupported), and synthesis keeps the facts of pages without sources by citing a snapshot of the page, which never counts as evidence. **Find evidence** looks for each uncited paragraph in the project's own sources and proposes only footnote citations, never new wording, listing what nothing backs or a source contradicts. **Reorganise** restructures one topic folder at a time from its pages and their sources, always for review. **Scheduled upkeep** in Settings (off by default) can reorganise all or selected projects daily, weekly or monthly; it skips projects that have not changed or still have proposals in review. Sources publish with their concepts after validation. Conflicts and protected pages require review. A source that changes a page with evidence from other sources also requires review, whatever the model reports, so one document cannot silently rewrite knowledge that came from another. Rejected or cancelled work leaves the wiki unchanged. Source-library replacement uploads retain the source ID and previous captures. Public URL refreshes retain older versions; identical completed content is reused. Only the owner's own writing protects a page: a manual edit in the browser, or a proposal the owner changed before accepting it in review. Accepting a proposal as written, and pages written by agents through `create_page` or `update_page`, leave the page under automatic management; an agent write also never lifts the owner's protection. The page toolbar can explicitly permit automatic edits again.
-
-Context uses **byte-v1**, an offline deterministic tokenizer with one token per UTF-8 byte. The complete compact JSON result, including provenance and token-count fields, is measured. Budgets are intentionally conservative and do not represent an LLM's tokenizer. Context defaults to 8,000 tokens, caps at 32,000, and reports truncation. Normalized source and configured input budgets also use byte-v1; output usage uses provider tokens.
-
-Limits for knowledge ingestion can be overridden before startup with `MACE_MAX_INPUT_MIB`, `MACE_BATCH_ITEMS`, `MACE_PDF_PAGES`, `MACE_FETCH_SECONDS`, `MACE_REDIRECTS`, `MACE_EXTRACT_SECONDS`, and `MACE_SOURCE_TOKENS`. Defaults are 50, 20, 200, 60, 5, 300, and 1000000 respectively. Agents may hold at most `MACE_AGENT_ACTIVE_JOBS` queued or running jobs (default 20) and add at most `MACE_AGENT_INPUT_MIB_PER_HOUR` MiB of input an hour (default 200). Page history keeps at most `MACE_PAGE_REVISIONS` versions per page (default 50, 2–500) within `MACE_REVISION_MIB` MiB per page (default 16, 4–256). `MACE_SOURCE_TOKENS` is a hard cap; the synthesis budgets of the selected model usually allow less (see [adding sources](docs/ingestion.md#limits-updates-and-imports)). Values are bounded and validated at startup; `mace serve` refuses to start with a message naming an invalid value. Browser upload hints and server checks use the configured values. For persistent configuration, use a systemd user-unit environment override on Linux or the LaunchAgent’s `EnvironmentVariables` dictionary on macOS, then restart the service.
-
-## Confidential document vaults
-
-For passports, certificates, and confidential files, use **Vault**. Create up to
-32 named vaults, each with its own passphrase, recovery key, and encrypted files
-and metadata. Existing single vaults appear as **Personal**. Each vault supports
-**20 MiB per document**, 200 documents, and 64 MiB of encrypted data. Oversized
-files warn immediately. Vault names remain visible while locked.
-
-Imports can read PDF text or use local OCR and ask the configured synthesis model
-for fields such as passport number, name, and expiry date. Review and edit the
-suggestions before encryption and saving. This optional step sends extracted
-document text through MACE's API to the configured provider, which bills for it
-unless it is a local server. Turn extraction off for manual fields and storage
-without a model call. Ordinary vault encryption and unlocking need no provider.
-
-Extraction progress, errors, and the number of fields found appear beside the
-import button. Empty recognition reports an explicit failure. OCR streams images
-directly to Tesseract, supporting scans above the old 8 MiB temporary-image limit
-within the 20 MiB upload limit. For a safe PNG/PDF OCR check using generated samples
-and no private documents or model calls, run:
-
-```bash
-.venv/bin/python scripts/check-ocr.py
-```
-
-Agents call `request_vault_access`, optionally with a `vault_name`. MACE gives
-the agent no approval link. The service itself opens the approval page in your
-default browser (foreground server and macOS background service; at most one page
-each 10 seconds; switch it off under **Settings & agents → Vault requests**). On
-other setups, open the workspace yourself and select **Vault**: the sidebar and a
-banner show that a request waits. The approval asks for the selected
-vault's passphrase and requires explicit consent to share fields or a file. Never
-type a vault passphrase on a page that an agent opened or linked. A vault name
-that does not exist is reported to you only, not to the agent. Unlock secrets stay
-in the browser. `collect_vault_response` collects the
-approved data once, within at most 60 seconds; requests expire after five minutes.
-Specific MCP errors report failed deliveries.
-
-An agent with vault access can also call `request_vault_import` with the file and fields it
-has extracted itself. The browser reviews and encrypts the import into a chosen
-vault; MACE makes no additional model call. The agent receives an import receipt.
-
-Vault documents stay separate from wiki jobs, indexing, context, and project
-exports. Back up each vault separately, or include them all in an operational
-data-directory backup. See the [vault guide](docs/vault.md) for import examples,
-recovery, limits, and security boundaries.
-
-## Backups and portability
-
-Export an OKF bundle for portable Markdown and captured assets, or a full project ZIP to include current project metadata. Both exports include source captures and omit page history. Imports validate paths, expansion limits, frontmatter, and archive hashes before activation. Imports receive fresh project IDs. Unknown OKF metadata/types and v0.1 content are preserved; broken links produce warnings.
-
-For an operational backup, stop MACE and copy the **entire data directory**, including SQLite. The search index is rebuildable; jobs and hashed client records are not disposable. Project exports exclude global settings, API keys, client credentials, and in-flight jobs. Keep operational backups private.
-
-## Development and checks
-
-Run every check, in the order CI runs them, before opening a pull request:
-
-```bash
-./scripts/check.sh                  # MACE_SKIP_OCR=1 ./scripts/check.sh without Tesseract
-```
-
-It runs ruff, the Python tests, the OCR check, Prettier, the frontend build, the Playwright browser journeys, and the wheel build with a clean-install check. Run `npx playwright install chromium` in `frontend/` once on a new machine. Performance is measured separately with `.venv/bin/python scripts/benchmark.py`. See [testing, pull requests, and releases](docs/releasing.md) for CI, dependency updates, and the release process.
-
-The wheel includes the built browser assets; installed usage needs only Python, the declared dependencies, and OCR system packages. Rebuild the frontend before building the wheel. CI runs storage, API, MCP, ingestion, converter, and browser tests with a deterministic mock synthesis provider. No live-model call is part of the default checks.
-
-- [Specification](spec.md)
-- [Architecture and recovery](docs/architecture.md)
-- [Encrypted vault and agent approvals](docs/vault.md)
-- [Validation, support, and remaining release checks](docs/validation.md)
+Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md). Report security issues privately as described in [SECURITY.md](SECURITY.md). Changes are listed in the [changelog](CHANGELOG.md).
 
 ## License
 

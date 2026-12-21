@@ -12,7 +12,7 @@ Security fixes go to `main` and ship in the next release. Only the latest releas
 
 ## Scope
 
-MACE is a local service for one owner. It binds only to a loopback address; `--public-origin` lets one exact HTTPS host of a trusted private reverse proxy reach it. [docs/architecture.md](docs/architecture.md) describes the trust boundaries.
+MACE is a local service for one owner. It binds only to a loopback address; `--public-origin` lets one exact HTTPS host of a trusted private reverse proxy reach it. [docs/concepts/security.md](docs/concepts/security.md) describes the trust boundaries.
 
 Examples of problems that are in scope:
 
