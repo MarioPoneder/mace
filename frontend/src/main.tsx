@@ -38,8 +38,8 @@ import {
   X,
 } from "lucide-react";
 import { api, allItems, ApiError, setCsrf } from "./api";
-import agentConnectionsGuide from "../../docs/agent-connections.md?raw";
-import ingestionGuide from "../../docs/ingestion.md?raw";
+import agentConnectionsGuide from "../../docs/guides/connect-agents.md?raw";
+import ingestionGuide from "../../docs/guides/add-knowledge.md?raw";
 import "./style.css";
 import { PageHistory } from "./PageHistory";
 import { ProjectScope } from "./ProjectScope";
@@ -134,6 +134,12 @@ type CrossLink = {
 // Markdown links keep mace:// so that links to other projects can be resolved.
 const keepMaceLinks = (url: string) =>
   url.startsWith("mace://") ? url : defaultUrlTransform(url);
+// The guides shown in the app link to other docs pages by relative path: open those on GitHub.
+const DOCS_GUIDES = "https://github.com/mhl42/mace/blob/main/docs/guides/";
+const guideLinks = (url: string) =>
+  /^[a-z][a-z0-9+.-]*:|^#/i.test(url)
+    ? defaultUrlTransform(url)
+    : new URL(url, DOCS_GUIDES).href;
 type View =
   | "projects"
   | "wiki"
@@ -2441,7 +2447,7 @@ function App() {
                 Ingestion guide: sources, browser and MCP workflows
               </summary>
               <div className="document-body prose">
-                <Markdown remarkPlugins={[remarkGfm]}>
+                <Markdown remarkPlugins={[remarkGfm]} urlTransform={guideLinks}>
                   {ingestionGuide}
                 </Markdown>
               </div>
@@ -3463,7 +3469,10 @@ function App() {
                   agents
                 </summary>
                 <div className="document-body prose">
-                  <Markdown remarkPlugins={[remarkGfm]}>
+                  <Markdown
+                    remarkPlugins={[remarkGfm]}
+                    urlTransform={guideLinks}
+                  >
                     {agentConnectionsGuide}
                   </Markdown>
                 </div>
