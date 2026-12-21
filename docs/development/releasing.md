@@ -69,7 +69,7 @@ Dependabot changes only `pyproject.toml`, never `requirements.lock`, so a Python
 
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0.0, a minor version may change behavior and a patch version only fixes.
 
-1. Open a pull request named "Release X.Y.Z" that sets `__version__` in `src/mace/__init__.py`, `VERSION=` in the README's install instructions, and `version` in the agent plugin's manifests (`.claude-plugin/marketplace.json`, `plugins/mace/.claude-plugin/plugin.json`, `plugins/mace/.codex-plugin/plugin.json`; a test checks they match). Merge it when **CI ok** passes.
+1. Open a pull request named "Release X.Y.Z" that moves the **Unreleased** entries of `CHANGELOG.md` under a new `X.Y.Z` heading with the date, and sets `__version__` in `src/mace/__init__.py`, `VERSION=` in the install instructions of `README.md` and `docs/get-started/install.md`, and `version` in the agent plugin's manifests (`.claude-plugin/marketplace.json`, `plugins/mace/.claude-plugin/plugin.json`, `plugins/mace/.codex-plugin/plugin.json`; a test checks they match). Merge it when **CI ok** passes.
 2. Tag the merge commit on `main` and push the tag:
 
    ```bash
@@ -79,7 +79,7 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0.0, a minor
    ```
 
 3. The **Release** workflow then:
-   1. checks that the tag matches `__version__` and the README's `VERSION=`, and points to a commit on `main`;
+   1. checks that the tag matches `__version__` and the `VERSION=` lines of the install instructions, and points to a commit on `main`;
    2. runs the full CI on that commit;
    3. publishes a GitHub release with the wheel, the source archive, `requirements.lock`, `SHA256SUMS`, generated release notes, and signed build provenance.
 

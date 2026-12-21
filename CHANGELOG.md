@@ -1,0 +1,145 @@
+# Changelog
+
+All notable changes to MACE are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and MACE uses [Semantic Versioning](https://semver.org/): before 1.0.0, a minor version may change behaviour and a patch version only fixes.
+
+## [Unreleased]
+
+### Added
+
+- Agents can send a local file unchanged: `create_upload` returns a one-time link, and an HTTP PUT of the file to it queues the source (#72).
+
+## [0.4.0] - 2026-12-21
+
+### Added
+
+- `patch_page` lets agents change one section of a page, and `read_page` can return just a section, a range of lines or an outline (#68).
+- `recent_changes` shows agents what changed in a project since they last looked, and what waits for review (#69).
+- Pages can be marked out of date with a reason and a replacement, by the owner or as an agent proposal; search and context point to the replacement (#70).
+
+### Changed
+
+- A conflict between projects asks which side is right and proposes a correction written by the model (#67).
+- Deny and Allow are equal choices on the agent approval page (#66).
+
+## [0.3.5] - 2026-12-20
+
+### Changed
+
+- Agents look in MACE only when a question is about the owner's saved records, not for general questions (#64).
+
+## [0.3.4] - 2026-12-20
+
+### Added
+
+- A Claude Code and Codex plugin with skills to look up, remember, edit and review, and MCP instructions that name the projects (#61).
+
+### Changed
+
+- Cross-project connections show as a compact strip (#60).
+- README update steps, and what agent write access does (#62).
+
+## [0.3.3] - 2026-12-20
+
+Includes 0.3.2, whose release build failed and was never published.
+
+### Added
+
+- Graph view of a project, in 2D and 3D, and connections and conflicts between projects (#47, #55).
+- Find evidence: cite existing sources for uncited paragraphs, as a reviewed proposal (#46).
+- Agent page changes become proposals; connections get capabilities, token expiry, an activity log and rate limits (#57).
+- Clearer MCP tools with output schemas, new read tools and prompts (#54).
+- Review badges on projects, and a pinned Knowledge index (#43).
+
+### Changed
+
+- Reorganising a large folder in parts is one review, and reviews show deleted pages (#44).
+- Pull requests get a quick check; the merge queue tests every machine (#49).
+
+### Fixed
+
+- XBRL filings with Windows-1252 apostrophes are read (#42).
+- Page counts include knowledge pages only, and the index is regenerated after a rescan (#45, #52).
+- Find connections shows in the header, links to new projects open, and scheduled runs say why they skipped connections (#50, #51, #53, #56).
+
+## [0.3.1] - 2026-12-20
+
+### Added
+
+- Scheduled upkeep: reorganise projects daily, weekly or monthly (#40).
+- Wiki health tab, and restructuring large folders in parts (#36).
+- Reviews screen and dropped-file uploads (#39).
+
+### Changed
+
+- Reorganise sorts pages into topic folders (#38).
+- Duplicate checks say what they looked at (#37).
+
+## [0.3.0] - 2026-12-20
+
+### Added
+
+- Improve the wiki by folder, with page snapshots and evidence flags for uncited content (#34).
+
+### Changed
+
+- The review diff reads like a pull request (#33).
+
+## [0.2.1] - 2026-12-20
+
+### Security
+
+- Fixed the issues in advisory [GHSA-8phc-xqh5-553r](https://github.com/mhl42/mace/security/advisories/GHSA-8phc-xqh5-553r): the URL fetcher could reach loopback and link-local addresses, some writes stopped the service at every start, and some requests could freeze it (#29).
+
+### Fixed
+
+- OAuth errors are raised after the database context closes (#31).
+- The page history delete statement uses plain placeholders (#32).
+
+### Changed
+
+- Frontend dependency updates (#30).
+
+## [0.2.0] - 2026-12-19
+
+### Added
+
+- The owner can verify pages, and verification goes stale when content changes (#22, #26).
+- Tags have one spelling, with counts, filters and merging (#20, #23).
+- The header shows what MACE is working on and what waits for the owner (#21, #25).
+- Synthesis can merge duplicate pages, and a reorganise job (#15).
+- Reviews decide page by page like a pull request; sources can be synthesized again and rerun in batches (#24, #27).
+
+### Changed
+
+- Only the owner's own writing protects a page, and synthesis gets a map of the wiki (#14).
+- Reviews are checked against the revisions the model worked from (#17).
+- The Mostly Harmless design system, searchable dropdowns and dark mode; the page list is grouped by topic folder (#18, #19).
+- The open project and page are kept in the address (#16).
+
+## [0.1.1] - 2026-12-19
+
+The first published release. It includes 0.1.0, which was tagged but not published.
+
+### Added
+
+- Local service with a browser workspace, projects stored as OKF Markdown, document and URL ingestion with model synthesis, and an MCP server with OAuth.
+- Claude and local OpenAI-compatible servers (LM Studio, Ollama) as synthesis providers, besides OpenAI (#5).
+- Running behind a trusted HTTPS reverse proxy with `--public-origin` (#4).
+- Project scopes for agent connections, and bounded page history (#3).
+- Installing from a release as the main way to install MACE (#13).
+
+### Changed
+
+- Synthesis budgets follow the selected model (#9).
+- CI, release and dependency rules (#10, #11).
+
+[Unreleased]: https://github.com/mhl42/mace/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/mhl42/mace/releases/tag/v0.4.0
+[0.3.5]: https://github.com/mhl42/mace/releases/tag/v0.3.5
+[0.3.4]: https://github.com/mhl42/mace/releases/tag/v0.3.4
+[0.3.3]: https://github.com/mhl42/mace/releases/tag/v0.3.3
+[0.3.1]: https://github.com/mhl42/mace/releases/tag/v0.3.1
+[0.3.0]: https://github.com/mhl42/mace/releases/tag/v0.3.0
+[0.2.1]: https://github.com/mhl42/mace/releases/tag/v0.2.1
+[0.2.0]: https://github.com/mhl42/mace/releases/tag/v0.2.0
+[0.1.1]: https://github.com/mhl42/mace/releases/tag/v0.1.1

@@ -109,7 +109,11 @@ test("pair, create, edit, search, ingestion, and agent settings", async ({
     .getByRole("button", { name: "Add knowledge", exact: true })
     .click();
   await page.unroute(refresh);
-  await page.getByText("Or paste source text", { exact: true }).click();
+  await page
+    .locator("strong:not(.connection-guide *)", {
+      hasText: /^Or paste source text$/,
+    })
+    .click();
   await page
     .getByLabel("Source title", { exact: true })
     .fill("Deployment guide");
@@ -251,7 +255,11 @@ test("stale browser draft stays intact and protected ingestion opens review", as
   await page
     .getByRole("button", { name: "Add knowledge", exact: true })
     .click();
-  await page.getByText("Or paste source text", { exact: true }).click();
+  await page
+    .locator("strong:not(.connection-guide *)", {
+      hasText: /^Or paste source text$/,
+    })
+    .click();
   await page
     .getByLabel("Source title", { exact: true })
     .fill("Deployment guide");
@@ -453,10 +461,9 @@ test("model selection persists and keeps a previously configured model available
   for (const name of [
     "Claude Code",
     "Claude Desktop",
-    "Codex app and CLI",
-    "Pi coding agent",
-    "OpenCode",
-    "Other agent clients",
+    "Codex",
+    "Other agents",
+    "Hosted chats: claude.ai and ChatGPT",
   ]) {
     await expect(
       page.getByRole("heading", { name, exact: true }),

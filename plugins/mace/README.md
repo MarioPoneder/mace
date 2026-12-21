@@ -18,7 +18,7 @@ The skills hold no addresses or project names. MACE itself tells each connection
 /plugin install mace@mace
 ```
 
-When you enable it, Claude Code asks for your MACE address: keep the default `http://127.0.0.1:7820/mcp` when MACE runs on the same machine, or enter your private `https://…/mcp` address (see [Agents on other devices](../../docs/agent-connections.md#agents-on-other-devices)). Then run `/mcp`, pick the MACE server and sign in: MACE opens its approval page in your browser.
+When you enable it, Claude Code asks for your MACE address: keep the default `http://127.0.0.1:7820/mcp` when MACE runs on the same machine, or enter your private `https://…/mcp` address (see [Agents on other devices](../../docs/guides/remote-access.md)). Then run `/mcp`, pick the MACE server and sign in: MACE opens its approval page in your browser.
 
 The plugin adds its own MACE server. If you added MACE earlier with `claude mcp add`, remove that one (`claude mcp remove mace`) so Claude Code does not connect twice.
 
@@ -28,8 +28,8 @@ The plugin adds its own MACE server. If you added MACE earlier with `claude mcp 
 codex plugin marketplace add mhl42/mace
 ```
 
-Then install **MACE** from the plugin list. The Codex plugin adds the skills only: connect MACE as described under [Codex app and CLI](../../docs/agent-connections.md#codex-app-and-cli) if you have not yet.
+Then install **MACE** from the plugin list. The Codex plugin adds the skills only: connect MACE as described under [Codex app and CLI](../../docs/guides/connect-agents.md#codex) if you have not yet.
 
 ## Other clients
 
-The skills are plain [Agent Skills](https://agentskills.io) folders. In Claude Desktop or claude.ai, upload a skill folder as a zip under **Settings → Capabilities → Skills**; it helps only where that client is connected to MACE (see the [connection guide](../../docs/agent-connections.md)).
+The skills are plain [Agent Skills](https://agentskills.io) folders. In Claude Desktop or claude.ai, upload a skill folder as a zip under **Settings → Capabilities → Skills**; it helps only where that client is connected to MACE (see the [connection guide](../../docs/guides/connect-agents.md)).

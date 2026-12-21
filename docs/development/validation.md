@@ -1,6 +1,6 @@
 # Validation and release status
 
-**CI is the validation gate.** Every pull request runs [`scripts/check.sh`](../scripts/check.sh) on Ubuntu 24.04 with Python 3.14; the merge queue, every push to `main` and a release tag run it on Ubuntu 24.04 (Python 3.11 and 3.14), macOS 15 Apple Silicon, and macOS 15 Intel (everything except OCR); see [testing, pull requests, and releases](releasing.md). A change reaches `main` only when the required **CI ok** check passed. The script runs ruff, the Python tests, the synthetic OCR check, Prettier, the TypeScript and Vite build, the Playwright browser journeys in real Chromium, and the wheel build with a clean install from `requirements.lock`. Each run's results are on the repository's Actions page; this document describes what the checks cover and what they do not.
+**CI is the validation gate.** Every pull request runs [`scripts/check.sh`](../../scripts/check.sh) on Ubuntu 24.04 with Python 3.14; the merge queue, every push to `main` and a release tag run it on Ubuntu 24.04 (Python 3.11 and 3.14), macOS 15 Apple Silicon, and macOS 15 Intel (everything except OCR); see [testing, pull requests, and releases](releasing.md). A change reaches `main` only when the required **CI ok** check passed. The script runs ruff, the Python tests, the synthetic OCR check, Prettier, the TypeScript and Vite build, the Playwright browser journeys in real Chromium, and the wheel build with a clean install from `requirements.lock`. Each run's results are on the repository's Actions page; this document describes what the checks cover and what they do not.
 
 All checks run with isolated temporary data directories and test credentials. No real provider key or paid model call is part of CI: every synthesis provider is mocked (see [Provider coverage](#provider-coverage)).
 
@@ -50,7 +50,7 @@ recovery-key unlocking, plaintext-free uploads and durable storage, owner
 downloads, field/file approvals through MCP, untrusted field names, tampered
 backup rejection, restore after deletion or malformed storage, passphrase changes,
 navigation and inactivity locking, and mobile layout. These checks are not an
-independent cryptographic audit; see the [vault security boundaries](vault.md).
+independent cryptographic audit; see the [vault security boundaries](../guides/vaults.md).
 
 Retrieval checks cover the 20 MiB decoded-file boundary, delivery through
 both the browser HTTP API and MCP beyond the old size caps, early upload warnings,

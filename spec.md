@@ -2,7 +2,7 @@
 
 **MVP specification · Implementation baseline · updated 2026-12-19**
 
-**Implementation authorization:** The owner requested implementation on 2026-10-23. The application is now implemented in this repository. See [implementation notes](docs/architecture.md) for concrete dependency versions, conservative byte-v1 budgets, native converter choices, and initial limits, and [validation](docs/validation.md) for tested coverage and remaining release checks. This specification remains the target behavior; implementation does not imply every release acceptance criterion has been independently certified.
+**Implementation authorization:** The owner requested implementation on 2026-10-23. The application is now implemented in this repository. See [implementation notes](docs/concepts/architecture.md) for concrete dependency versions, conservative byte-v1 budgets, native converter choices, and initial limits, and [validation](docs/development/validation.md) for tested coverage and remaining release checks. This specification remains the target behavior; implementation does not imply every release acceptance criterion has been independently certified.
 
 ## 1. Purpose
 
@@ -92,7 +92,7 @@ The format requires typed YAML frontmatter on concept Markdown files. `index.md`
 
 ### 5.2 Proposed filesystem layout
 
-Runtime data lives outside the source checkout. This layout illustrates project storage; see [implementation notes](docs/architecture.md) for operational files and recovery behavior.
+Runtime data lives outside the source checkout. This layout illustrates project storage; see [implementation notes](docs/concepts/architecture.md) for operational files and recovery behavior.
 
 ```text
 <data-dir>/
@@ -234,7 +234,7 @@ The owner can **find evidence** for uncited paragraphs (`POST /api/projects/{id}
 
 The owner can synthesize a stored source again even when its content already completed (forced re-synthesis), refresh a page from the sources it cites (one synthesis limited to that page), and rerun synthesis for a whole project, for all sources or the failed ones, optionally with another model of the selected provider. A rerun first shows an estimate (sources, model calls, input bytes, approximate tokens) and then runs as one batch with progress and cancellation.
 
-Default limits: 50 MiB per input, 20 items per batch, 200 PDF pages, 60 seconds per URL fetch, 5 redirects, 5 minutes per extraction task, and a per-job source size derived from the selected model's synthesis budget (see [adding sources](docs/ingestion.md#limits-updates-and-imports)). A limit hit produces an actionable error or a proposed split; no silent truncation. Limits are configurable locally. Start with one synthesis job per project and at most two across the service. The input and output budgets follow the selected model's published limits; the owner may lower them, and may raise them for a model whose limits MACE does not know. The source size limit is derived from the same input budget, so a source that passes it also fits the model request. Cap retries; do not promise exact dollar costs without a maintained pricing source.
+Default limits: 50 MiB per input, 20 items per batch, 200 PDF pages, 60 seconds per URL fetch, 5 redirects, 5 minutes per extraction task, and a per-job source size derived from the selected model's synthesis budget (see [adding sources](docs/reference/limits.md)). A limit hit produces an actionable error or a proposed split; no silent truncation. Limits are configurable locally. Start with one synthesis job per project and at most two across the service. The input and output budgets follow the selected model's published limits; the owner may lower them, and may raise them for a model whose limits MACE does not know. The source size limit is derived from the same input budget, so a source that passes it also fits the model request. Cap retries; do not promise exact dollar costs without a maintained pricing source.
 
 Network failures, rate limits, and transient provider errors receive bounded exponential retries. Authentication, unsupported formats, and schema failures get specific errors. Persist successful extraction and synthesis outputs so recovery does not automatically repeat paid calls. If a request's outcome is unknown after interruption, disclose that a retry may incur another charge. An owner retry of a job whose saved reply failed validation discards that reply and asks the model again; a retry after an unexpected failure reuses it. Each failed job is written to the service's error log with its project ID, job ID, error code, and MACE's error message, never source text.
 
@@ -246,7 +246,7 @@ If two sources disagree, keep their attributions and describe the disagreement o
 
 ## 7. Synthesis provider configuration and data handling
 
-Settings offers three synthesis providers: OpenAI and Anthropic (Claude), each at its official endpoint, and a local OpenAI-compatible server at an owner-configured URL (for example LM Studio or Ollama). Settings provides a provider choice, an API-key field (optional for a local server), a server-URL field for a local server, a synthesis-model field, a connection test, replace/remove controls, and input/output budget controls; see [adding sources and knowledge](docs/ingestion.md). Each provider keeps its own saved key. A key is submitted once to the local backend, then displayed only as configured/unconfigured with a masked suffix. `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` may supply deployment overrides; the UI clearly shows when an override is active. With no Anthropic key, MACE can use the `ant auth login` sign-in of the computer that runs it. A local server never receives `OPENAI_API_KEY`. No key is stored in URLs, frontend bundles, browser local storage, wiki files, MCP responses, or logs.
+Settings offers three synthesis providers: OpenAI and Anthropic (Claude), each at its official endpoint, and a local OpenAI-compatible server at an owner-configured URL (for example LM Studio or Ollama). Settings provides a provider choice, an API-key field (optional for a local server), a server-URL field for a local server, a synthesis-model field, a connection test, replace/remove controls, and input/output budget controls; see [adding sources and knowledge](docs/guides/add-knowledge.md). Each provider keeps its own saved key. A key is submitted once to the local backend, then displayed only as configured/unconfigured with a masked suffix. `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` may supply deployment overrides; the UI clearly shows when an override is active. With no Anthropic key, MACE can use the `ant auth login` sign-in of the computer that runs it. A local server never receives `OPENAI_API_KEY`. No key is stored in URLs, frontend bundles, browser local storage, wiki files, MCP responses, or logs.
 
 For the MVP, server-side secrets use an owner-only file (directory mode `0700`, secret file mode `0600` on Linux). This relies on the local OS account boundary and is not a claim of encrypted storage. Export and repository operations exclude that file. Client bearer tokens are stored as hashes and are revocable.
 
@@ -426,7 +426,7 @@ aggregate budget for incoming imports and approved, uncollected response JSON.
 Backups are per vault. Verify the catalog and every document before atomic restore,
 with explicit replacement consent and revision protection. Rename and delete use
 revision protection. Deletion affects only current storage, not backups, downloads,
-or already-disclosed copies. See the [vault guide](docs/vault.md).
+or already-disclosed copies. See the [vault guide](docs/guides/vaults.md).
 
 ## 10. Concurrency, durability, and external edits
 

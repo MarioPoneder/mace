@@ -1,7 +1,7 @@
 # Version updates for the pinned GitHub Actions and the frontend's npm packages, each grouped into
 # one weekly pull request. Python packages get security updates only (repository setting): a Python
 # pin lives in both pyproject.toml and requirements.lock, and Dependabot changes only the first, so
-# its pull request needs the lock regenerated on its branch before CI passes (docs/releasing.md).
+# its pull request needs the lock regenerated on its branch before CI passes (docs/development/releasing.md).
 version: 2
 updates:
   - package-ecosystem: github-actions
