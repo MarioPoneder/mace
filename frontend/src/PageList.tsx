@@ -113,6 +113,9 @@ function Row({
         ) : (
           <small>{p.concept_id}</small>
         )}
+        {p.status === "deprecated" && (
+          <span className="evidence-badge outdated">Out of date</span>
+        )}
         {evidence && (
           <span
             className={"evidence-badge " + p.support}
@@ -127,7 +130,7 @@ function Row({
             {[
               p.type,
               folderLabel(groupOf(p.concept_id)),
-              inactive ? p.status : "",
+              p.status === "draft" ? "draft" : "",
               ...p.tags.slice(0, 3).map((t) => "#" + t),
             ]
               .filter(Boolean)
