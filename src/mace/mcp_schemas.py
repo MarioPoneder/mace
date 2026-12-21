@@ -342,6 +342,29 @@ OUTPUT = {
             )
         ),
     ),
+    "recent_changes": obj(
+        ["project_id", "items", "next", "more", "waiting"],
+        project_id=STR,
+        items=arr(
+            obj(
+                ["seq", "concept_id", "title", "change", "at", "actor"],
+                seq=INT,
+                concept_id=STR,
+                title=STR,
+                change={"type": "string", "enum": ["created", "changed", "deleted"]},
+                at=STR,
+                actor=STR,
+                actor_label=NSTR,
+                message=STR,
+                revision=NSTR,
+            )
+        ),
+        next={"type": "string", "description": "Pass as since next time: changes after this one."},
+        more=BOOL,
+        waiting=arr(
+            obj(["id", "title", "pages"], id=STR, title=STR, pages=arr(STR), proposed_by=STR, created_at=STR)
+        ),
+    ),
     "get_job": JOB,
     "cancel_job": JOB,
     "ingest_url": JOB,

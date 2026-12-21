@@ -224,6 +224,7 @@ Every tool declares a title, annotations (`readOnlyHint`, `destructiveHint`, `id
 | `get_job` | read | read | read-only, idempotent | One job in full; poll after ingesting. |
 | `list_jobs` | read | read | read-only, idempotent | Job summaries, newest first; optional `state`; paginated. |
 | `list_reviews` | read | read | read-only, idempotent | Proposals waiting for the owner: jobs (agent page changes too) and MACE page edits, who proposed them, pages. |
+| `recent_changes` | read | read | read-only, idempotent | Pages created, changed or deleted since `since` (the `next` of an earlier call), who changed them, and the proposals still waiting. |
 | `ingest_url` | write | ingest | additive, open world | Asynchronous: poll `get_job`. |
 | `ingest_text` | write | ingest | additive | Asynchronous: poll `get_job`. |
 | `ingest_texts` | write | ingest | additive | Up to 20 texts, each with the limits and quotas of `ingest_text`; one result per item. |

@@ -12,6 +12,7 @@ import sqlite3
 import threading
 import uuid
 from contextlib import ExitStack, contextmanager
+from datetime import datetime
 from pathlib import Path
 
 from . import audit, indexes, okf
@@ -1451,6 +1452,79 @@ class Store:
                 for position, r in enumerate(rows)
             ]
             return {"project_id": project_id, "concept_id": concept_id, **paginate(items, cursor, limit)}
+
+    def recent_changes(self, project_id, since=None, limit=50):
+        """Page changes after since, oldest first: created, changed or deleted, with who and when.
+
+        since is the next value of an earlier call, or an ISO time; without it, the latest changes.
+        Sources, generated indexes and logs are left out: they are not pages anyone edits."""
+        with self.lock(project_id):
+            self.project(project_id)
+            where, values = ["r.project=?"], [project_id]
+            if since is not None and str(since).strip():
+                since = str(since).strip()
+                if since.isdigit():
+                    where.append("r.seq>?")
+                    values.append(int(since))
+                else:
+                    try:
+                        datetime.fromisoformat(since.replace("Z", "+00:00"))
+                    except ValueError:
+                        raise MaceError(
+                            "VALIDATION_ERROR",
+                            "since takes the next value of an earlier call, or an ISO time.",
+                        ) from None
+                    where.append("r.at>?")
+                    values.append(since)
+            with self.sql() as db:
+                rows = db.execute(
+                    f"""SELECT r.seq,r.id,r.revision,r.at,r.actor,r.message,c.label,
+                    (SELECT count(*) FROM revisions e WHERE e.project=r.project AND e.id=r.id AND e.seq<r.seq)
+                        AS earlier,
+                    json_extract(p.metadata,'$.title') AS title
+                    FROM revisions r LEFT JOIN clients c ON r.actor='agent:' || c.id
+                    LEFT JOIN pages p ON p.project=r.project AND p.id=r.id
+                    WHERE {" AND ".join(where)}
+                    ORDER BY r.seq {"ASC" if len(where) > 1 else "DESC"} LIMIT 5000""",
+                    values,
+                ).fetchall()
+                last = db.execute("SELECT max(seq) FROM revisions WHERE project=?", (project_id,)).fetchone()[
+                    0
+                ]
+            kept = [
+                r
+                for r in rows
+                if not r["id"].startswith("references/")
+                and not okf.system_area(r["id"])
+                and not okf.reserved(r["id"] + ".md")
+            ]
+            if len(where) == 1:
+                kept = kept[:limit][::-1]  # the latest changes, still oldest first
+                more = False
+            else:
+                more = len(kept) > limit
+                kept = kept[:limit]
+            items = [
+                {
+                    "seq": r["seq"],
+                    "concept_id": r["id"],
+                    "title": r["title"] or r["id"].rsplit("/", 1)[-1],
+                    "change": "deleted"
+                    if r["revision"] is None
+                    else ("changed" if r["earlier"] else "created"),
+                    "at": r["at"],
+                    "actor": r["actor"],
+                    "actor_label": r["label"],
+                    "message": r["message"],
+                    "revision": r["revision"],
+                }
+                for r in kept
+            ]
+            # Without more, next is the newest change seen, so a later call starts after it.
+            following = items[-1]["seq"] if more else (last or 0)
+            if since is not None and str(since).strip().isdigit() and not items and not more:
+                following = max(following, int(str(since).strip()))
+            return {"project_id": project_id, "items": items, "next": str(following), "more": more}
 
     def read_revision(self, project_id, concept_id, seq):
         """Read one retained state and the change that it made to the state before it."""
