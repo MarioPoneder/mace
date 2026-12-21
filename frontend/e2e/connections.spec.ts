@@ -126,9 +126,6 @@ test("connect two projects, accept a connection, and resolve a conflict", async 
   await page.getByRole("button", { name: "1 open conflict" }).click();
   const conflict = page.getByRole("article", { name: "Conflict: VAT" });
   await expect(conflict).toContainText("Rate: 20%");
-  await conflict.screenshot({
-    path: "/private/tmp/claude-502/s/534443440633/scratchpad/conflict-card.png",
-  });
   await expect(conflict).toContainText("What differs:");
   await expect(conflict).toContainText("Which one is right?");
   // Harbor's claim relies on the older source: the other side is suggested as right.
@@ -149,8 +146,5 @@ test("connect two projects, accept a connection, and resolve a conflict", async 
     "Rate: 22% (see VAT in",
   );
   await expect(correction).not.toContainText("mace://");
-  await correction.screenshot({
-    path: "/private/tmp/claude-502/s/534443440633/scratchpad/conflict-change.png",
-  });
   expect(errors).toEqual([]);
 });
