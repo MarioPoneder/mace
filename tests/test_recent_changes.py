@@ -147,6 +147,19 @@ def test_a_time_is_compared_to_the_microsecond(setup):  # noqa: F811
         assert changed(service, agent, project, since) == later, since
 
 
+def test_since_that_is_neither_a_number_nor_a_time_is_refused(setup):  # noqa: F811
+    client, service, project = setup
+    _, agent = connect(client)
+    pages_at(service, project, a=0)
+    # isdigit() is true for a superscript two, and SQLite holds no integer from 2**63 on.
+    for since in ("\N{SUPERSCRIPT TWO}", "9" * 20, str(2**63)):
+        with pytest.raises(MaceError) as bad:
+            changes(service, agent, project, since=since)
+        assert bad.value.code == "VALIDATION_ERROR", since
+    assert changes(service, agent, project, since=str(2**63 - 1))["items"] == []
+    assert changed(service, agent, project, "0") == "a"
+
+
 def test_a_connection_sees_only_its_projects(setup):  # noqa: F811
     client, service, project = setup
     other = client.post("/api/projects", json={"name": "Elsewhere"}).json()["id"]

@@ -1460,12 +1460,18 @@ class Store:
         Sources, generated indexes and logs are left out: they are not pages anyone edits."""
         with self.lock(project_id):
             self.project(project_id)
-            where, values = ["r.project=?"], [project_id]
+            where, values, after = ["r.project=?"], [project_id], None
             if since is not None and str(since).strip():
                 since = str(since).strip()
-                if since.isdigit():
+                try:
+                    # isdigit() is also true for ², which is no number. SQLite holds integers below 2**63.
+                    if since.isdigit() and int(since) < 2**63:
+                        after = int(since)
+                except ValueError:
+                    pass
+                if after is not None:
                     where.append("r.seq>?")
-                    values.append(int(since))
+                    values.append(after)
                 else:
                     try:
                         moment = datetime.fromisoformat(since.replace("Z", "+00:00"))
@@ -1532,8 +1538,8 @@ class Store:
             ]
             # Without more, next is the newest change seen, so a later call starts after it.
             following = items[-1]["seq"] if more else (last or 0)
-            if since is not None and str(since).strip().isdigit() and not items and not more:
-                following = max(following, int(str(since).strip()))
+            if after is not None and not items and not more:
+                following = max(following, after)
             return {"project_id": project_id, "items": items, "next": str(following), "more": more}
 
     def read_revision(self, project_id, concept_id, seq):
