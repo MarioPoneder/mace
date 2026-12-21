@@ -4,7 +4,7 @@ import threading
 import time
 from urllib.parse import unquote, urlsplit
 
-from . import audit, okf
+from . import audit, okf, patch
 from .agent_views import VIEWS
 from .auth import authorize, touch
 from .errors import MaceError
@@ -20,8 +20,10 @@ TOOL_CAPABILITY = {
     "ingest_texts": "ingest",
     "create_page": "pages",
     "update_page": "pages",
+    "patch_page": "pages",
     "propose_page_move": "pages",
     "propose_page_delete": "pages",
+    "propose_page_deprecate": "pages",
     "suggest_merges": "pages",
     # Only a job this connection queued, which took ingest or pages to queue.
     "cancel_job": "write",
@@ -153,11 +155,14 @@ class Service:
         if name == "list_conflicts":
             return self.workspace.list_conflicts(principal, **args)
         if name == "read_page":
+            wanted = {k: args.pop(k, None) for k in ("section", "lines", "max_tokens", "outline_only")}
             with self.store.lock(args["project_id"]):
                 self.store.project(args["project_id"])
                 page = self.store.read_page(**args)
             page["cross_links"] = self.workspace.resolve_links(principal, args["project_id"], page["body"])
-            return page
+            return self._page_part(page, wanted)
+        if name == "patch_page":
+            return self._patch_page(principal, agent, args)
         if name == "get_job" and agent:
             with self.store.lock(args["project_id"]):
                 self.store.project(args["project_id"])
@@ -215,6 +220,17 @@ class Service:
                 expected_revision=args.pop("expected_revision", None),
                 **args,
             )
+        if name == "propose_page_deprecate":
+            if not agent:
+                raise MaceError("FORBIDDEN", "Mark pages out of date in the browser.", 403)
+            return self.jobs.propose_page_change(
+                args["project_id"],
+                principal,
+                "deprecate",
+                args["concept_id"],
+                reason=args.get("reason", ""),
+                replaced_by=args.get("replaced_by"),
+            )
         if name in ("propose_page_move", "propose_page_delete"):
             if not agent:
                 raise MaceError("FORBIDDEN", "Move pages in the browser.", 403)
@@ -227,6 +243,46 @@ class Service:
                 reason=args.get("reason", ""),
             )
         raise MaceError("VALIDATION_ERROR", "Unknown application operation.")
+
+    @staticmethod
+    def _page_part(page, wanted):
+        """The page with only the part asked for: markdown and body hold that part's text."""
+        found = patch.part(page["markdown"], **wanted)
+        if found is None:
+            return page
+        text = found.pop("text")
+        start, end = found["start_line"], found["end_line"]
+        page["uncited"] = [
+            u for u in page.get("uncited", []) if start and u["end_line"] >= start and u["start_line"] <= end
+        ]
+        return {**page, "markdown": text, "body": text, "part": found}
+
+    def _patch_page(self, principal, agent, args):
+        """Apply a patch to the page as it stands, then write it as update_page would."""
+        project_id, concept_id = args["project_id"], args["concept_id"]
+        with self.store.lock(project_id):
+            self.store.project(project_id)
+            page = self.store.read_page(project_id, concept_id)
+        if page["revision"] != args["expected_revision"]:
+            raise MaceError(
+                "REVISION_CONFLICT",
+                "The page changed since you read it: read it again and patch the new revision.",
+                409,
+                revision=page["revision"],
+            )
+        operations = [op if isinstance(op, dict) else op.model_dump() for op in args["operations"]]
+        markdown, stats = patch.apply(page["markdown"], operations)
+        write = {
+            "project_id": project_id,
+            "concept_id": concept_id,
+            "markdown": markdown,
+            "expected_revision": args["expected_revision"],
+        }
+        if agent:
+            result = self._agent_write("update_page", principal, write)
+        else:
+            result = self.store.write_page(actor=principal.label, create=False, **write)
+        return {**result, "patch": stats}
 
     def _agent_write(self, name, principal, args):
         """An agent's page write: a proposal for the owner's review, unless the owner lets this

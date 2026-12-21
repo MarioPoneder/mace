@@ -43,8 +43,10 @@ WRITE_TOOLS = {
     "cancel_job",
     "create_page",
     "update_page",
+    "patch_page",
     "propose_page_move",
     "propose_page_delete",
+    "propose_page_deprecate",
 }
 # Vault tools need the vault capability (OAuth mace:vault), which no connection has by default.
 VAULT_TOOLS = {"request_vault_access", "request_vault_import", "collect_vault_response"}
@@ -154,6 +156,7 @@ async def test_every_read_tool_matches_its_output_schema(client, world):
         ("list_pages", {"project_id": north}),
         ("list_tags", {"project_id": north}),
         ("read_page", {"project_id": north, "concept_id": "concepts/vat"}),
+        ("read_page", {"project_id": north, "concept_id": "concepts/vat", "max_tokens": 100}),
         ("search", {"project_id": north, "query": "VAT"}),
         ("search", {"project_id": north, "query": "VAT", "projects": "all"}),
         ("get_context", {"project_id": north, "query": "VAT"}),
@@ -249,6 +252,12 @@ def test_a_read_only_connection_is_refused_every_write(client):
             "markdown": "x",
             "expected_revision": "r",
         },
+        "patch_page": {
+            "project_id": project,
+            "concept_id": "concepts/x",
+            "expected_revision": "r",
+            "operations": [{"op": "append", "text": "More."}],
+        },
         "propose_page_move": {
             "project_id": project,
             "concept_id": "concepts/x",
@@ -256,6 +265,7 @@ def test_a_read_only_connection_is_refused_every_write(client):
             "reason": "r",
         },
         "propose_page_delete": {"project_id": project, "concept_id": "concepts/x", "reason": "r"},
+        "propose_page_deprecate": {"project_id": project, "concept_id": "concepts/x", "reason": "r"},
         "request_vault_access": {"purpose": "p", "fields": ["a"]},
         "request_vault_import": {"purpose": "p", "filename": "a.pdf", "data_base64": "AA==", "fields": {}},
         "collect_vault_response": {"request_id": "x"},
@@ -388,6 +398,48 @@ def test_agent_page_changes_match_their_output_schemas(client):
         reason="r",
     )
     valid("propose_page_move", moved)
+    client.post(
+        f"/api/projects/{project}/pages",
+        json={"concept_id": "concepts/long", "markdown": page("Long", "Text")},
+    )
+    old = agent.ok("read_page", project_id=project, concept_id="concepts/long", outline_only=True)
+    assert old["markdown"] == "" and old["part"]["outline"][0]["text"] == "Long"
+    patched = valid(
+        "patch_page",
+        agent.ok(
+            "patch_page",
+            project_id=project,
+            concept_id="concepts/long",
+            expected_revision=old["revision"],
+            operations=[{"op": "append", "text": "More text."}],
+        ),
+    )
+    assert patched["state"] == "needs_review" and patched["patch"] == {"lines_added": 2, "lines_removed": 0}
+    missing = agent.error(
+        "patch_page",
+        project_id=project,
+        concept_id="concepts/long",
+        expected_revision=old["revision"],
+        operations=[{"op": "replace", "old_text": "Nowhere", "text": "x"}],
+    )
+    assert missing["code"] == "PATCH_NO_MATCH" and missing["operation"] == 0
+    client.post(
+        f"/api/projects/{project}/pages",
+        json={"concept_id": "concepts/older", "markdown": page("Older", "Text")},
+    )
+    outdated = valid(
+        "propose_page_deprecate",
+        agent.ok(
+            "propose_page_deprecate",
+            project_id=project,
+            concept_id="concepts/older",
+            reason="Superseded.",
+            replaced_by="concepts/long",
+        ),
+    )
+    assert outdated["state"] == "needs_review" and outdated["summary"]["pages"] == ["concepts/older"]
+    found = valid("search", agent.ok("search", project_id=project, query="Older"))
+    assert found["items"][0]["replaced_by"] is None
     # A connection that may publish directly gets the page back.
     direct = client.post(
         "/api/clients", json={"label": "Direct", "capabilities": ["pages"], "direct_publish": True}

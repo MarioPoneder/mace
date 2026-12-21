@@ -51,6 +51,7 @@ PAGE = obj(
     tags=arr(ANY),
     protected=BOOL,
     status=STR,
+    replaced_by={**NSTR, "description": "The page that replaces this out-of-date page."},
     verification=STR,
     support={"type": ["string", "null"], "enum": ["supported", "partial", "unsupported", None]},
     uncited_blocks={"type": ["integer", "null"]},
@@ -64,6 +65,11 @@ SEARCH_HIT = {
         "rank": NUM,
         "project_name": {**STR, "description": "Present in searches across projects."},
     },
+}
+
+OUT_OF_DATE = {
+    **arr(obj(["concept_id", "replaced_by"], concept_id=STR, title=STR, replaced_by=STR, project_id=STR)),
+    "description": "Out-of-date pages that matched and were left out, with the pages that replace them.",
 }
 
 CONFLICT_SIDE = obj(
@@ -185,9 +191,28 @@ OUTPUT = {
             "warnings": arr(STR),
             "read_only": BOOL,
             "cross_links": arr(obj(["href", "state"], href=STR, state=STR)),
+            "part": obj(
+                ["outline", "total_lines", "start_line", "end_line", "truncated"],
+                outline=arr(
+                    obj(
+                        ["level", "text", "path", "start_line", "end_line"],
+                        level=INT,
+                        text=STR,
+                        path=STR,
+                        start_line=INT,
+                        end_line=INT,
+                    )
+                ),
+                total_lines=INT,
+                section=STR,
+                start_line=INT,
+                end_line=INT,
+                truncated=BOOL,
+                next_lines=STR,
+            ),
         },
     },
-    "search": page_of(SEARCH_HIT, "project_id", project_id=STR, projects=arr(STR)),
+    "search": page_of(SEARCH_HIT, "project_id", project_id=STR, projects=arr(STR), out_of_date=OUT_OF_DATE),
     "get_context": obj(
         ["project_id", "query", "passages", "tokenizer", "token_count", "truncated"],
         project_id=STR,
@@ -209,6 +234,7 @@ OUTPUT = {
         token_count=INT,
         truncated=BOOL,
         conflicts=arr(CONFLICT),
+        out_of_date=OUT_OF_DATE,
     ),
     "get_graph": obj(
         ["project_id", "nodes", "edges", "truncated"],
@@ -354,9 +380,10 @@ PROPOSAL = {
         ),
         "agent_change": obj(
             ["action", "concept_id"],
-            action={"type": "string", "enum": ["create", "update", "move", "delete"]},
+            action={"type": "string", "enum": ["create", "update", "move", "delete", "deprecate"]},
             concept_id=STR,
             new_concept_id=STR,
+            replaced_by={**NSTR, "description": "For deprecate: the page that replaces it."},
             reason=STR,
         ),
     },
@@ -371,7 +398,11 @@ PUBLISHED = {
 # A page write is a proposal (state needs_review), or the page as read_page gives it when the
 # connection may publish directly or the owner writes.
 OUTPUT["create_page"] = OUTPUT["update_page"] = {"type": "object", "anyOf": [PROPOSAL, PUBLISHED]}
-OUTPUT["propose_page_move"] = OUTPUT["propose_page_delete"] = PROPOSAL
+OUTPUT["propose_page_move"] = OUTPUT["propose_page_delete"] = OUTPUT["propose_page_deprecate"] = PROPOSAL
+OUTPUT["patch_page"] = {
+    **OUTPUT["update_page"],
+    "properties": {"patch": obj(["lines_added", "lines_removed"], lines_added=INT, lines_removed=INT)},
+}
 OUTPUT["get_job"] = OUTPUT["suggest_merges"] = OUTPUT["cancel_job"] = {
     **JOB,
     "properties": {**JOB["properties"], "job_id": STR, "summary": PROPOSAL["properties"]["summary"]},

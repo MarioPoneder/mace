@@ -111,6 +111,14 @@ class Protection(StrictModel):
     protected: bool
 
 
+class Deprecation(StrictModel):
+    concept_id: str
+    expected_revision: str
+    deprecated: bool
+    reason: str = Field("", max_length=2000)
+    replaced_by: str | None = None
+
+
 class Verification(StrictModel):
     concept_id: str
     expected_revision: str
@@ -799,6 +807,10 @@ def create_app(
     @app.post("/api/projects/{project_id}/restore")
     def restore(project_id: str, data: Restore):
         return store.restore_revision(project_id, **data.model_dump())
+
+    @app.post("/api/projects/{project_id}/deprecation")
+    def deprecation(project_id: str, data: Deprecation):
+        return store.set_deprecated(project_id, **data.model_dump())
 
     @app.post("/api/projects/{project_id}/protection")
     def protection(project_id: str, data: Protection):

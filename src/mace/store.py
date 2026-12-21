@@ -955,6 +955,7 @@ class Store:
             "tags": m.get("tags", []),
             "protected": m.get("mace", {}).get("protected", False),
             "status": m.get("status", "stable"),
+            "replaced_by": (okf.deprecation(m) or {}).get("replaced_by"),
             "verification": r["verification"] or "unverified",
             "support": r["support"],
             "uncited_blocks": r["uncited"],
@@ -1557,6 +1558,56 @@ class Store:
             )
             return self.read_page(project_id, concept_id)
 
+    def check_replacement(self, project_id, concept_id, replaced_by):
+        """The page that replaces an out-of-date page: another knowledge page of the same project."""
+        if replaced_by is None:
+            return None
+        if not isinstance(replaced_by, str) or not replaced_by.strip():
+            raise MaceError("VALIDATION_ERROR", "replaced_by names a page ID, e.g. concepts/acme.")
+        replaced_by = replaced_by.strip().removesuffix(".md")
+        if replaced_by == concept_id:
+            raise MaceError("VALIDATION_ERROR", "A page cannot replace itself.")
+        if okf.reserved(replaced_by + ".md") or replaced_by.startswith("references/"):
+            raise MaceError(
+                "VALIDATION_ERROR", "A page is replaced by a knowledge page, not a source or index."
+            )
+        with self.sql() as db:
+            row = db.execute(
+                "SELECT metadata FROM pages WHERE project=? AND id=? AND diagnostic IS NULL",
+                (project_id, replaced_by),
+            ).fetchone()
+        if row is None:
+            raise MaceError("PAGE_NOT_FOUND", f"No page {replaced_by} in this project to replace it.", 404)
+        if json.loads(row["metadata"]).get("status") == "deprecated":
+            raise MaceError("VALIDATION_ERROR", f"{replaced_by} is itself out of date.")
+        return replaced_by
+
+    def set_deprecated(
+        self, project_id, concept_id, expected_revision, deprecated, reason="", replaced_by=None
+    ):
+        """The owner marks a page out of date, optionally replaced by another page, or current again."""
+        reason = " ".join(str(reason or "").split())
+        if len(reason) > 2000:
+            raise MaceError("VALIDATION_ERROR", "A reason holds at most 2,000 characters.")
+        with self.lock(project_id):
+            page = self.read_page(project_id, concept_id)
+            if page["read_only"]:
+                raise MaceError("FORBIDDEN", "Source versions and generated pages remain read-only.", 403)
+            meta, body = okf.parse(page["markdown"], concept_id + ".md")
+            if deprecated:
+                replaced_by = self.check_replacement(project_id, concept_id, replaced_by)
+            elif okf.deprecation(meta) is None:
+                raise MaceError("VALIDATION_ERROR", "This page is not marked out of date.")
+            okf.set_deprecated(meta, deprecated, reason, replaced_by, "human:owner", now())
+            self.publish(
+                project_id,
+                {concept_id: okf.render(meta, body)},
+                {concept_id: expected_revision},
+                "human:owner",
+                "Mark as out of date" if deprecated else "Mark as current",
+            )
+            return self.read_page(project_id, concept_id)
+
     def redirect_links(self, project_id, redirects, skip=()):
         """Pages, other than `skip`, whose links to a retired page now point to the page it merged into.
 
@@ -1681,7 +1732,26 @@ class Store:
             if support:
                 clauses.append("pages.support=?")
                 params.append(support)
-            if not include_inactive:
+            # Out-of-date pages that match, left out below, point to the pages that replace them.
+            replaced = []
+            if not include_inactive and not cursor:
+                with self.sql() as db:
+                    replaced = [
+                        {
+                            "concept_id": r["id"],
+                            "title": r["title"] or r["id"],
+                            "replaced_by": r["replaced_by"],
+                        }
+                        for r in db.execute(
+                            """SELECT pages.id, json_extract(pages.metadata,'$.title') AS title,
+                            json_extract(pages.metadata,'$.mace.deprecated.replaced_by') AS replaced_by
+                            FROM search JOIN pages ON pages.rowid=search.rowid WHERE """
+                            + " AND ".join(clauses)
+                            + """ AND json_extract(pages.metadata,'$.status')='deprecated'
+                            AND json_extract(pages.metadata,'$.mace.deprecated.replaced_by') IS NOT NULL ORDER BY bm25(search,0,0,8,5,1) LIMIT 5""",
+                            params,
+                        )
+                    ]
                 clauses.append(
                     "coalesce(json_extract(pages.metadata, '$.status'),'stable') NOT IN ('draft','deprecated')"
                 )
@@ -1724,11 +1794,14 @@ class Store:
                             ),
                         }
                     )
-            return {
+            result = {
                 "project_id": project_id,
                 "items": items,
                 "next_cursor": str(int(cursor or 0) + limit) if len(rows) > limit else None,
             }
+            if replaced:
+                result["out_of_date"] = replaced
+            return result
 
     def context(self, project_id, query, max_tokens=8000, seed_pages=None, include_inactive=False):
         if not 512 <= max_tokens <= 32000:
@@ -1758,7 +1831,11 @@ class Store:
                 excerpts=False,
             )
             result["truncated"] = search_result["next_cursor"] is not None
+            # An out-of-date page that matched is left out; the page that replaces it is read instead.
+            out_of_date = list(search_result.get("out_of_date", []))
             ids = list(dict.fromkeys((seed_pages or []) + [i["concept_id"] for i in search_result["items"]]))
+            # Counted in the budget while passages are added.
+            result["out_of_date"] = out_of_date
             visited = set()
             with self.sql() as db:
                 available = {
@@ -1768,6 +1845,7 @@ class Store:
                     )
                     if not row["id"].startswith("references/") and not okf.reserved(row["id"] + ".md")
                 }
+            ids.extend(o["replaced_by"] for o in out_of_date if o["replaced_by"] in available)
             # Sections are ranked with the words that the search used: the first 30 different
             # ones. Every word of a long query, counted in every section, held the lock for minutes.
             words = query_words(query)
@@ -1782,6 +1860,17 @@ class Store:
                 visited.add(cid)
                 page = self.read_page(project_id, cid)
                 if not include_inactive and page["status"] in ("draft", "deprecated"):
+                    if page["replaced_by"]:
+                        if all(o["concept_id"] != cid for o in out_of_date):
+                            out_of_date.append(
+                                {
+                                    "concept_id": cid,
+                                    "title": page["title"],
+                                    "replaced_by": page["replaced_by"],
+                                }
+                            )
+                        if page["replaced_by"] not in visited and page["replaced_by"] in available:
+                            ids.append(page["replaced_by"])
                     continue
                 passage = {
                     "concept_id": cid,
@@ -1809,6 +1898,8 @@ class Store:
                         result["passages"].pop()
                 if len(visited) < 30:
                     ids.extend(i for i in page["links"] if i not in visited and i in available)
+            if not out_of_date:
+                del result["out_of_date"]
             for _ in range(5):
                 result["token_count"] = token_count(result)
             if result["token_count"] > max_tokens:

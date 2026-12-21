@@ -41,7 +41,7 @@ You decide how eager an agent is:
 | --- | --- | --- |
 | Search and read (always) | projects, pages, search, context, captured sources, jobs, pending reviews, topics, conflicts and graphs | `mace:read` |
 | Add sources | `ingest_url`, `ingest_text`, `ingest_texts`, `cancel_job` for its own jobs | `mace:write` |
-| Propose page changes | `create_page`, `update_page`, `propose_page_move`, `propose_page_delete`, `suggest_merges`, `cancel_job` for its own jobs | `mace:write` |
+| Propose page changes | `create_page`, `update_page`, `patch_page`, `propose_page_move`, `propose_page_delete`, `propose_page_deprecate`, `suggest_merges`, `cancel_job` for its own jobs | `mace:write` |
 | Request vault access | `request_vault_access`, `request_vault_import`, `collect_vault_response` | `mace:vault` |
 
 None of them grants administration or access to API keys. A tool outside the connection's capabilities answers `FORBIDDEN`. A new connection can only read until you tick more.
@@ -210,7 +210,7 @@ Every tool declares a title, annotations (`readOnlyHint`, `destructiveHint`, `id
 | `get_project` | read | read | read-only, idempotent | Counts, revision, `connected`. |
 | `list_pages` | read | read | read-only, idempotent | Filters: path prefix, type, tags (all), support; paginated. |
 | `list_tags` | read | read | read-only, idempotent | Tags and types with page counts. |
-| `read_page` | read | read | read-only, idempotent | Exact Markdown, revision, provenance, uncited blocks, `cross_links`. |
+| `read_page` | read | read | read-only, idempotent | Exact Markdown, revision, provenance, uncited blocks, `cross_links`. `section`, `lines` or `max_tokens` return only part of a long page, with its outline; `outline_only` the headings alone. |
 | `search` | read | read | read-only, idempotent | Full text with excerpts; `projects` adds connected projects; paginated, across projects up to 1,000 results. |
 | `get_context` | read | read | read-only, idempotent | Bounded context pack, 512–32,000 byte-v1 tokens. |
 | `get_graph` | read | read | read-only, idempotent | Page link graph; `around`/`depth`, `sources`, `max_nodes` (default 500, up to 5,000) with `truncated` and `total_nodes`. |
@@ -230,9 +230,11 @@ Every tool declares a title, annotations (`readOnlyHint`, `destructiveHint`, `id
 | `suggest_merges` | write | pages | additive, idempotent | Returns the open job while one is queued, running or in review; always reviewed by the owner. |
 | `cancel_job` | write | ingest or pages | destructive, idempotent | Only jobs this connection queued; not for proposals in review. |
 | `create_page` | write | pages | additive | A proposal for review unless the connection may publish directly; must cite stored sources or URLs. |
+| `patch_page` | write | pages | destructive | Changes part of a page (replace a passage, insert, append, replace a section, set front matter) with `expected_revision`; then as `update_page`. |
 | `update_page` | write | pages | destructive | Needs `expected_revision`; a proposal for review unless the connection may publish directly (never for protected pages). |
 | `propose_page_move` | write | pages | additive | Always reviewed; links are redirected on acceptance. |
 | `propose_page_delete` | write | pages | destructive | Always reviewed; the owner sees the pages that link to it. |
+| `propose_page_deprecate` | write | pages | | Mark a page out of date, optionally `replaced_by` a current page. Always reviewed; search and context then leave it out and point to the replacement. |
 | `request_vault_access` | vault | vault | additive | Owner approves in the browser. |
 | `request_vault_import` | vault | vault | additive | Owner approves and encrypts in the browser. |
 | `collect_vault_response` | vault | vault | additive | One-time delivery. |

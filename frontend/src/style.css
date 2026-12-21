@@ -5038,3 +5038,12 @@ tr.diff-del td {
   text-decoration-color: var(--line-strong);
   text-underline-offset: 3px;
 }
+
+/* A page marked out of date: solid, so it reads apart from the dashed evidence notice. */
+.outdated-banner {
+  border-style: solid;
+}
+.evidence-badge.outdated {
+  border-style: solid;
+  margin-right: 4px;
+}

@@ -50,5 +50,16 @@ def test_skills_have_front_matter_and_name_only_real_tools():
             "last_actor",
             "user_config",
             "needs_review",
+            # patch_page operations and read_page parameters
+            "max_tokens",
+            "outline_only",
+            "old_text",
+            "insert_before",
+            "insert_after",
+            "replace_section",
+            "set_front_matter",
+            # propose_page_deprecate and search/get_context results
+            "replaced_by",
+            "out_of_date",
         }
         assert named - not_tools <= tools, (path.name, sorted(named - not_tools - tools))

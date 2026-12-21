@@ -277,6 +277,37 @@ def relinked(before, before_body, meta, body):
     return meta
 
 
+def deprecation(meta):
+    """{reason, replaced_by, at, by} of a page marked out of date, or None."""
+    if meta.get("status") != "deprecated":
+        return None
+    found = (meta.get("mace") or {}).get("deprecated")
+    found = found if isinstance(found, dict) else {}
+    return {
+        "reason": found.get("reason") if isinstance(found.get("reason"), str) else "",
+        "replaced_by": found.get("replaced_by") if isinstance(found.get("replaced_by"), str) else None,
+        "at": _text(found.get("at")) if found.get("at") else None,
+        "by": found.get("by") if isinstance(found.get("by"), str) else None,
+    }
+
+
+def set_deprecated(meta, deprecated, reason="", replaced_by=None, by=None, at=None):
+    """Mark a page's metadata out of date, with why and the page that replaces it, or current again."""
+    extension = meta.get("mace")
+    if deprecated:
+        meta["status"] = "deprecated"
+        entry = {"reason": reason, "replaced_by": replaced_by, "at": at, "by": by}
+        meta.setdefault("mace", {})["deprecated"] = {k: v for k, v in entry.items() if v}
+    else:
+        if meta.get("status") == "deprecated":
+            meta.pop("status")
+        if isinstance(extension, dict):
+            extension.pop("deprecated", None)
+            if not extension:
+                meta.pop("mace")
+    return meta
+
+
 def warnings(meta, body=""):
     result = []
     state = verification(meta, body)
@@ -284,7 +315,13 @@ def warnings(meta, body=""):
         result.append("Unverified content")
     elif state["asserted"]:
         result.append("Verification is asserted provenance, not authenticated identity")
-    if meta.get("status", "stable") != "stable":
+    old = deprecation(meta)
+    if old:
+        text = "Out of date"
+        if old["replaced_by"]:
+            text += f": replaced by {old['replaced_by']}"
+        result.append(text + (f" ({old['reason']})" if old["reason"] else ""))
+    elif meta.get("status", "stable") != "stable":
         result.append(f"Lifecycle: {meta['status']}")
     if state["status"] == "stale":
         result.append("Verification predates a content change")

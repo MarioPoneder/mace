@@ -1274,6 +1274,55 @@ test("accepting a page in review can mark it verified", async ({ page }) => {
 });
 
 // A project made through the API, opened on one of its screens.
+test("a page marked out of date shows why, links its replacement, and can be undone", async ({
+  page,
+}) => {
+  const { project, headers } = await apiProject(page, "Outdated project");
+  const write = (concept_id: string, title: string) =>
+    page.request.post("/api/projects/" + project.id + "/pages", {
+      headers,
+      data: {
+        concept_id,
+        markdown: `---\ntype: Concept\ntitle: ${title}\n---\n\n# ${title}\n\nText.\n`,
+      },
+    });
+  await write("concepts/pricing-2025", "Pricing 2025");
+  await write("concepts/pricing-2027", "Pricing 2027");
+  await page.goto("about:blank");
+  await page.goto("/#/projects/" + project.id + "/wiki/concepts/pricing-2025");
+  await page.reload();
+  const doc = page.locator(".document");
+  await expect(
+    doc.getByRole("heading", { name: "Pricing 2025" }),
+  ).toBeVisible();
+
+  await page.getByRole("button", { name: "More page actions" }).click();
+  await page.getByRole("menuitem", { name: /Mark as out of date/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Mark as out of date" });
+  await dialog.getByLabel("Why (optional)").fill("Prices changed in 2027.");
+  await choose(page, "Replaced by", /Pricing 2027/);
+  await dialog.getByRole("button", { name: "Mark as out of date" }).click();
+  await expect(dialog).toHaveCount(0);
+
+  const banner = doc.locator(".outdated-banner");
+  await expect(banner).toContainText("This page is out of date.");
+  await expect(banner).toContainText("Prices changed in 2027.");
+  // The page leaves the menu's choices once it is out of date.
+  await page.getByRole("button", { name: "More page actions" }).click();
+  await expect(
+    page.getByRole("menuitem", { name: /Mark as out of date/ }),
+  ).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  await banner.getByRole("button", { name: "Pricing 2027" }).click();
+  await expect(
+    doc.getByRole("heading", { name: "Pricing 2027" }),
+  ).toBeVisible();
+  await page.goBack();
+  await banner.getByRole("button", { name: "Mark as current again" }).click();
+  await expect(doc.locator(".outdated-banner")).toHaveCount(0);
+});
+
 async function apiProject(page: any, name: string) {
   await openWorkspace(page);
   const session = await (await page.request.get("/api/session")).json();
