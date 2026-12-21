@@ -13,9 +13,10 @@ In MACE you do not write knowledge pages yourself to store information. You send
 2. **Send it in.**
    - Text you have (notes, a decision, a summary of this conversation, a pasted document): `ingest_text` with a clear `title` and the full text. Write it so it stands on its own: who, what, when, why, and where it came from.
    - Several texts: `ingest_texts`, up to 20 at once.
+   - A file on this computer (PDF, Word, Excel, PowerPoint, XBRL, HTML, an image): `create_upload` with the file's name, then send the file to the returned `upload_url` with HTTP PUT, for example `curl -sS --fail-with-body -T <file> '<upload_url>'`. The answer is the job. MACE keeps the original file and converts it itself, so do not extract its text first. The link works once, for 15 minutes; if it fails or expires, ask for a new one. Without a shell or HTTP client, send the text with `ingest_text` instead.
    - A public web page: `ingest_url`. Private and local addresses are refused; for those, ingest the text instead.
    - Pass an `idempotency_key` when you might retry, so a retry does not queue a duplicate.
-3. **Follow the job.** Each call returns a job. Poll `get_job` until its state is:
+3. **Follow the job.** Each call (or upload) returns a job. Poll `get_job` until its state is:
    - `completed`: the pages were written; name them to the user.
    - `needs_review`: the change waits in the owner's **Reviews** in MACE; tell the user.
    - `failed`: report the error; do not retry blindly.
