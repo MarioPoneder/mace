@@ -75,7 +75,9 @@ test("connect two projects, accept a connection, and resolve a conflict", async 
   const change = page.getByRole("article", {
     name: "Page change: concepts/vat",
   });
-  await expect(change).toContainText(`mace://${fleet}/concepts/vat`);
+  // The preview names the linked page rather than showing its internal link.
+  await expect(change.locator("ins").last()).toContainText("VAT");
+  await expect(change).not.toContainText("mace://");
   await change.getByRole("button", { name: "Accept change" }).click();
   await expect(page.getByText("Page change accepted.")).toBeVisible();
 
@@ -124,15 +126,25 @@ test("connect two projects, accept a connection, and resolve a conflict", async 
   await page.getByRole("button", { name: "1 open conflict" }).click();
   const conflict = page.getByRole("article", { name: "Conflict: VAT" });
   await expect(conflict).toContainText("Rate: 20%");
-  await expect(conflict).toContainText("newer dated source wins");
-  // Harbor's claim relies on the older source: updating it is the suggestion.
-  await conflict
-    .getByRole("button", { name: "Update in Harbor Ltd" })
+  await expect(conflict).toContainText("What differs:");
+  await expect(conflict).toContainText("Which one is right?");
+  // Harbor's claim relies on the older source: the other side is suggested as right.
+  const suggested = conflict.locator(".conflict-side.is-suggested");
+  await expect(suggested).toContainText("Newer source");
+  await expect(suggested).not.toContainText("Harbor Ltd");
+  await suggested
+    .getByRole("button", { name: /is right$/ })
     .and(page.locator(".primary"))
     .click();
-  await expect(page.getByText("Resolution proposed")).toBeVisible();
-  await expect(
-    page.getByRole("article", { name: "Page change: concepts/vat" }),
-  ).toContainText("Possibly outdated");
+  await expect(page.getByText("Correction proposed")).toBeVisible();
+  const correction = page.getByRole("article", {
+    name: "Page change: concepts/vat",
+  });
+  // The outdated claim is replaced, citing the other page by name, not by its internal link.
+  await expect(correction.locator("del")).toContainText("Rate: 20%");
+  await expect(correction.locator("ins")).toContainText(
+    "Rate: 22% (see VAT in",
+  );
+  await expect(correction).not.toContainText("mace://");
   expect(errors).toEqual([]);
 });

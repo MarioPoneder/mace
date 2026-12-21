@@ -455,12 +455,17 @@ export function NotificationBell({
             </div>
           ))}
           {waiting?.agent_approvals?.map((a) => (
-            <div key={a.client_id} className="popover-item">
+            // Not a link: MACE keeps only a hash of the approval link, which only the agent holds.
+            <div key={a.client_id} className="popover-item is-static">
               <span className="item-kind">Agent approval</span>
               <strong>{a.client_name}</strong>
               <span className="muted small">
                 Approve or deny in the browser tab your agent opened ·{" "}
                 {until(a.expires_at, now)}
+              </span>
+              <span className="muted small">
+                No tab opened? Open the sign-in link from your agent’s log, or
+                restart the agent to start again.
               </span>
             </div>
           ))}

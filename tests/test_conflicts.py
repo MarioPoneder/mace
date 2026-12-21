@@ -83,25 +83,28 @@ async def test_a_second_run_finds_the_conflict_and_suggests_the_newer_source(cli
     assert [k["status"] for k in panel["conflicts"]] == ["open"]
 
 
-async def test_resolving_proposes_a_page_change_that_closes_the_conflict(client, topic):
-    ids, workspace, _ = topic
+async def test_picking_the_right_side_proposes_a_correction_that_closes_the_conflict(client, topic):
+    ids, workspace, provider = topic
     await workspace.run(workspace.start()["id"])
     [conflict] = workspace.conflicts(OWNER, "open")
+    assert conflict["summary"]
     north = "a" if conflict["a"]["project_id"] == ids["North"] else "b"
-    done = client.post(
-        f"/api/workspace/conflicts/{conflict['id']}", json={"action": "update_" + north}
-    ).json()
+    # The fixture's workspace holds the test model; the HTTP route's workspace has none configured.
+    done = await workspace.resolve_conflict(conflict["id"], "update_" + north)
     assert done["status"] == "open" and done["edits"][0]["outcome"] == "proposed"
+    assert provider.calls[-1] == "ClaimCorrection"
     store = client.app.state.store
     before = store.read_page(ids["North"], "concepts/vat")["revision"]
     [proposal] = client.get("/api/workspace/proposals", params={"project_id": ids["North"]}).json()["items"]
-    assert (
-        "Possibly outdated" in proposal["after"]
-        and f"mace://{ids['South']}/concepts/vat" in proposal["after"]
-    )
+    # The outdated claim is rewritten from the other side, and cites the page it comes from.
+    assert proposal["message"] == "Correct VAT in VAT" and proposal["correction"] == "rewritten"
+    assert proposal["title"] == "VAT" and "South" in proposal["reason"]
+    assert "Rate: 20%" not in proposal["after"]
+    assert f"Rate: 22% (see [VAT](mace://{ids['South']}/concepts/vat) in South)" in proposal["after"]
+    assert "Possibly outdated" not in proposal["after"]
     assert store.read_page(ids["North"], "concepts/vat")["revision"] == before  # Nothing changed yet.
     client.post(f"/api/workspace/proposals/{proposal['id']}", json={"accept": True})
-    assert "Possibly outdated" in store.read_page(ids["North"], "concepts/vat")["body"]
+    assert "Rate: 22%" in store.read_page(ids["North"], "concepts/vat")["body"]
     assert workspace.conflicts(OWNER, "resolved")[0]["id"] == conflict["id"]
     assert (
         client.post(f"/api/workspace/conflicts/{conflict['id']}", json={"action": "dismiss"}).status_code
@@ -109,11 +112,24 @@ async def test_resolving_proposes_a_page_change_that_closes_the_conflict(client,
     )
 
 
+async def test_without_a_usable_correction_the_page_gets_a_note(client, topic):
+    ids, workspace, provider = topic
+    await workspace.run(workspace.start()["id"])
+    [conflict] = workspace.conflicts(OWNER, "open")
+    north = "a" if conflict["a"]["project_id"] == ids["North"] else "b"
+    provider.correct = False  # The model quotes a passage the page does not have.
+    await workspace.resolve_conflict(conflict["id"], "update_" + north)
+    [proposal] = workspace.proposals(ids["North"])
+    assert proposal["correction"] == "note" and "possibly outdated" in proposal["message"]
+    assert "Rate: 20%" in proposal["after"] and "Possibly outdated" in proposal["after"]
+    assert f"mace://{ids['South']}/concepts/vat" in proposal["after"]
+
+
 async def test_a_scoped_difference_adds_a_note_on_both_pages(client, topic):
     ids, workspace, _ = topic
     await workspace.run(workspace.start()["id"])
     [conflict] = workspace.conflicts(OWNER, "open")
-    done = workspace.resolve_conflict(conflict["id"], "scoped")
+    done = await workspace.resolve_conflict(conflict["id"], "scoped")
     assert done["status"] == "scoped"
     # The agent's page takes the note; the owner's protected page gets a proposal.
     assert {e["project_id"]: e["outcome"] for e in done["edits"]} == {
