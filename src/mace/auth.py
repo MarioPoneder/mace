@@ -62,6 +62,8 @@ class Principal:
 
 
 principal_context = ContextVar("mace_principal", default=None)
+# The origin (scheme, host and port) the current request came in on, as the Boundary checked it.
+request_origin = ContextVar("mace_request_origin", default=None)
 # A job or estimate that runs with another model of the selected provider than the saved one.
 model_override = ContextVar("mace_model_override", default=None)
 OWNER = Principal("owner", "human:owner", True, True)

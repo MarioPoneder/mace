@@ -44,6 +44,7 @@ def test_skills_have_front_matter_and_name_only_real_tools():
         # Every `snake_case` name followed by nothing but a backtick is meant as a tool.
         named = set(re.findall(r"`([a-z]+(?:_[a-z]+)+)`", text))
         not_tools = {
+            "upload_url",
             "include_inactive",
             "idempotency_key",
             "expected_revision",

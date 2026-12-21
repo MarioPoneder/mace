@@ -40,6 +40,7 @@ WRITE_TOOLS = {
     "ingest_url",
     "ingest_text",
     "ingest_texts",
+    "create_upload",
     "suggest_merges",
     "cancel_job",
     "create_page",
@@ -245,6 +246,7 @@ def test_a_read_only_connection_is_refused_every_write(client):
         "ingest_url": {"project_id": project, "url": "https://example.com/"},
         "ingest_text": {"project_id": project, "title": "T", "text": "Text"},
         "ingest_texts": {"project_id": project, "items": [{"title": "T", "text": "Text"}]},
+        "create_upload": {"project_id": project, "filename": "a.pdf"},
         "suggest_merges": {"project_id": project},
         "cancel_job": {"project_id": project, "job_id": "x"},
         "create_page": {"project_id": project, "concept_id": "concepts/x", "markdown": page("X", "Y")},
@@ -502,3 +504,19 @@ def test_the_instructions_name_the_projects_this_connection_can_read(client):
     assert "Private notes" not in text and other["id"] not in text
     full = Agent(client)
     assert "Private notes" in instructions(full.token)
+
+
+def test_an_agent_sends_a_file_through_an_upload_link(client):
+    project = client.post("/api/projects", json={"name": "Files"}).json()["id"]
+    agent = Agent(client, writable=True)
+    tools = {t["name"]: t for t in agent.rpc("tools/list")["result"]["tools"]}
+    made = agent.ok("create_upload", project_id=project, filename="minutes.md")
+    assert not list(Draft202012Validator(tools["create_upload"]["outputSchema"]).iter_errors(made))
+    # The link is on the address the agent connected to.
+    assert made["upload_url"].startswith("http://127.0.0.1:7820/upload/")
+    path = made["upload_url"].removeprefix("http://127.0.0.1:7820")
+    sent = client.put(path, content=b"# Minutes\n\nWe agreed to ship on Friday.\n")
+    assert sent.status_code == 200, sent.text
+    job = agent.ok("get_job", project_id=project, job_id=sent.json()["job_id"])
+    assert (job["title"], job["state"]) == ("minutes.md", "queued")
+    assert client.put(path, content=b"again").status_code == 404

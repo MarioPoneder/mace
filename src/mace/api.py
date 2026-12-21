@@ -27,6 +27,7 @@ from .auth import (
     WRITE_CAPABILITIES,
     Credentials,
     principal_context,
+    request_origin,
 )
 from .errors import MaceError
 from .fetch import MAX_INPUT
@@ -267,7 +268,7 @@ class Boundary:
             return await self.app(scope, receive, send)
         headers = Headers(scope=scope)
         path, method = scope["path"], scope["method"]
-        token_context = None
+        token_context = origin_context = None
 
         async def secure_send(message):
             if message["type"] == "http.response.start":
@@ -316,9 +317,13 @@ class Boundary:
                 principal = OWNER
             scope.setdefault("state", {})["principal"] = principal
             token_context = principal_context.set(principal)
+            origin_context = request_origin.set(expected)
             # /api/pair is open to every local process. It takes one short code.
             if path in ("/authorize", "/token", "/register", "/revoke", "/api/pair"):
                 limit = 65536
+            elif path.startswith("/upload/"):
+                # A one-time link from create_upload: the file itself, nothing more.
+                limit = MAX_INPUT
             elif path.startswith("/mcp"):
                 # A read-only connection sends small requests. Sources, pages and vault imports may
                 # be large, up to the MCP transport's own limit.
@@ -393,6 +398,8 @@ class Boundary:
         finally:
             if token_context is not None:
                 principal_context.reset(token_context)
+            if origin_context is not None:
+                request_origin.reset(origin_context)
 
 
 def _control_dir():
@@ -1056,6 +1063,15 @@ def create_app(
             finally:
                 await file.close()
         return {"project_id": project_id, "items": results}
+
+    @app.api_route("/upload/{token}", methods=["PUT", "POST"])
+    async def upload(token: str, request: Request):
+        # The link is the credential: create_upload gave it to one agent connection, for one
+        # project and file name, to use once. No browser session or bearer token is needed.
+        data = await request.body()
+        if not data:
+            raise MaceError("VALIDATION_ERROR", "Send the file's bytes as the request body.")
+        return await asyncio.to_thread(service.redeem_upload, token, data)
 
     @app.get("/api/projects/{project_id}/jobs")
     def job_list(project_id: str, cursor: str | None = None, limit: int = 100):

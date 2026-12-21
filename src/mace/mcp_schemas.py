@@ -369,6 +369,17 @@ OUTPUT = {
     "cancel_job": JOB,
     "ingest_url": JOB,
     "ingest_text": JOB,
+    "create_upload": obj(
+        ("project_id", "filename", "upload_url", "method", "max_bytes", "expires_at", "command", "next"),
+        project_id=STR,
+        filename=STR,
+        upload_url=STR,
+        method={"const": "PUT"},
+        max_bytes=INT,
+        expires_at=STR,
+        command=STR,
+        next=STR,
+    ),
     "ingest_texts": obj(
         ["project_id", "items"],
         project_id=STR,

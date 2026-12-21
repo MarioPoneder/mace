@@ -523,6 +523,26 @@ def build_mcp(service, oauth=None):
         the job at once; poll get_job until completed, needs_review or failed. Same size limits
         and quotas as uploads. Needs mace:write and the ingest capability."""
 
+    @tool("Get a file upload link")
+    def create_upload(
+        project_id: ProjectId,
+        filename: Annotated[
+            str,
+            Field(
+                min_length=1,
+                max_length=240,
+                description="The file's name with its extension, such as report.pdf; it becomes the source title.",
+            ),
+        ],
+    ):
+        """Send a file from this computer (PDF, Word, Excel, PowerPoint, XBRL or XML, HTML,
+        Markdown, text or an image) as a source, unchanged, for MACE to convert and synthesize into
+        cited pages. Returns a one-time upload_url: send the file's bytes to it with HTTP PUT, for
+        example curl -sS --fail-with-body -T <file> '<upload_url>'. The answer is the queued job;
+        poll get_job. The link works once, for 15 minutes, for one file up to max_bytes, and needs
+        a shell or HTTP client on the computer that has the file; without one, use ingest_text.
+        Same quotas as other sources. Needs mace:write and the ingest capability."""
+
     @tool("Ingest several texts", prepare=keyed_items)
     def ingest_texts(
         project_id: ProjectId,

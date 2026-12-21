@@ -1,13 +1,16 @@
+import hashlib
 import math
 import re
+import secrets
 import threading
 import time
 from urllib.parse import unquote, urlsplit
 
 from . import audit, okf, patch
 from .agent_views import VIEWS
-from .auth import authorize, touch
+from .auth import OWNER, authorize, principal_of, request_origin, touch
 from .errors import MaceError
+from .fetch import MAX_INPUT
 from .jobs import Jobs
 from .limits import AGENT_CALL_BURST, AGENT_CALLS_PER_MINUTE
 from .vault import Vault
@@ -18,6 +21,8 @@ TOOL_CAPABILITY = {
     "ingest_url": "ingest",
     "ingest_text": "ingest",
     "ingest_texts": "ingest",
+    "create_upload": "ingest",
+    "ingest_file": "ingest",
     "create_page": "pages",
     "update_page": "pages",
     "patch_page": "pages",
@@ -83,14 +88,61 @@ def weight(name, args):
     return 1
 
 
+# An upload link works once, for this long.
+UPLOAD_SECONDS = 15 * 60
+# Links not yet used that one connection may hold at a time.
+UPLOADS_PER_CLIENT = 20
+
+
+class Uploads:
+    """One-time links an agent uses to send a file from its computer. Kept in memory only: a
+    restart ends them, and the agent asks for a new one. Only a hash of each link is kept."""
+
+    def __init__(self):
+        self.tickets = {}
+        self.lock = threading.Lock()
+
+    def create(self, principal, project_id, filename):
+        token = secrets.token_urlsafe(32)
+        moment = time.time()
+        with self.lock:
+            self.tickets = {k: t for k, t in self.tickets.items() if t["expires"] > moment}
+            if sum(t["client_id"] == principal.id for t in self.tickets.values()) >= UPLOADS_PER_CLIENT:
+                raise MaceError(
+                    "LIMIT_EXCEEDED",
+                    f"This connection already has {UPLOADS_PER_CLIENT} unused upload links. Use them, "
+                    f"or wait until they expire ({UPLOAD_SECONDS // 60} minutes after each was made).",
+                    429,
+                )
+            self.tickets[self.key(token)] = {
+                "client_id": principal.id,
+                "owner": principal.owner,
+                "project_id": project_id,
+                "filename": filename,
+                "expires": moment + UPLOAD_SECONDS,
+            }
+        return token, moment + UPLOAD_SECONDS
+
+    def redeem(self, token):
+        """The ticket of a link, removed so that it works only once; None if unknown or expired."""
+        with self.lock:
+            ticket = self.tickets.pop(self.key(token), None) if len(token) <= 200 else None
+        return ticket if ticket and ticket["expires"] > time.time() else None
+
+    @staticmethod
+    def key(token):
+        return hashlib.sha256(token.encode()).hexdigest()
+
+
 class Service:
     """Shared application policy for HTTP and MCP; adapters never write files."""
 
     def __init__(self, store, jobs, origin="http://127.0.0.1:7820"):
-        self.store, self.jobs = store, jobs
+        self.store, self.jobs, self.origin = store, jobs, origin
         self.vault = Vault(store, origin)
         self.workspace = Workspace(store, jobs)
         self.limiter = RateLimiter()
+        self.uploads = Uploads()
 
     def call(self, name, principal, **args):
         """One application operation. An agent's call is rate limited and recorded in the audit log."""
@@ -201,6 +253,10 @@ class Service:
         if name == "suggest_merges":
             job = self.jobs.enqueue_suggest_merges(args["project_id"], principal.label)
             return Jobs.agent_view(job) if agent else job
+        if name == "create_upload":
+            return self._create_upload(principal, args)
+        if name == "ingest_file":
+            return self.jobs.enqueue(args["project_id"], principal.label, args["filename"], args["data"])
         if name in ("ingest_url", "ingest_text"):
             if name == "ingest_text":
                 args["data"] = args.pop("text").encode()
@@ -243,6 +299,56 @@ class Service:
                 reason=args.get("reason", ""),
             )
         raise MaceError("VALIDATION_ERROR", "Unknown application operation.")
+
+    def _create_upload(self, principal, args):
+        project_id, filename = args["project_id"], args["filename"].strip()
+        with self.store.lock(project_id):
+            self.store.ensure_writable(project_id)
+        name = filename.replace("\\", "/").rsplit("/", 1)[-1].strip()
+        if not name or name in (".", "..") or len(name) > 240 or re.search(r"[\x00-\x1f\x7f]", name):
+            raise MaceError(
+                "VALIDATION_ERROR", "filename must be the file's name, such as report.pdf (1–240 characters)."
+            )
+        token, expires = self.uploads.create(principal, project_id, name)
+        origin = request_origin.get() or self.origin
+        url = f"{origin}/upload/{token}"
+        return {
+            "project_id": project_id,
+            "filename": name,
+            "upload_url": url,
+            "method": "PUT",
+            "max_bytes": MAX_INPUT,
+            "expires_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(expires)),
+            "command": f"curl -sS --fail-with-body -T <path-to-{name}> '{url}'",
+            "next": "Send the file's bytes to upload_url with HTTP PUT (the command above). The "
+            "answer is the queued job: poll get_job with its job_id. The link works once.",
+        }
+
+    def redeem_upload(self, token, data):
+        """Queue a file sent to a one-time link, as the connection that asked for the link."""
+        ticket = self.uploads.redeem(token)
+        if ticket is None:
+            raise MaceError(
+                "UPLOAD_NOT_FOUND",
+                "This upload link is unknown, already used or expired. Ask for a new one with create_upload.",
+                404,
+            )
+        if ticket["owner"]:
+            principal = OWNER
+        else:
+            # The connection as it is now: a revoked one, or one that lost ingest, is refused.
+            with self.store.sql() as db:
+                row = db.execute(
+                    "SELECT * FROM clients WHERE id=? AND revoked=0 AND (expires IS NULL OR expires>?)",
+                    (ticket["client_id"], time.time()),
+                ).fetchone()
+            if not row:
+                raise MaceError("AUTH_REQUIRED", "The connection that made this link was revoked.", 401)
+            principal = principal_of(row)
+        result = self.call(
+            "ingest_file", principal, project_id=ticket["project_id"], filename=ticket["filename"], data=data
+        )
+        return Jobs.agent_view(result) if not principal.owner else result
 
     @staticmethod
     def _page_part(page, wanted):
