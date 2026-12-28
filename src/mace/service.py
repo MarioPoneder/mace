@@ -510,10 +510,22 @@ class Service:
                 known = self.store.read_page(project_id, okf_id(concept_id)).get("sources", [])
             except MaceError:
                 known = []
+        labels = {}
+        for entry in sources:
+            if isinstance(entry.get("id"), str):
+                # Markdown matches footnote labels in any letter case.
+                labels.setdefault(entry["id"].lower(), set()).add(entry["resource"])
         for entry in sources:
             if entry in known:
                 continue  # Already on the page: not the agent's claim.
             if not self._valid_source(project_id, entry):
+                if isinstance(entry, dict) and entry.get("id") and okf.web_url(entry.get("resource")):
+                    raise MaceError(
+                        "VALIDATION_ERROR",
+                        f"The id {str(entry['id'])[:200]!r} of a web source must be a footnote label of your own: "
+                        "up to 100 of A-Z, a-z, 0-9, '.', '_' and '-', not starting with 'src-', which names a "
+                        "stored source (list_sources).",
+                    )
                 shown = (
                     entry
                     if isinstance(entry, str)
@@ -524,6 +536,10 @@ class Service:
                     f"Source {str(shown)[:200]!r} is neither a stored source of this project (use an id "
                     "from list_sources, or ingest the document first) nor an http(s) URL.",
                 )
+            # One label for two web sources would leave its footnotes without a clear source.
+            label = entry.get("id")
+            if label and len(labels[label.lower()]) > 1 and not self.store.source_exists(project_id, label):
+                raise MaceError("VALIDATION_ERROR", f"Two sources share the id {label!r}: give each its own.")
 
     def _valid_source(self, project_id, entry):
         if not isinstance(entry, dict):
@@ -531,10 +547,18 @@ class Service:
         source_id = entry.get("id")
         resource = entry.get("resource")
         if source_id:
-            return self.store.source_exists(project_id, source_id)
+            if self.store.source_exists(project_id, source_id):
+                return True
+            # The id of a web source is only the label its footnotes use. One that looks like a stored
+            # source's ID stays refused: it would claim evidence that MACE does not have.
+            return (
+                okf.web_url(resource)
+                and isinstance(source_id, str)
+                and re.fullmatch(r"(?!(?i:src-))[A-Za-z0-9_.-]{1,100}", source_id) is not None
+            )
         if not isinstance(resource, str):
             return False
-        if re.fullmatch(r"https?://[^\s/]\S*", resource):
+        if okf.web_url(resource):
             return True
         match = re.fullmatch(r"/?references/([^/]+)/[^/]+\.md", resource) or re.fullmatch(
             r"src-[0-9a-f]{24}", resource

@@ -4,6 +4,11 @@ All notable changes to MACE are listed here. The format follows [Keep a Changelo
 
 ## [Unreleased]
 
+### Fixed
+
+- Agents can give a web source an `id` for its footnotes, as the edit skill shows. MACE refused it, and said that the address was not a URL. An `id` that starts with `src-` must still be a stored source.
+- A synthesis that cites a footnote label which may stand for different sources on your pages warns and waits for review, and a page it rewrites or moves keeps the source it lists for that label. Before, the source of the last page read replaced the others, and a new page that cited the label was published without review.
+
 ## [0.5.6] - 2026-12-23
 
 ### Added
