@@ -30,6 +30,7 @@ MACE is a local knowledge base that people and AI agents share. These pages are 
 - [Pages](concepts/pages.md): the page format, citations and page status.
 - [Security](concepts/security.md): who can do what, and what MACE protects.
 - [Architecture](concepts/architecture.md): components, storage and the job pipeline.
+- [Teams and hosting](concepts/teams-and-hosting.md): the planned v1 design for organisations, roles, single sign-on and hosted MACE.
 
 ## Development
 

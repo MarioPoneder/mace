@@ -30,7 +30,7 @@ The knowledge lives in ordinary Markdown files using the Open Knowledge Format (
 | Suggested stack | Python/FastAPI backend, official Python MCP SDK, SQLite, React/TypeScript UI, pluggable document converters. |
 | Repository | Public `mhl42/mace`, containing the application, specification, tests, and documentation. |
 
-Future work includes multi-user authentication, project roles, cloud/VPS hosting, remote MCP deployment, semantic retrieval, and broader connectors. These are architectural considerations, not MVP deliverables.
+The table describes the local service as built. Version 1 adds a server setup with organisations, roles, single sign-on and remote MCP (section 12.1, decided on 2026-12-30, not built yet). Semantic retrieval is also planned for v1, and broader connectors for later.
 
 ## 3. Main user journeys
 
@@ -476,6 +476,21 @@ The MVP trusts the local OS account, but not arbitrary websites, source document
 Design an authorization function around `(principal, project, action)` from the outset. Today it resolves to the local owner, a client's capability, and the client's project scope. A future release can add user accounts and project owner/editor/viewer roles, enforce policy before retrieval/context assembly, and replace storage or job implementations behind the same interfaces. OKF frontmatter never grants access. Multi-user isolation must include search indexes, caches, exports, sources, and background jobs.
 
 Moving to a VPS requires authenticated remote sessions, TLS, remote MCP authorization, a secrets-management strategy, and operational backups before permitting public listeners. Merely changing the bind address is not the deployment plan.
+
+### 12.1 Teams and hosting (planned for v1)
+
+Decided on 2026-12-30 and not built yet. [Teams and hosting](docs/concepts/teams-and-hosting.md) has the full design.
+
+- **Two setups from one image.** The personal setup keeps Markdown files and SQLite. The server setup, for teams and hosting, uses Postgres and S3-compatible object storage behind the same storage interface, and both pass the same tests. On a server, Postgres is authoritative and a publication is one transaction; the OKF bundle remains the export and import format. Chosen over one SQLite store per organisation, which ties each organisation to one machine and makes failover and upgrades fragile.
+- **Stateless app servers and separate workers**, with the job queue in Postgres. No separate gateway, Redis or search server.
+- **Organisations** are separated by the `(principal, project, action)` check and, independently, by Postgres row-level security.
+- **Roles.** Organisation: Owner, Admin, Member, Auditor. Project: Viewer, Contributor, Editor, Manager, given to people or teams; the highest applies.
+- **Sign-in** uses OpenID Connect through Keycloak, which brokers company OIDC and SAML providers. SCIM provisions members and teams.
+- **Agents.** MACE stays their authorization server and the MCP tools don't change. An agent's rights are the overlap of its person's role, the grant and the organisation's policy, resolved on every call. Add Client ID Metadata Documents, keep dynamic registration, and accept enterprise-managed authorization where supported.
+- **Vaults** stay personal.
+- **Deployment** starts with Docker Compose on one server. Kubernetes and a standby database follow when uptime or load needs them.
+
+A trial covers Postgres storage and search, isolation between organisations, a crash during a write, converter isolation in containers, restore, and Keycloak before implementation starts.
 
 ## 13. Acceptance criteria
 

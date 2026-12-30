@@ -95,4 +95,4 @@ Inputs are capped at 50 MiB each, 20 per batch, 200 PDF pages, and five minutes 
 
 ## Design record
 
-[spec.md](../../spec.md) holds the full design: the storage contract, the pipeline, the MCP contract, durability and security, with the decisions and their dates.
+[spec.md](../../spec.md) holds the full design: the storage contract, the pipeline, the MCP contract, durability and security, with the decisions and their dates. [Teams and hosting](teams-and-hosting.md) describes the planned server setup for v1.
