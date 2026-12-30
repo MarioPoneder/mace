@@ -345,7 +345,8 @@ Propose a new cited page. It is not published: it waits in the owner's Reviews a
 result is the proposal (job_id, state needs_review); poll get_job. Only a connection the
 owner lets publish directly gets the page back (state published). Front matter needs
 sources, each with the id of a stored source of this project (list_sources) or an http(s)
-URL as resource. Prefer ingest_text or ingest_url for knowledge from a document, so the
+URL as resource; give a URL an id of your own, such as release-guide, to cite it in
+footnotes. Prefer ingest_text or ingest_url for knowledge from a document, so the
 source is stored and cited. Needs mace:write and the pages capability.
 
 | Argument | Type | Required | Description |

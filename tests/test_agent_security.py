@@ -525,6 +525,153 @@ def test_sources_of_new_agent_pages_must_be_stored_or_urls(setup):
     assert proposal["state"] == "needs_review", job
 
 
+def web_page(*sources, body="Run staging checks.[^release-guide]\n\n[^release-guide]: Section 3."):
+    listed = "".join(f"- id: {id}\n  resource: {resource}\n" for id, resource in sources)
+    return f"---\ntype: Concept\ntitle: Checks\nsources:\n{listed}---\n\n{body}\n"
+
+
+@pytest.mark.parametrize("direct", [False, True])
+def test_a_web_source_may_have_a_footnote_label(setup, direct):
+    # The form the docs and the edit skill show: without the id, no footnote can name the source.
+    client, service, project = setup
+    created, agent = connect(client, capabilities=["pages"])
+    if direct:
+        client.patch("/api/clients/" + created["id"], json={"direct_publish": True})
+        agent = client.app.state.credentials.client(created["token"])
+    result = service.call(
+        "create_page",
+        agent,
+        project_id=project,
+        concept_id="concepts/checks",
+        markdown=web_page(("release-guide", "https://example.com/release-policy")),
+    )
+    assert result["state"] == ("published" if direct else "needs_review")
+    if not direct:
+        url = f"/api/projects/{project}/jobs/{result['id']}/review"
+        assert client.post(url, json={"accept": True}).json()["state"] == "completed"
+    stored = service.call("read_page", OWNER, project_id=project, concept_id="concepts/checks")
+    assert stored["sources"] == [{"id": "release-guide", "resource": "https://example.com/release-policy"}]
+    # A patch, which writes the whole page as an edit does, may add another one.
+    more = [*stored["sources"], {"id": "rfc_9110.s3", "resource": "https://example.com/rfc"}]
+    patched = service.call(
+        "patch_page",
+        agent,
+        project_id=project,
+        concept_id="concepts/checks",
+        expected_revision=stored["revision"],
+        operations=[{"op": "set_front_matter", "front_matter": {"sources": more}}],
+    )
+    assert patched["state"] == ("published" if direct else "needs_review")
+
+
+@pytest.mark.parametrize(
+    "source_id",
+    [
+        "src-000000000000000000000000",  # A stored source's ID that this project does not have.
+        "SRC-000000000000000000000000",
+        "Src-guide",
+        "src-",
+        "'two words'",
+        "'a]b'",
+        "'../x'",
+        "\u0455rc-000000000000000000000000",  # Looks like src-, with a Cyrillic letter.
+        "a" * 101,
+        "12",  # YAML reads a number.
+        "[guide]",
+        "{a: b}",
+    ],
+)
+def test_the_id_of_a_web_source_is_a_plain_label_of_its_own(setup, source_id):
+    client, service, project = setup
+    _, agent = connect(client, capabilities=["pages"])
+    error = refused(
+        service,
+        agent,
+        "create_page",
+        project_id=project,
+        concept_id="concepts/checks",
+        markdown=web_page((source_id, "https://example.com/release-policy")),
+    )
+    assert error.code == "VALIDATION_ERROR" and "footnote label" in error.message
+
+
+@pytest.mark.parametrize(
+    "resource",
+    [
+        "notes.txt",
+        "/references/release-guide/x.md",
+        "file:///etc/hosts",
+        "javascript:alert(1)",
+        "https://",
+        "ftp://example.com/x",
+    ],
+)
+def test_a_label_needs_a_web_address(setup, resource):
+    client, service, project = setup
+    _, agent = connect(client, capabilities=["pages"])
+    error = refused(
+        service,
+        agent,
+        "create_page",
+        project_id=project,
+        concept_id="concepts/checks",
+        markdown=web_page(("release-guide", resource)),
+    )
+    assert error.code == "VALIDATION_ERROR" and "list_sources" in error.message
+
+
+def test_two_web_sources_need_two_labels(setup):
+    client, service, project = setup
+    _, agent = connect(client, capabilities=["pages"])
+    one, other = "https://example.com/one", "https://example.com/other"
+    write = {"project_id": project, "concept_id": "concepts/checks"}
+    error = refused(
+        service, agent, "create_page", **write, markdown=web_page(("guide", one), ("guide", other))
+    )
+    assert error.code == "VALIDATION_ERROR" and "share the id" in error.message
+    # A footnote label means the same in any letter case.
+    error = refused(
+        service, agent, "create_page", **write, markdown=web_page(("guide", one), ("Guide", other))
+    )
+    assert error.code == "VALIDATION_ERROR" and "share the id" in error.message
+    same = service.call("create_page", agent, **write, markdown=web_page(("a", one), ("b", one)))
+    assert same["state"] == "needs_review"
+
+
+def test_a_label_on_the_page_keeps_its_address(setup):
+    client, service, project = setup
+    _, agent = connect(client, capabilities=["pages"])
+    guide, other = ("guide", "https://example.com/one"), ("guide", "https://example.com/other")
+    write = {"project_id": project, "concept_id": "concepts/checks"}
+    page = service.call("create_page", OWNER, **write, markdown=web_page(guide))
+    write["expected_revision"] = page["revision"]
+    error = refused(service, agent, "update_page", **write, markdown=web_page(guide, other))
+    assert error.code == "VALIDATION_ERROR" and "share the id" in error.message
+    # What the owner wrote is not the agent's claim: such a page can still be edited.
+    page = service.call("update_page", OWNER, **write, markdown=web_page(guide, other))
+    write["expected_revision"] = page["revision"]
+    edit = service.call("update_page", agent, **write, markdown=web_page(guide, other, body="New text."))
+    assert edit["state"] == "needs_review"
+
+
+def test_a_stored_source_may_be_listed_with_two_addresses(setup):
+    client, service, project = setup
+    _, agent = connect(client, capabilities=["pages"])
+    store, sid = client.app.state.store, "src-aaaaaaaaaaaaaaaaaaaaaaaa"
+    folder = store.project_dir(project) / "wiki/references" / sid
+    folder.mkdir(parents=True)
+    (folder / ("a" * 64 + ".md")).write_text(
+        f"---\ntype: Source\ntitle: Evidence\nmace:\n  source:\n    id: {sid}\n"
+        f"    hash: {'a' * 64}\n---\n\nEvidence text.\n"
+    )
+    store.rescan(project)
+    both = web_page((sid, "https://example.com/one"), (sid, "https://example.com/two"))
+    proposal = service.call(
+        "create_page", agent, project_id=project, concept_id="concepts/checks", markdown=both
+    )
+    assert proposal["state"] == "needs_review"
+
+
 def test_capabilities_limit_what_each_connection_may_do(setup):
     client, service, project = setup
     _, ingest_only = connect(client, capabilities=["ingest"])

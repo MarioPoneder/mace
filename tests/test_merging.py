@@ -3,8 +3,10 @@
 import pytest
 from test_ingestion import FakeProvider
 
+from mace import okf
 from mace.errors import MaceError
 from mace.jobs import Jobs
+from mace.util import digest
 
 
 def sourced(title, sid, body="", links=""):
@@ -246,3 +248,206 @@ async def test_hand_written_citations_count_as_sources(store, project):
     job = kept.enqueue(project, "human:owner", "m.txt", b"Old and alpha are one topic again.")
     await kept.run(project, job["id"])
     assert kept.get(project, job["id"])["state"] == "needs_review"
+
+
+ONE, TWO = "https://example.com/one", "https://example.com/two"
+STORED = "src-" + "a" * 24
+FIRST, SECOND = f"/references/{STORED}/v1.md", f"/references/{STORED}/v2.md"
+OPS = "concepts/ops/alpha"
+
+
+def footnoted(store, project, name, sources, note=""):
+    """A page that lists `sources` as given, (id or None, resource), and ends with `note`."""
+    listed = "".join(f"- id: {i}\n  resource: {r}\n" if i else f"- resource: {r}\n" for i, r in sources)
+    store.write_page(
+        project,
+        f"concepts/{name}",
+        f"---\ntype: Concept\ntitle: {name}\nsources:\n{listed}---\n\n# {name}\n\n{name} fact.\n\n{note}\n",
+        None,
+        "agent:x",
+        create=True,
+    )
+
+
+def store_source(store, project):
+    folder = store.project_dir(project) / "wiki/references" / STORED
+    folder.mkdir(parents=True)
+    (folder / ("a" * 64 + ".md")).write_text(
+        f"---\ntype: Source\ntitle: Evidence\nmace:\n  source:\n    id: {STORED}\n"
+        f"    hash: {'a' * 64}\n---\n\nEvidence text.\n"
+    )
+    store.rescan(project)
+
+
+class Citing(MergingProvider):
+    """Writes each of `targets`, {page: labels it cites besides the new source}."""
+
+    def __init__(self, targets, retired=()):
+        super().__init__(list(retired))
+        self.targets = targets
+
+    async def synthesize(self, evidence, context, wiki_map=None, guidance=None):
+        pages = [
+            {**merged([evidence[0]["id"], *cites]), "concept_id": cid} for cid, cites in self.targets.items()
+        ]
+        return {"pages": pages, "retired": self.retired, "warnings": [], "needs_review": False}, {}
+
+
+TEXT = b"More about alpha, beta and gamma."
+
+
+async def ingest(store, project, provider):
+    """Run a new source through synthesis: the jobs, the job, and its warnings about footnote labels."""
+    jobs = Jobs(store, provider)
+    job = jobs.enqueue(project, "human:owner", "new.txt", TEXT)
+    await jobs.run(project, job["id"])
+    done = jobs.get(project, job["id"])
+    return jobs, done, [w for w in done["warnings"] if "footnote label" in w]
+
+
+@pytest.mark.parametrize(
+    ("target", "retired"),
+    [
+        ("concepts/new", []),
+        ("concepts/alpha", []),
+        ("concepts/alpha", RETIRE_BETA),
+        (OPS, [{"concept_id": "concepts/alpha", "merged_into": OPS, "reason": "Folder."}]),
+    ],
+    ids=["new page", "revised page", "merged page", "moved page"],
+)
+@pytest.mark.parametrize("beta_address", [TWO, ONE], ids=["two addresses", "one address"])
+async def test_one_label_for_two_web_addresses_is_left_to_the_owner(
+    store, project, target, retired, beta_address
+):
+    footnoted(store, project, "alpha", [("guide", ONE)])
+    footnoted(store, project, "beta", [("guide", beta_address)])
+    jobs, done, warned = await ingest(store, project, Citing({target: ["guide"]}, retired))
+    clash = beta_address == TWO
+    assert len(warned) == clash
+    if target == "concepts/new" and not clash:
+        assert done["state"] == "completed"
+        return
+    assert done["state"] == "needs_review"
+    review = jobs.review(project, done["id"])
+    after = next(i["after"] for i in review["items"] if i["concept_id"] == target)
+    address = {s["id"]: s["resource"] for s in okf.parse(after, target + ".md")[0]["sources"]}["guide"]
+    # The page that had the label keeps its address, also when it moves; the note names what is proposed.
+    assert address == ONE or target == "concepts/new"
+    for warning in warned:
+        assert "'guide' may stand for different sources on concepts/alpha, concepts/beta." in warning
+        assert f"Check that {address} is the right one for {target}." in warning
+    assert len([w for w in review["warnings"] if "footnote label" in w]) == clash
+
+
+@pytest.mark.parametrize(
+    ("alpha", "beta", "cites", "warned"),
+    [
+        ([("guide", ONE)], [("guide", FIRST)], ["guide"], 1),
+        ([("guide", "/references/src-b/v1.md")], [("guide", FIRST)], ["guide"], 1),
+        ([("Guide", ONE)], [("guide", TWO)], ["Guide", "guide"], 2),
+        ([("guide", FIRST)], [("guide", SECOND)], ["guide"], 0),
+        ([("guide", STORED)], [("guide", FIRST)], ["guide"], 0),
+        ([(STORED, ONE)], [(STORED, TWO)], [STORED], 0),
+        ([("guide", ONE)], [("guide", TWO)], [], 0),
+    ],
+    ids=[
+        "web and stored",
+        "two stored",
+        "letter case",
+        "two versions",
+        "two spellings",
+        "stored ID",
+        "not cited",
+    ],
+)
+async def test_a_new_page_waits_only_when_its_label_has_two_meanings(
+    store, project, alpha, beta, cites, warned
+):
+    store_source(store, project)
+    footnoted(store, project, "alpha", alpha)
+    footnoted(store, project, "beta", beta)
+    _, done, notes = await ingest(store, project, Citing({"concepts/new": cites}))
+    assert len(notes) == warned
+    assert done["state"] == ("needs_review" if warned else "completed"), done
+
+
+async def test_a_source_listed_without_an_id_beside_other_uses_of_its_id(store, project):
+    store_source(store, project)
+    footnoted(store, project, "alpha", [(None, STORED)])
+    footnoted(store, project, "beta", [(STORED, ONE)])
+    footnoted(store, project, "gamma", [(STORED, TWO)])
+    _, done, notes = await ingest(store, project, Citing({"concepts/alpha": [STORED]}))
+    assert done["state"] == "needs_review" and not notes, done
+
+
+@pytest.mark.parametrize(
+    ("resource", "note", "warned"),
+    [
+        (ONE, "Policy, section 3.", 1),
+        (ONE, f"[Policy]({ONE}), section 3.", 1),
+        (TWO, f"Policy, {ONE} and {TWO}.", 1),
+        (TWO, f"[Policy]({TWO}), section 3.", 0),
+        (TWO, f"Policy, {TWO}.", 0),
+    ],
+    ids=["no address", "other address", "two addresses", "same link", "same address"],
+)
+@pytest.mark.parametrize("target", ["concepts/new", "concepts/alpha"])
+async def test_a_label_that_a_page_defines_but_does_not_list(store, project, target, resource, note, warned):
+    footnoted(store, project, "alpha", [(None, resource)], f"See.[^Guide]\n\n[^Guide]: {note}")
+    footnoted(store, project, "beta", [("guide", TWO)], "See.[^guide]\n\n[^guide]: Handbook.")
+    _, done, notes = await ingest(store, project, Citing({target: ["guide"]}))
+    assert len(notes) == warned
+    assert done["state"] == ("needs_review" if warned or target == "concepts/alpha" else "completed"), done
+
+
+PLANET = "https://example.com/Mercury_(planet)"
+
+
+@pytest.mark.parametrize(
+    ("note", "listed", "warned"),
+    [
+        (f"[Mercury]({PLANET}), section 3.", PLANET, 0),
+        (f"Mercury (see {PLANET}).", PLANET, 0),
+        (f"Mercury, `{PLANET}` or **{PLANET}**.", PLANET, 0),
+        (f"Mercury, {PLANET}.", "https://example.com/Mercury_", 1),
+    ],
+    ids=["link", "in brackets", "code and bold", "other address"],
+)
+async def test_an_unlisted_label_names_an_address_with_brackets(store, project, note, listed, warned):
+    footnoted(store, project, "alpha", [(None, PLANET)], f"See.[^guide]\n\n[^guide]: {note}")
+    footnoted(store, project, "beta", [("guide", listed)])
+    _, done, notes = await ingest(store, project, Citing({"concepts/new": ["guide"]}))
+    assert len(notes) == warned
+    assert done["state"] == ("needs_review" if warned else "completed"), done
+
+
+async def test_an_unlisted_label_that_names_a_stored_source(store, project):
+    store_source(store, project)
+    footnoted(store, project, "alpha", [(None, ONE)], f"See.[^guide]\n\n[^guide]: [Evidence]({FIRST}).")
+    footnoted(store, project, "beta", [("guide", SECOND)])
+    _, done, notes = await ingest(store, project, Citing({"concepts/new": ["guide"]}))
+    assert done["state"] == "completed" and not notes, done
+
+
+async def test_the_id_of_a_source_that_is_only_now_stored_is_clear(store, project):
+    sid = "src-" + digest(digest(TEXT).encode())[:24]
+    footnoted(store, project, "alpha", [(sid, ONE)])
+    footnoted(store, project, "beta", [(sid, TWO)])
+    _, done, notes = await ingest(store, project, Citing({"concepts/new": []}))
+    assert done["source_id"] == sid
+    assert done["state"] == "completed" and not notes, done
+
+
+async def test_a_refresh_does_not_wait_for_the_labels_of_a_page_it_leaves_out(store, project):
+    jobs = Jobs(store, Citing({"concepts/alpha": []}))
+    first = jobs.enqueue(project, "human:owner", "alpha.txt", b"Alpha fact.")
+    await jobs.run(project, first["id"])
+    footnoted(store, project, "beta", [("guide", ONE)])
+    footnoted(store, project, "gamma", [("guide", TWO)])
+    jobs.provider.targets = {"concepts/alpha": [], "concepts/new": ["guide"]}
+    lead = jobs.refresh_page(project, "concepts/alpha", "human:owner")["jobs"][0]
+    await jobs.run(project, lead["id"])
+    done = jobs.get(project, lead["id"])
+    assert done["state"] == "completed", done
+    assert [w for w in done["warnings"] if "left out: concepts/new" in w]
+    assert not [w for w in done["warnings"] if "footnote label" in w]

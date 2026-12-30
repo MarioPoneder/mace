@@ -183,6 +183,27 @@ def _source_key(source):
     return resource if isinstance(resource, str) and re.fullmatch(r"src-[0-9a-f]{24}", resource) else None
 
 
+def _source_target(concept_id, source):
+    """What a page's source entry points to: the ID of the stored source its address names, or the address."""
+    parts = (okf.target_id(concept_id + ".md", source["resource"]) or "").split("/")
+    return parts[1] if len(parts) == 3 and parts[0] == "references" else source["resource"]
+
+
+# An address in a footnote's text. It may hold a pair of brackets, as Wikipedia's do; a Markdown link's own
+# closing bracket ends it.
+ADDRESS = re.compile(r"(?:https?:/|(?<![^\s(])/references)/(?:[^\s<>()\[\]\"`]|\([^\s<>()\[\]\"`]*\))+")
+
+
+def _definition_target(concept_id, label, definition):
+    """What a footnote points to when its page lists no source for it: the one address or stored source that
+    its definition names, or only its label."""
+    named = {
+        _source_target(concept_id, {"resource": address.rstrip(".,;:*")})
+        for address in ADDRESS.findall(definition)
+    }
+    return named.pop() if len(named) == 1 else label
+
+
 # Bytes around a snapshot's or a source's text in a model input: its ID, resource, title and kind.
 SNAPSHOT_OVERHEAD = 400
 SOURCE_OVERHEAD = 400
@@ -1794,7 +1815,16 @@ class Jobs:
                     and all(isinstance(s, dict) and s.get("id") in own_ids for s in context[cid])
                 )
             )
-            if job["proposal"]["needs_review"] or foreign or retired:
+            # A page that cites a label with two meanings may list the wrong source, so the owner decides
+            # (_validate has added the warning).
+            clashing = self._clashing_labels(job, own_ids)
+            unclear = any(
+                s.lower() in clashing
+                for item in job["proposal"]["pages"]
+                if _norm(item["concept_id"]) in pages
+                for s in item["source_ids"]
+            )
+            if job["proposal"]["needs_review"] or foreign or retired or unclear:
                 job["state"] = "needs_review"
                 if job["proposal"]["needs_review"]:
                     job["warnings"].append("Model flagged contradictions or uncertainty for review.")
@@ -2089,6 +2119,35 @@ class Jobs:
         except (OSError, ValueError, KeyError):
             return None
 
+    def _clashing_labels(self, job, own_ids):
+        """{label in lower case: pages} for the labels a proposal cites that may mean two sources in its context.
+
+        Markdown matches footnote labels in any letter case. A page may define a label that it does not list
+        under its sources. The ID of a stored source, or of one this job stores (`own_ids`), always means
+        that source, whatever address a page lists with it.
+        """
+        cited = {s.lower() for item in job["proposal"]["pages"] for s in item["source_ids"]}
+        uses = {}
+        for page in job.get("context", []):
+            cid, listed = page["concept_id"], set()
+            for source in page.get("sources") or []:
+                key = _source_key(source)
+                if isinstance(key, str) and key.lower() in cited:
+                    listed.add(key.lower())
+                    uses.setdefault(key.lower(), []).append((key, _source_target(cid, source), cid))
+            for label, definition in okf.footnote_definitions(page["markdown"]).items():
+                if label.lower() in cited and label.lower() not in listed:
+                    target = _definition_target(cid, label, definition)
+                    uses.setdefault(label.lower(), []).append((label, target, cid))
+        clashing = {}
+        for label, found in uses.items():
+            if len({target for _, target, _ in found}) > 1:
+                keys = {key for key, _, _ in found}
+                stored = {k for k in keys if k in own_ids or self.store.source_exists(job["project_id"], k)}
+                if len({key if key in stored else target for key, target, _ in found}) > 1:
+                    clashing[label] = sorted({cid for _, _, cid in found})
+        return clashing
+
     def _validate(self, job, staged, rebuild=True):
         """Check a proposal; returns (pages, bases, extra files, retired {concept_id: merged_into}).
 
@@ -2123,6 +2182,7 @@ class Jobs:
             for s in p.get("sources", []):
                 if _source_key(s) and _source_key(s) not in hashes:
                     evidence[_source_key(s)] = s
+        clashing = self._clashing_labels(job, hashes)
         # Snapshots of the pages the model saw: citing one keeps a page's own facts, as that page's
         # text, never as external evidence. The current version replaces any older one a page cites.
         for snap in job.get("snapshots", []):
@@ -2132,7 +2192,7 @@ class Jobs:
                 "title": snap["title"],
                 "kind": SNAPSHOT_KIND,
             }
-        pages, bases = {}, {}
+        pages, bases, unclear = {}, {}, []
         for item in proposal["pages"]:
             cid = _norm(item["concept_id"])
             if cid in pages:
@@ -2159,6 +2219,13 @@ class Jobs:
                     "VALIDATION_ERROR", "Citation labels, definitions, and supplied source IDs must agree."
                 )
             meta = okf.parse(existing[cid]["markdown"], cid + ".md")[0] if cid in existing else {}
+            # A label with two meanings keeps the source this page lists for it, or a page merged into this one.
+            merged = [_norm(r["concept_id"]) for r in proposal["retired"] if _norm(r["merged_into"]) == cid]
+            own = {}
+            for s in (s for p in (cid, *merged) for s in existing.get(p, {}).get("sources", [])):
+                own.setdefault(_source_key(s), s)
+            chosen = {s: own.get(s) or evidence[s] for s in item["source_ids"] if s.lower() in clashing}
+            unclear += [(cid, label, _source_target(cid, source)) for label, source in chosen.items()]
             okf.expire_verification(meta, meta)
             meta.update(
                 type=item["type"],
@@ -2166,7 +2233,7 @@ class Jobs:
                 description=item["description"],
                 tags=item["tags"],
                 generated={"by": f"mace/{__version__}", "at": now()},
-                sources=[evidence[s] for s in item["source_ids"]],
+                sources=[chosen.get(s) or evidence[s] for s in item["source_ids"]],
             )
             # The model this proposal came from, as recorded when the job ran; not the saved setting
             # at review time, which may have changed since, or a model chosen for this job only.
@@ -2191,6 +2258,15 @@ class Jobs:
             )
             if left_out and warning not in job["warnings"]:
                 job["warnings"].append(warning)
+        notes = [
+            f"The footnote label {label[:100]!r} may stand for different sources on "
+            + ", ".join(clashing[label.lower()][:5])
+            + (" and other pages" if len(clashing[label.lower()]) > 5 else "")
+            + f". Check that {target[:200]} is the right one for {cid}."
+            for cid, label, target in unclear
+            if cid in pages
+        ]
+        job["warnings"] = list(dict.fromkeys(job["warnings"] + notes))
         extra = {}
         root = self.store.project_dir(job["project_id"])
         for item in staged:

@@ -661,6 +661,11 @@ def without_links(text):
     return OTHER_LINKS.sub(" ", rewrite_links(text.replace("![", " ["), lambda link, href: " "))
 
 
+def web_url(resource):
+    """Whether a source's resource is a web address."""
+    return isinstance(resource, str) and re.fullmatch(r"https?://[^\s/]\S*", resource) is not None
+
+
 def footnote_definitions(body):
     """{label: definition text} for the footnote definitions of a body."""
     return {m.group(1): m.group(2) for line in body.split("\n") if (m := FOOTNOTE_DEF.match(line))}

@@ -6,7 +6,7 @@ MACE never overwrites what you decided. Changes it can't publish on its own wait
 
 The header shows a count of everything waiting for you, across projects. **Reviews** in a project lists:
 
-- **From a source:** a synthesis that changes a page you protected, a page that rests on other sources, or a page that changed meanwhile.
+- **From a source:** a synthesis that changes a page you protected, a page that rests on other sources, or a page that changed meanwhile, and a synthesis whose page cites a footnote label that may stand for different sources on your pages.
 - **From an agent:** page changes, moves, deletions and pages marked out of date, proposed through MCP.
 - **Merge suggestions**, **Reorganise** and **Find evidence** proposals.
 - **Connections** and **conflicts** between projects.
