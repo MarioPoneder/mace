@@ -4,6 +4,8 @@ All notable changes to MACE are listed here. The format follows [Keep a Changelo
 
 ## [Unreleased]
 
+## [0.5.7] - 2026-12-30
+
 ### Fixed
 
 - Agents can give a web source an `id` for its footnotes, as the edit skill shows. MACE refused it, and said that the address was not a URL. An `id` that starts with `src-` must still be a stored source.
@@ -214,7 +216,8 @@ The first published release. It includes 0.1.0, which was tagged but not publish
 - Synthesis budgets follow the selected model (#9).
 - CI, release and dependency rules (#10, #11).
 
-[Unreleased]: https://github.com/mhl42/mace/compare/v0.5.6...HEAD
+[Unreleased]: https://github.com/mhl42/mace/compare/v0.5.7...HEAD
+[0.5.7]: https://github.com/mhl42/mace/releases/tag/v0.5.7
 [0.5.6]: https://github.com/mhl42/mace/releases/tag/v0.5.6
 [0.5.5]: https://github.com/mhl42/mace/releases/tag/v0.5.5
 [0.5.4]: https://github.com/mhl42/mace/releases/tag/v0.5.4
